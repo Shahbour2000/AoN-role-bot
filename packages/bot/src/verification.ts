@@ -5,10 +5,12 @@
  */
 import { audit, beginCheck, cancelAttempt, completeVerification, createAttempt, endCheck, ensureGuildLink, getAttempt, getGlobalLinkForUser, getGuildConfig, getPendingAttemptForUser } from '@aon/db';
 import { findCodeInCompanies, VERIFICATION } from '@aon/core';
-import { removeUnverifiedRole, syncOneUser } from '@aon/sync';
+import { recordVerificationEvent, removeUnverifiedRole, syncOneUser, type UnverifiedOutcome, type UserSyncResult } from '@aon/sync';
+import type { VerificationEventPayload } from '@aon/db';
 import type { BotDeps, Reply } from './handlers.js';
 import { t, type Lang } from './messages.js';
 import { describeSync, esc, gameFailure, removeGrantedRoles, syncDeps } from './shared.js';
+import { buildUserSyncEmbed } from './sync-embed.js';
 
 export interface VerifyCtx { deps: BotDeps; guildId: string; userId: string }
 const nowOf = (d: BotDeps) => (d.now ?? (() => new Date()))();
@@ -17,32 +19,56 @@ const ticketButtons = (lang: Lang, id: string): NonNullable<Reply['buttons']> =>
   { id: `vc:${id}`, label: t(lang, 'vt_check_btn'), primary: true }, { id: `vn:${id}`, label: t(lang, 'vt_new_btn') }, { id: `vx:${id}`, label: t(lang, 'vt_close_btn') },
 ];
 
+/** What a verification did to the member's roles. Shared by the reply (embed) and the verification log event. */
+interface Outcome { text: string; ok: boolean; sync: UserSyncResult | null; unverified: UnverifiedOutcome | null }
+
 /**
  * Role synchronisation right after a verification (grants the citizen role and everything else this server maps). `ok` is true only when it finished and
  * wrote every planned role: the optional Unverified-role removal runs only then, so nobody is left with neither role.
  */
-async function syncNote(c: VerifyCtx, lang: Lang): Promise<{ text: string; ok: boolean }> {
+async function syncNote(c: VerifyCtx, lang: Lang): Promise<Outcome> {
   try {
     const s = await syncOneUser(syncDeps(c.deps), c.guildId, c.userId);
-    if (!('error' in s) && (s.outcome === 'updated' || s.outcome === 'unchanged' || s.outcome === 'partial')) return { text: `${t(lang, 'link_synced_note')} ${describeSync(lang, s)}`, ok: s.blocked.length === 0 };
+    if (!('error' in s) && (s.outcome === 'updated' || s.outcome === 'unchanged' || s.outcome === 'partial')) return { text: `${t(lang, 'link_synced_note')} ${describeSync(lang, s)}`, ok: s.blocked.length === 0, sync: s, unverified: null };
   } catch { /* the link is already saved; roles follow at the next sync */ }
-  return { text: t(lang, 'link_sync_later'), ok: false };
+  return { text: t(lang, 'link_sync_later'), ok: false, sync: null, unverified: null };
 }
 
 /** Optional, per-server: remove the configured "Unverified" role. Never throws and never changes the verification reply; every outcome is audited by the service. */
-async function afterVerified(c: VerifyCtx, syncOk: boolean): Promise<void> {
-  try { await removeUnverifiedRole({ db: c.deps.db, discord: c.deps.discord }, { guildId: c.guildId, userId: c.userId, syncOk, actor: c.userId }); }
+async function afterVerified(c: VerifyCtx, o: Outcome): Promise<void> {
+  try { o.unverified = await removeUnverifiedRole({ db: c.deps.db, discord: c.deps.discord }, { guildId: c.guildId, userId: c.userId, syncOk: o.ok, actor: c.userId }); }
   catch (e) { c.deps.log?.(`unverified role removal failed unexpectedly: ${(e as Error).message}`); }
 }
+
+/** The verification log event payload for a finished verification (role ids and outcomes only; no code, no hash). */
+function payloadOf(o: Outcome): VerificationEventPayload {
+  const u = o.unverified;
+  return {
+    rolesAdded: o.sync?.added ?? [], rolesRemoved: o.sync?.removed ?? [], rolesBlocked: o.sync?.blocked.length ?? 0, syncOutcome: (o.sync ? o.sync.outcome : 'unavailable') as NonNullable<VerificationEventPayload['syncOutcome']>,
+    ...(u && u.status !== 'disabled' ? { unverified: { status: u.status, ...('roleId' in u ? { roleId: u.roleId } : {}), ...('reason' in u ? { reason: u.reason } : {}) } } : {}),
+  };
+}
+/** Records one verification event in the durable outbox (never throws, never blocks the reply beyond one INSERT) and wakes the delivery worker. */
+async function logEvent(c: VerifyCtx, e: Parameters<typeof recordVerificationEvent>[1]): Promise<void> {
+  const id = await recordVerificationEvent({ db: c.deps.db, ...(c.deps.log ? { log: c.deps.log } : {}), ...(c.deps.now ? { now: c.deps.now } : {}) }, e);
+  if (id) { try { c.deps.onVerificationEvent?.(); } catch { /* the worker polls anyway */ } }
+}
+/** Reply = the message text + (when a sync result exists) the shared sync card; the full original text is the plain fallback. */
+const withCard = (c: VerifyCtx, lang: Lang, key: 'vt_ok' | 'vt_already_linked', params: Record<string, string | number>, o: Outcome): Reply => {
+  const full = t(lang, key, { ...params, sync: o.text });
+  return o.sync ? { content: t(lang, key, { ...params, sync: '' }).trimEnd(), embed: buildUserSyncEmbed(lang, o.sync, nowOf(c.deps)), fallback: full } : { content: full };
+};
 
 /** Opens a ticket (`/verify`, the panel button, or `/link`). A member who is already verified just gets this server's roles. */
 export async function openTicket(c: VerifyCtx, username: string | undefined): Promise<Reply> {
   const lang = await langOf(c); const now = nowOf(c.deps);
   const global = await getGlobalLinkForUser(c.deps.db, c.userId);
   if (global) {
-    await ensureGuildLink(c.deps.db, { guildId: c.guildId, discordUserId: c.userId });            // explicit use of the bot in this server: no second verification
-    const sn = await syncNote(c, lang); await afterVerified(c, sn.ok);                                   // an existing global link activated in THIS server uses this server's setting
-    return { content: t(lang, 'vt_already_linked', { name: esc(global.username ?? global.playerId), id: global.playerId, sync: sn.text }) };
+    const ens = await ensureGuildLink(c.deps.db, { guildId: c.guildId, discordUserId: c.userId });   // explicit use of the bot in this server: no second verification
+    const sn = await syncNote(c, lang); await afterVerified(c, sn);                                     // an existing global link activated in THIS server uses this server's setting
+    // Logged only when this server's link was actually created now (repeated /verify by an already activated member is not an event).
+    if (ens.status === 'created') await logEvent(c, { guildId: c.guildId, kind: 'activated', discordUserId: c.userId, playerId: global.playerId, playerUsername: global.username, payload: { ...payloadOf(sn), ...(global.verifiedInGuild === null ? {} : { originThisServer: global.verifiedInGuild === c.guildId }) } });
+    return withCard(c, lang, 'vt_already_linked', { name: esc(global.username ?? global.playerId), id: global.playerId }, sn);
   }
   const open = await getPendingAttemptForUser(c.deps.db, c.userId, now);
   if (open && !username) return { content: t(lang, 'vt_existing', { name: esc(open.playerUsername ?? open.playerId) }), buttons: ticketButtons(lang, open.id) };
@@ -69,6 +95,7 @@ export async function checkTicket(c: VerifyCtx, attemptId: string): Promise<Repl
   const gate = await beginCheck(c.deps.db, { attemptId, discordUserId: c.userId, now });
   if (!gate.ok) {
     if (gate.code === 'TOO_SOON') return { content: t(lang, 'vt_too_soon', { s: Math.ceil((gate.retryAfterMs ?? 0) / 1000) }), buttons: ticketButtons(lang, attemptId) };
+    if (gate.code === 'LOCKED') { const at = await getAttempt(c.deps.db, attemptId); if (at) await logEvent(c, { guildId: c.guildId, kind: 'locked', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { checks: at.checkCount } }); }
     return { content: t(lang, gate.code === 'EXPIRED' ? 'vt_expired' : gate.code === 'LOCKED' ? 'vt_locked' : 'vt_gone') };
   }
   const at = gate.attempt;
@@ -95,8 +122,9 @@ export async function checkTicket(c: VerifyCtx, attemptId: string): Promise<Repl
     return { content: t(lang, done.code === 'EXPIRED' ? 'vt_expired' : 'vt_gone') };
   }
   if (done.displaced) for (const g of done.displaced.guilds) await removeGrantedRoles(c.deps, g.guildId, done.displaced.discordUserId, g.managedRoleIds);   // the unproven claimant loses what that claim granted
-  const sn = await syncNote(c, lang); await afterVerified(c, sn.ok);
-  return { content: t(lang, 'vt_ok', { name: esc(at.playerUsername ?? at.playerId), sync: sn.text }) };
+  const sn = await syncNote(c, lang); await afterVerified(c, sn);
+  await logEvent(c, { guildId: c.guildId, kind: done.alreadyLinked ? 'activated' : 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf(sn), ...(done.alreadyLinked ? {} : { displacedLegacy: !!done.displaced }) } });
+  return withCard(c, lang, 'vt_ok', { name: esc(at.playerUsername ?? at.playerId) }, sn);
 }
 
 /** "New code": same game account, fresh code (the old one stops working). */

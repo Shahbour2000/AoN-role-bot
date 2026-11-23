@@ -97,7 +97,7 @@ describe('one global link works in every server', () => {
     expect(await findLinkForUser(h.db, 'B', 'u1')).toBeNull(); expect(h.discord.has('B', 'u1').has(ROLE.pres)).toBe(false);
     const calls = h.game.companyCalls;
     const s = await send(h, { group: 'sync', sub: 'me', guildId: 'B' });                                       // first explicit use in B
-    expect(s.last().content).toContain(ROLE.pres); expect(h.discord.has('B', 'u1').has(ROLE.pres)).toBe(true);
+    expect(s.last().fallback).toContain(ROLE.pres); expect(h.discord.has('B', 'u1').has(ROLE.pres)).toBe(true);
     expect(h.game.companyCalls).toBe(calls);                                                                   // no new ownership check
     expect((await h.db.query('SELECT 1 FROM global_links')).rows.length).toBe(1);
     const v = await send(h, { group: 'verify', guildId: 'B', str: { username: 'Alpha' } }); expect(v.last().content).toContain('already verified');

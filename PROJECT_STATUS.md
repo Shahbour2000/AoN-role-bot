@@ -1,6 +1,6 @@
 # AoN Role Bot — project status
 
-Updated for **M2a (optional Unverified-role removal, section "M2a — this delivery")**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
+Updated for **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; section "M2b — this delivery")**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
 (no `.git` metadata in the upload, so no commit hash can be stated). Statuses: **COMPLETE** implemented and verified · **PARTIAL** implemented but
 incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evidence") · **BLOCKED** genuine external limitation · **NOT STARTED**.
 
@@ -20,7 +20,36 @@ incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evide
 | 6 | Guild-level lock (server type vs mappings); stale-response protection in pickers | **Delivery B: both fixed.** Lock proven on real PostgreSQL 16 (red/green); stale fix has a red/green test for one of two scenarios. |
 | – | Phase 3-6 items from the older plan (nickname sync, build roles formula, alliance, …) | unchanged, see the older phase tables below |
 
-## M2a — this delivery (optional Unverified-role removal after verification)
+## M2b — this delivery
+| Requirement | What exists now | Status | Evidence |
+|---|---|---|---|
+| Verification log channel per server | migration `0014`; `setVerificationLog`; dashboard card; API `GET|PUT .../verification/log`; off by default; must differ from the panel channel (both directions) | COMPLETE (code) | db 16, web API + jsdom, **PG16** |
+| Durable outbox, retry, auditability | `verification_log_events` (history + queue), lease claims, backoff 30 s-6 h / 7 attempts, permanent vs transient, Discord nonce, per-server caps, audit actions, 90-day pruning, auto re-queue after the admin fixes the setting | COMPLETE (mock Discord) | db, sync 14, bot flow 9, **PG16** concurrency |
+| Events | `verified` (new global link), `activated` (existing link activated here; origin this / another server, other server never named), `locked`, `test`; no code / hash stored | COMPLETE | bot flow tests |
+| Logging never breaks verification | recording never throws; reply does not wait; tested with the table dropped and a throwing hook | COMPLETE | bot tests |
+| Sync-result embeds | one shared AR / EN formatter for `/sync all`, `/sync me`, link confirmation, both verification replies; plain-text fallback; limits enforced | COMPLETE (mock) | bot 19 + 4 updated assertions |
+| General Ministers role | migration `0015`; allow-list `ministerDefense / ministerEconomy / ministerForeignAffairs`; grant, keep, remove rules; conservative on unknown data; role separation enforced | COMPLETE (code), **roster code for Foreign Affairs UNVERIFIED** | sync 15, db, core 3, client 3 |
+| Dashboard "Discord unavailable" | reliability fix + classified reasons; **root external cause NOT determined** | PARTIAL (fix done, cause unconfirmed) | web 20, resilience 14 |
+| Scalability analysis | `docs/INVESTIGATIONS_M2b.md`; estimates derived from code constants, no benchmarks | DOCUMENTED | – |
+| M5b specification | preserved in `docs/ROADMAP.md` 5.6 / 5.7; NOT started; Prestige open; cost schedule not re-verifiable here | NOT STARTED | – |
+
+**Open decisions:** which two government roles are "unnecessary" (nothing removed); Prestige budget; wiki check of the cost schedule.
+**Production-only checks (never run):** the log channel with real permissions (missing Embed Links, deleted channel, rate limit), a real verification producing one embed, Arabic right-to-left rendering in Discord, the sync embeds on desktop and mobile, `/sync all` on a large server, the Ministers role with a real Foreign Affairs minister (and the roster's actual code), the dashboard Verification page under load with the new log lines.
+**Known limitations:** delivery is at-least-once with duplicate suppression; `locked` events depend on the attempt row; the Foreign Affairs default code is trusted for removal only after the roster showed it; one unexplained worker crash was seen once in `web/test/ui.test.ts` (passed on two reruns and on the baseline).
+
+## Test results of M2b (this delivery)
+| Suite | Baseline (my run, PG16) | Final, **PG16** | Final, PGlite |
+|---|---|---|---|
+| core | 107 | 110 | 110 |
+| aon-client | 68 | 71 | 71 |
+| db | 143 | 160 | 160 |
+| sync | 147 | 176 | 175 (+1 PG-only skipped) |
+| bot | 114 | 142 | 142 |
+| web | 282 | 306 | 306 |
+| **total** | **861** | **965, 0 failed** | all passed |
+Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bot assertions (`content` -> `fallback` + embed), `web/test/ui.test.ts` (Ministers kind, Foreign Affairs value), `db/test/migrate.test.ts` (migration lists). **Not run:** real Discord, the live game API, a real browser, production.
+
+## M2a (previous delivery, optional Unverified-role removal after verification)
 | Requirement (docs/ROADMAP.md §4) | What exists now | Status | Evidence |
 |---|---|---|---|
 | Optional, disabled by default | migration `0013`: `guilds.unverified_role_enabled` (default false) + `unverified_role_id`; DB checks (enabled needs a role, id format) | COMPLETE (code) | db migration upgrade test on **PG16 and PGlite** |

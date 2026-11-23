@@ -34,7 +34,18 @@ export const PROXY_KIND = 'proxy_citizen';
 export const isIdentityKind = (k: string): boolean => (IDENTITY_KINDS as readonly string[]).includes(k);
 export const isProxyKind = (k: string): boolean => k === PROXY_KIND;
 
-const GOVERNMENT = ['president', 'vice_president', 'minister_defense', 'minister_foreign', 'minister_economy', 'congress', 'government_role'] as const;
+/**
+ * MINISTERIAL OFFICES: the raw game office codes that are ministries. The general `ministers` role is held by exactly the players who hold at least one of these.
+ * Evidence: `ministerDefense` / `ministerEconomy` are observed in the government roster; `ministerForeignAffairs` is the code in a real player profile
+ * (`roles.offices`, supplied by the owner). Presidents, vice presidents and Congress are NOT ministries. A code that merely looks like a ministry but is
+ * not listed here is deliberately NOT treated as one (it is surfaced as an unknown government role) until it is verified and added here.
+ */
+export const MINISTERIAL_OFFICES = ['ministerDefense', 'ministerEconomy', 'ministerForeignAffairs'] as const;
+export const isMinisterialOffice = (raw: string): boolean => (MINISTERIAL_OFFICES as readonly string[]).includes(raw);
+/** The ministry-specific role kinds and the office each one means (minister_foreign's code is the default; an administrator-supplied value still wins). */
+export const MINISTRY_KIND_OFFICE: Readonly<Record<string, string>> = { minister_defense: 'ministerDefense', minister_economy: 'ministerEconomy', minister_foreign: 'ministerForeignAffairs' };
+
+const GOVERNMENT = ['president', 'vice_president', 'minister_defense', 'minister_foreign', 'minister_economy', 'ministers', 'congress', 'government_role'] as const;
 export const KINDS_BY_TYPE: Readonly<Record<CommunityType, readonly string[]>> = {
   general: [...GOVERNMENT, 'citizen', 'party_member', 'party_leader', 'party_role', 'unit_member', 'unit_leader'],
   country: [...GOVERNMENT, 'citizen', 'party_member', 'party_leader', 'unit_member', 'unit_leader', PROXY_KIND, ...IDENTITY_KINDS],

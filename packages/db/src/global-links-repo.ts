@@ -7,9 +7,9 @@ import type { Db } from './db.js';
  * explicit use of the bot in that server (the bot has no privileged member-join intent).
  */
 export type GlobalMethod = 'company_verified' | 'admin_forced' | 'staff_approved' | 'legacy_unverified';
-export interface GlobalLink { id: string; discordUserId: string; playerId: string; username: string | null; method: GlobalMethod; verifiedAt: Date }
-interface Row { id: string; discord_user_id: string; player_id: string; player_username: string | null; method: GlobalMethod; verified_at: Date }
-const map = (r: Row): GlobalLink => ({ id: r.id, discordUserId: r.discord_user_id, playerId: r.player_id, username: r.player_username, method: r.method, verifiedAt: r.verified_at });
+export interface GlobalLink { id: string; discordUserId: string; playerId: string; username: string | null; method: GlobalMethod; verifiedAt: Date; /** The server where the proof was made (null for links that were never proven here). Used only to tell "this server" from "another server". */ verifiedInGuild: string | null }
+interface Row { id: string; discord_user_id: string; player_id: string; player_username: string | null; method: GlobalMethod; verified_at: Date; verified_in_guild?: string | null }
+const map = (r: Row): GlobalLink => ({ id: r.id, discordUserId: r.discord_user_id, playerId: r.player_id, username: r.player_username, method: r.method, verifiedAt: r.verified_at, verifiedInGuild: r.verified_in_guild ?? null });
 
 /** Only a company-verified link is proof of ownership. Every other method (legacy self-claim, staff approval, forced) can be displaced by a real proof. */
 export const isProof = (m: GlobalMethod): boolean => m === 'company_verified';

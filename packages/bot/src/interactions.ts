@@ -1,5 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle, type ButtonInteraction, type ChatInputCommandInteraction, type ModalSubmitInteraction } from 'discord.js';
 import type { ButtonInvocation, Invocation, ModalInvocation, Reply } from './handlers.js';
+import { validateEmbed } from './profile-card.js';
 
 const canManage = (i: { memberPermissions: { has(p: bigint): boolean } | null }) =>
   !!i.memberPermissions && (i.memberPermissions.has(PermissionFlagsBits.ManageGuild) || i.memberPermissions.has(PermissionFlagsBits.Administrator));
@@ -16,6 +17,21 @@ export function components(r: Reply) {
   return [new ActionRowBuilder<ButtonBuilder>().addComponents(r.buttons.map((b) => new ButtonBuilder().setCustomId(b.id).setLabel(b.label).setStyle(b.primary ? ButtonStyle.Primary : ButtonStyle.Secondary)))];
 }
 
+
+/**
+ * Sends a reply that may carry an embed. If the embed is invalid or Discord refuses it, the SAME reply is sent again as plain text (`fallback`, or the
+ * reply's own content), so a presentation problem can never leave the user without an answer. Public / ephemeral behaviour is decided by the caller's
+ * `send`, never here.
+ */
+export async function sendWithEmbedFallback(r: Reply, send: (body: { content: string; components: ReturnType<typeof components>; embeds?: NonNullable<Reply['embed']>[]; allowedMentions: { parse: never[] } }) => Promise<unknown>): Promise<void> {
+  const base = { components: components(r), allowedMentions: { parse: [] as never[] } };
+  if (r.embed && validateEmbed(r.embed).length === 0) {
+    try { await send({ ...base, content: r.content, embeds: [r.embed] }); return; }
+    catch (e) { if (r.fallback === undefined) throw e; /* fall through to plain text */ }
+  } else if (r.embed && r.fallback === undefined) { await send({ ...base, content: r.content, embeds: [r.embed] }); return; }   // legacy embed replies (profile card) keep their behaviour
+  await send({ ...base, content: r.fallback ?? r.content });
+}
+
 export function toInvocation(i: ChatInputCommandInteraction): Invocation {
   let used = false; let isPublic = false;
   return {
@@ -26,22 +42,22 @@ export function toInvocation(i: ChatInputCommandInteraction): Invocation {
     bool: (n) => i.options.getBoolean(n) ?? undefined,
     defer: async (o) => { if (!i.deferred && !i.replied) { isPublic = o?.public === true; await i.deferReply(isPublic ? {} : { flags: MessageFlags.Ephemeral }); used = true; } },
     reply: async (r) => {
-      const body = { content: r.content, components: components(r), ...(r.embed ? { embeds: [r.embed] } : {}), allowedMentions: { parse: [] as never[] } }; // never ping anyone
-      if (i.deferred || i.replied || used) await i.editReply(body);
-      else await i.reply({ ...body, flags: MessageFlags.Ephemeral });
+      await sendWithEmbedFallback(r, async (body) => {                                                                                             // never pings anyone (allowedMentions)
+        if (i.deferred || i.replied || used) await i.editReply(body);
+        else await i.reply({ ...body, flags: MessageFlags.Ephemeral });
+      });
     },
   };
 }
 
 export function toButtonInvocation(i: ButtonInteraction): ButtonInvocation {
   let deferredUpdate = false;
-  const body = (r: Reply) => ({ content: r.content, components: components(r), allowedMentions: { parse: [] as never[] } });
   return {
     guildId: i.guildId, userId: i.user.id, canManageGuild: canManage(i), memberRoleIds: roleIds(i), customId: i.customId,
-    update: async (r) => { if (deferredUpdate) await i.editReply(body(r)); else await i.update(body(r)); },
+    update: async (r) => { await sendWithEmbedFallback(r, async (b) => { if (deferredUpdate) await i.editReply(b); else await i.update(b); }); },
     deferUpdate: async () => { await i.deferUpdate(); deferredUpdate = true; },
     deferReply: async () => { await i.deferReply({ flags: MessageFlags.Ephemeral }); },
-    reply: async (r) => { if (i.deferred || i.replied) await i.editReply(body(r)); else await i.reply({ ...body(r), flags: MessageFlags.Ephemeral }); },
+    reply: async (r) => { await sendWithEmbedFallback(r, async (b) => { if (i.deferred || i.replied) await i.editReply(b); else await i.reply({ ...b, flags: MessageFlags.Ephemeral }); }); },
     showModal: async (m) => {
       await i.showModal(new ModalBuilder().setCustomId(m.id).setTitle(m.title).addComponents(
         new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId(m.fieldId).setLabel(m.label).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(m.maxLength))));
@@ -50,10 +66,9 @@ export function toButtonInvocation(i: ButtonInteraction): ButtonInvocation {
 }
 
 export function toModalInvocation(i: ModalSubmitInteraction): ModalInvocation {
-  const body = (r: Reply) => ({ content: r.content, components: components(r), allowedMentions: { parse: [] as never[] } });
   return {
     guildId: i.guildId, userId: i.user.id, customId: i.customId, field: (id) => i.fields.getTextInputValue(id).trim(),
     deferReply: async () => { await i.deferReply({ flags: MessageFlags.Ephemeral }); },
-    reply: async (r) => { if (i.deferred || i.replied) await i.editReply(body(r)); else await i.reply({ ...body(r), flags: MessageFlags.Ephemeral }); },
+    reply: async (r) => { await sendWithEmbedFallback(r, async (b) => { if (i.deferred || i.replied) await i.editReply(b); else await i.reply({ ...b, flags: MessageFlags.Ephemeral }); }); },
   };
 }

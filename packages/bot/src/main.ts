@@ -13,6 +13,8 @@ import { handleButton, handleCommand, handleModal, onGuildInstalled, type BotDep
 import { createDiscordPanelPublisher } from './panel-publisher.js';
 import { toButtonInvocation, toInvocation, toModalInvocation } from './interactions.js';
 import { startScheduler } from './scheduler.js';
+import { createDiscordVerificationLogSink } from './verification-log-sink.js';
+import { startVerificationLogWorker } from './verification-log-worker.js';
 
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
 
@@ -50,6 +52,9 @@ async function main() {
   log(`registered ${body.length} commands ${cfg.devGuildId ? '(dev guild)' : '(global)'}`);
 
   await client.login(cfg.discordToken);
+  const logSink = createDiscordVerificationLogSink(client);
+  const vlog = startVerificationLogWorker({ db, sink: logSink, log });   // durable outbox: events are in the database first, delivered (and retried) from here
+  deps.onVerificationEvent = vlog.kick;
   const scheduler = startScheduler(db, (guildId) => syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }), log);
 
   const health = async () => ({ database: await db.ping(), discord: client.isReady(), gameApi: { ...game.http.stats } as Record<string, number | null> });
@@ -60,10 +65,10 @@ async function main() {
     const web = loadWebConfig(process.env);                       // throws a precise, secret-free message if misconfigured
     const app = await buildApp({
       db, cfg: web, oauth: createDiscordOAuth({ clientId: web.clientId, clientSecret: web.clientSecret, redirectUri: web.redirectUri }),
-      botRest: createDiscordBotRest({ botToken: web.botToken, clientId: web.clientId }), game,
+      botRest: createDiscordBotRest({ botToken: web.botToken, clientId: web.clientId, log }), game,
       runSync: (guildId, actorId) => syncGuild({ db, game, discord, log }, { guildId, kind: 'all', requestedBy: actorId }),
       onUnlinked: async (guildId, userId, roleIds) => { const ok = await discord.assignableRoles(guildId); for (const r of roleIds) if (ok.has(r)) await discord.removeRole(guildId, userId, r, 'AoN role bot: account unlinked').catch(() => undefined); },
-      panelPublisher, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
+      panelPublisher, verificationLog: { sink: logSink, kick: vlog.kick }, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
     });
     await app.listen({ port: cfg.port, host: '0.0.0.0' });
     log(`dashboard + health on :${cfg.port} (${web.appBaseUrl})`);
@@ -78,7 +83,7 @@ async function main() {
     closeHttp = () => new Promise<void>((r) => { http.close(() => r()); });
   }
 
-  const shutdown = async () => { log('shutting down'); scheduler.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
+  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
   process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 }
 main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });

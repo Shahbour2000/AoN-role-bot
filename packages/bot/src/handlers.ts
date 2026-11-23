@@ -9,8 +9,11 @@ import { t, type Lang, type MsgKey } from './messages.js';
 import { buildProfileEmbed, type EmbedJson } from './profile-card.js';
 import { checkTicket, closeTicket, newCode, openTicket } from './verification.js';
 import { describeSync, esc, gameFailure, removeGrantedRoles, syncDeps } from './shared.js';
+import { buildGuildSyncEmbed, buildUserSyncEmbed, guildSyncFallbackText, type GuildSyncView } from './sync-embed.js';
 
-export interface Reply { content: string; buttons?: { id: string; label: string; primary?: boolean }[]; embed?: EmbedJson }
+const nowOf = (d: { now?: () => Date }): Date => (d.now ?? (() => new Date()))();
+export interface Reply { content: string; buttons?: { id: string; label: string; primary?: boolean }[]; embed?: EmbedJson;
+  /** Plain-text version of an embed reply: sent instead when the embed is invalid or Discord refuses it. */ fallback?: string }
 
 /**
  * Pluggable ownership check run before a link is created. The default is NAME-ONLY: it accepts any existing game player, which does
@@ -55,6 +58,8 @@ export interface BotDeps {
   };
   /** Posts / edits / removes the verification panel message (supplied by the Discord adapter; absent in tests that do not need it). Shared with the dashboard. */
   panelPublisher?: PanelPublisher;
+  /** Called after a verification event was recorded in the outbox so the delivery worker runs right away (optional; the worker also polls). */
+  onVerificationEvent?: () => void;
   verifier?: OwnershipVerifier;
   /** Where relative avatar paths live (UNVERIFIED assumption about the game's media host; configurable). */
   mediaBaseUrl?: string;
@@ -160,7 +165,7 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       await inv.defer();
       const r = await syncOneUser(syncDeps(deps), inv.guildId, inv.userId);
       if ('error' in r) return inv.reply({ content: r.error === 'BUSY' ? t(lang, 'busy') : t(lang, 'sync_need_link') });
-      return inv.reply({ content: describeSync(lang, r) });
+      return inv.reply({ content: '', embed: buildUserSyncEmbed(lang, r, nowOf(deps)), fallback: describeSync(lang, r) });   // embed card; the original sentence is the fallback
     }
     case 'sync/all': {
       if (!(await needAdmin())) return;
@@ -168,7 +173,8 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       await inv.reply({ content: t(lang, 'syncall_started') });
       const res = await syncGuild(syncDeps(deps), { guildId: inv.guildId, kind: 'all', requestedBy: inv.userId });
       if (!res.ok) return inv.reply({ content: res.code === 'ALREADY_RUNNING' ? t(lang, 'syncall_running') : t(lang, 'syncall_notconfigured') });
-      return inv.reply({ content: t(lang, 'syncall_done', { status: res.status, ...res.counts }) + (res.error ? `\n${res.error}` : '') });
+      const view: GuildSyncView = { status: res.status, counts: res.counts, details: res.details, ...(res.error ? { error: res.error } : {}) };
+      return inv.reply({ content: '', embed: buildGuildSyncEmbed(lang, view, nowOf(deps)), fallback: guildSyncFallbackText(lang, view) });
     }
     case 'force/link': {
       if (!(await needAdmin())) return;
@@ -268,12 +274,13 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
     if (!r.ok) return inv.update({ content: t(lang, r.code === 'ALREADY_LINKED_SELF' ? 'link_already_self' : r.code === 'PLAYER_ALREADY_LINKED' ? 'link_player_taken' : 'link_dup_pending') });
     if (!r.direct) return inv.update({ content: t(lang, r.conflict ? 'link_pending_conflict' : 'link_pending', { name: esc(nm) }) });
     // Direct link: active immediately. Refresh the member's roles right away (best effort; failures never undo the link).
-    let note = t(lang, 'link_sync_later');
+    let note = t(lang, 'link_sync_later'); let card: Reply['embed'];
     try {
       const s = await syncOneUser(syncDeps(deps), inv.guildId, p.userId);
-      if (!('error' in s) && (s.outcome === 'updated' || s.outcome === 'unchanged' || s.outcome === 'partial')) note = `${t(lang, 'link_synced_note')} ${describeSync(lang, s)}`;
+      if (!('error' in s) && (s.outcome === 'updated' || s.outcome === 'unchanged' || s.outcome === 'partial')) { note = `${t(lang, 'link_synced_note')} ${describeSync(lang, s)}`; card = buildUserSyncEmbed(lang, s, nowOf(deps)); }
     } catch { /* keep the "later" note */ }
-    return inv.update({ content: `${t(lang, 'link_direct_done', { name: esc(nm), id: p.playerId })}\n${note}` });
+    const head = t(lang, 'link_direct_done', { name: esc(nm), id: p.playerId });
+    return inv.update(card ? { content: head, embed: card, fallback: `${head}\n${note}` } : { content: `${head}\n${note}` });
   }
   if (kind === 'ul' && p.kind === 'unlink') {
     pending.delete(tk!);

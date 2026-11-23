@@ -1,4 +1,5 @@
 import {
+  MINISTRY_KIND_OFFICE, isMinisterialOffice,
   classifyBuild, computeRank, evaluateRankRules, membershipFamilyOf, planRoleChanges, validateLadder,
   type BuildClass, type Fetched, type RankDefinition, type RuleEvaluation,
 } from '@aon/core';
@@ -30,6 +31,8 @@ export interface UserSyncResult {
   rechecked?: boolean;
 }
 
+/** Offices that are never ministries, whatever an administrator types as a game value. */
+const NON_MINISTERIAL = new Set(['president', 'vicePresident', 'congress']);
 const RAW_ROLE: Partial<Record<RoleKind, string>> = {
   president: 'president', vice_president: 'vicePresident', minister_defense: 'ministerDefense', minister_economy: 'ministerEconomy', congress: 'congress',
 };
@@ -116,7 +119,7 @@ function enforceOneMembershipRole(maps: readonly RoleMapping[], evaluations: Rul
 }
 
 function evalMapping(m: RoleMapping, cfg: GuildConfig, playerId: string, roster: Fetched<GovernmentRoster> | undefined, profile: Fetched<PlayerProfile> | undefined, citizens: Fetched<CitizensIndex> | undefined,
-  parties?: Fetched<PartySummary[]>, units?: Fetched<UnitSummary[]>): RuleEvaluation {
+  parties?: Fetched<PartySummary[]>, units?: Fetched<UnitSummary[]>, siblings: readonly RoleMapping[] = []): RuleEvaluation {
   const id = m.discordRoleId;
   const q = (why: string): RuleEvaluation => ({ roleId: id, evidence: 'qualifies', why });
   const nq = (why: string): RuleEvaluation => ({ roleId: id, evidence: 'not_qualifies', why });
@@ -181,14 +184,33 @@ function evalMapping(m: RoleMapping, cfg: GuildConfig, playerId: string, roster:
       if (!U.ids.has(ms.value.id)) return U.idsComplete ? nq('foreign_unit') : unknown(id, 'unit_countries_incomplete');          // a unit of ANOTHER country never qualifies, whatever the nationality
       return ms.value.role === 'commander' ? q('unit_commander') : nq('not_unit_commander');       // the game's unit ROLE (commander); ownership is the separate ownerId check above
     }
+    case 'ministers': {
+      // The general Ministers role: held by every player who holds AT LEAST ONE ministerial office (an explicit allow-list, see MINISTERIAL_OFFICES), and by nobody else.
+      // President, vice president and Congress are not ministries. Same evidence rules as every government role: an unreadable / incomplete roster is
+      // "unknown" (nothing is granted or removed), and an office list is only ever taken from the complete, validated roster.
+      if (!cfg.countryId) return unknown(id, 'country_not_configured');
+      if (!roster || roster.status !== 'ok') return unknown(id, `roster_${roster?.status ?? 'missing'}`);
+      const held = rolesByPlayer(roster.data).get(playerId);
+      // Ministerial = the allow-list plus the office value an administrator of THIS server declared for its Foreign Affairs role (never president / vice president / congress).
+      const declared = new Set(siblings.filter((x) => x.kind === 'minister_foreign' && x.gameRef && !NON_MINISTERIAL.has(x.gameRef)).map((x) => x.gameRef));
+      const heldList = held ? [...held] : [];
+      if (heldList.some((o) => isMinisterialOffice(o) || declared.has(o))) return { roleId: id, evidence: 'qualifies', why: 'government_roster_ministerial' };
+      // An office this code does not recognise could be a ministry we have not seen yet: that player cannot be PROVEN not to be a minister, so nothing is removed.
+      if (heldList.some((o) => !NON_MINISTERIAL.has(o) && !isMinisterialOffice(o) && !declared.has(o))) return unknown(id, 'unrecognized_office');
+      return { roleId: id, evidence: 'not_qualifies', why: 'government_roster_ministerial' };
+    }
     case 'president': case 'vice_president': case 'minister_defense': case 'minister_economy': case 'congress':
     case 'minister_foreign': case 'government_role': {
-      const raw = RAW_ROLE[m.kind] ?? m.gameRef;          // minister_foreign: raw value not verified => admin supplies it via gameRef
+      const raw = RAW_ROLE[m.kind] ?? (m.gameRef || MINISTRY_KIND_OFFICE[m.kind]);          // minister_foreign: an administrator-supplied value wins, otherwise the code seen in a real profile
       if (!raw) return unknown(id, 'raw_role_not_configured');
       if (!cfg.countryId) return unknown(id, 'country_not_configured');
       if (!roster || roster.status !== 'ok') return unknown(id, `roster_${roster?.status ?? 'missing'}`);
       const held = rolesByPlayer(roster.data).get(playerId);
-      return { roleId: id, evidence: held?.has(raw) ? 'qualifies' : 'not_qualifies', why: 'government_roster' };
+      if (held?.has(raw)) return { roleId: id, evidence: 'qualifies', why: 'government_roster' };
+      // The DEFAULT Foreign Affairs code comes from a player profile, not from the roster. Until the roster itself has shown that code for someone, its absence proves
+      // nothing (the roster might spell the office differently), so the role is never REMOVED on that basis; a holder is still recognised and granted.
+      if (!m.gameRef && m.kind === 'minister_foreign' && !roster.data.members.some((x) => x.role === raw)) return unknown(id, 'raw_role_not_observed');
+      return { roleId: id, evidence: 'not_qualifies', why: 'government_roster' };
     }
     case 'citizen': {
       const ref = m.gameRef || cfg.countryId;
@@ -313,7 +335,7 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
   const assignable = await discord.assignableRoles(cfg.guildId);
   /** Everything that turns the CURRENT lookups into a plan. Re-runnable (the profile is re-read once when a membership change is about to be written). */
   const computePlan = () => {
-  const evaluations: RuleEvaluation[] = evalMaps.map((m) => evalMapping(m, cfg, link.playerId, roster, profile, citizens, parties, units));
+  const evaluations: RuleEvaluation[] = evalMaps.map((m) => evalMapping(m, cfg, link.playerId, roster, profile, citizens, parties, units, evalMaps));
   enforceOneMembershipRole(evalMaps, evaluations, base);
   // Player build roles: ONE classification (shared service) decides; only a definite War/Eco/Hybrid changes roles. 'unclassified'
   // (data complete, no build qualifies) and 'insufficient' (missing/invalid skills, failed profile) are never destructive: nothing changes.

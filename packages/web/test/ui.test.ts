@@ -235,7 +235,7 @@ describe('role mappings page', () => {
     const { c, l } = await setup(); const p = await openApp(c, l, `#/g/${G1}/roles`);
     await waitFor(() => p.$('#map-kind'), 'form'); const g = opts(p);
     expect(g.map((x) => x[0])).toEqual(['سيرفر الدولة', 'سيرفر الحزب', 'سيرفر الوحدة العسكرية']);
-    expect(g[0]![1]).toEqual(['president', 'vice_president', 'minister_defense', 'minister_foreign', 'minister_economy', 'congress', 'citizen', 'government_role']);
+    expect(g[0]![1]).toEqual(['president', 'vice_president', 'ministers', 'minister_defense', 'minister_foreign', 'minister_economy', 'congress', 'citizen', 'government_role']);
     expect(g[1]![1]).toEqual(['party_leader', 'party_role', 'party_member']); expect(g[2]![1]).toEqual(['unit_leader', 'unit_member']);
     expect([...p.$$('#map-kind option')].some((o) => (o.getAttribute('value') ?? '').startsWith('alliance'))).toBe(false);
   });
@@ -251,7 +251,8 @@ describe('role mappings page', () => {
     click(p, add); await waitFor(() => p.$$('tbody tr').length === 1, 'row'); expect(p.$('tbody tr')!.textContent).toContain('treasurer');
     const kind2 = p.$('#map-kind') as HTMLSelectElement;                                      // the page re-rendered after the add: use the new elements
     kind2.value = 'minister_foreign'; kind2.dispatchEvent(new p.win.Event('change', { bubbles: true }));
-    expect([...p.$$('#seen-values button')].map((b) => b.textContent)).toEqual(['ministerForeign']);
+    expect([...p.$$('#seen-values button')]).toHaveLength(0);                                   // M2b: Foreign Affairs no longer needs a game value (its code is known), so no chips are offered
+    expect([...p.$$('#map-kind option')].some((o) => o.getAttribute('value') === 'ministers')).toBe(true);   // the general Ministers role is offered for country servers
   });
   it('sensitive roles and roles already used as military ranks cannot be picked', async () => {
     const { c, l } = await setup();

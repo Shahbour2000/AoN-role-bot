@@ -207,7 +207,7 @@ describe('moderation workflow', () => {
     expect(ap.last().content).toBe('Approved.');
 
     const s = inv({ group: 'sync', sub: 'me' }); await handleCommand(h.deps, s.i);
-    expect(s.last().content).toContain(ROLE.pres);
+    expect(s.last().fallback).toContain(ROLE.pres); expect(JSON.stringify(s.last().embed)).toContain(ROLE.pres);   // M2b: the card shows the role; the original sentence is the plain fallback
     expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);
   });
   it('/sync me explains API trouble without touching roles', async () => {
@@ -216,7 +216,7 @@ describe('moderation workflow', () => {
     h.discord.give('A', 'u1', ROLE.pres); h.game.roster = { status: 'rate_limited', retryAfterMs: 9 };
     await (await import('@aon/db')).forceLink(h.db, { guildId: 'A', adminId: 'm', discordUserId: 'u1', playerId: 'p1', username: 'p1' });
     const s = inv({ group: 'sync', sub: 'me' }); await handleCommand(h.deps, s.i);
-    expect(s.last().content).toMatch(/No roles were changed/);
+    expect(s.last().fallback).toMatch(/No roles were changed/); expect(s.last().embed).toBeDefined();   // M2b: embed card + the original sentence as fallback
     expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);
   });
   it('/force link needs confirmation, then links as admin_linked; conflicts require replace', async () => {
@@ -241,7 +241,7 @@ describe('moderation workflow', () => {
     await forceLink(h.db, { guildId: 'A', adminId: 'm', discordUserId: 'u1', playerId: 'p1', username: null }); h.discord.give('A', 'u1');
     h.game.roster = rosterOf('eg', [{ userId: 'p1', role: 'president' }]);
     const c = inv({ group: 'sync', sub: 'all', admin: true, userId: 'mod' }); await handleCommand(h.deps, c.i);
-    expect(c.last().content).toMatch(/Server sync succeeded\. Total 1 · updated 1/);
+    expect(c.last().fallback).toMatch(/Server sync succeeded\. Total 1 · updated 1/); expect(c.last().embed?.title).toContain('Server sync');   // M2b: embed + original sentence as fallback
     const { startSyncJob } = await import('@aon/db');
     await startSyncJob(h.db, { guildId: 'A', kind: 'all', requestedBy: null });
     const d = inv({ group: 'sync', sub: 'all', admin: true, userId: 'mod' }); await handleCommand(h.deps, d.i);

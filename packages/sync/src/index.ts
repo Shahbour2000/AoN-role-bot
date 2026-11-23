@@ -3,3 +3,4 @@ export * from './member-sync.js';
 export * from './guild-sync.js';
 export * from './panel.js';
 export * from './unverified.js';
+export * from './verification-log.js';

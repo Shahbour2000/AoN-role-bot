@@ -5,7 +5,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, disallowedEnabledModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { SHARED_IDENTITY_KINDS, describeShape } from '@aon/core';
-import { audit, getGlobalLinkForUser, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
+import { audit, getGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
   ROLE_KINDS, BUILD_ROLE_KEYS, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
@@ -13,7 +13,7 @@ import {
   verificationStats, getPanel, savePanelSettings,
   setProxyCountry, removeProxyCountry, setIdentityRole, listAdminRoles, addAdminRole, removeAdminRole, guildsWithAdminRoles, MAX_ADMIN_ROLES,
 } from '@aon/db';
-import { publishVerificationPanel, type PanelPublisher } from '@aon/sync';
+import { publishVerificationPanel, sendVerificationLogTest, type PanelPublisher, type VerificationLogSink } from '@aon/sync';
 import type { WebConfig } from './config.js';
 import { open, pkceChallenge, randomToken, safeEqual, seal, sha256 } from './crypto.js';
 import { DiscordAuthError, type DiscordBotRest, type DiscordGuildInfo, type DiscordOAuth } from './discord.js';
@@ -38,6 +38,8 @@ export interface WebDeps {
   onUnlinked?(guildId: string, discordUserId: string, roleIds: string[]): Promise<void>;
   /** Posts / edits the verification panel in Discord (same adapter the `/admin verify-panel` command uses). Absent => publishing answers `publisher_unavailable`. */
   panelPublisher?: PanelPublisher;
+  /** Verification log delivery (M2b): the sink used by the "send a test message" button and a hook that wakes the outbox worker. Absent => the test answers `sink_unavailable`. */
+  verificationLog?: { sink: VerificationLogSink; kick?: () => void };
   /** Extra origins the dashboard may load entity images from (the game API's own origin). Nothing else is ever allowed. */
   imageOrigins?: string[];
   health?(): Promise<{ database: boolean; discord: boolean; gameApi: Record<string, number | null> | null }>;
@@ -65,6 +67,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   const log = deps.log ?? (() => undefined);
   const authLimit = limiter(20, 60_000, () => clock().getTime());
   const writeLimit = limiter(90, 60_000, () => clock().getTime());
+  const testLimit = limiter(5, 60_000, () => clock().getTime());
   const guildCache = new Map<string, { at: number; guilds: DiscordGuildInfo[] }>();
   const origin = cfg.appBaseUrl;
 
@@ -99,20 +102,34 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     return typeof t === 'string' && safeEqual(t, s.csrfToken);
   }
 
+  // One in-flight guild lookup per session: a page that fires several API calls at once (the Verification page sends four) asks Discord ONCE.
+  const guildFlight = new Map<string, Promise<DiscordGuildInfo[] | null>>();
+  const STALE_GUILDS_MS = 120_000;
   async function liveGuilds(s: Session): Promise<DiscordGuildInfo[] | null> {
     const hit = guildCache.get(s.tokenHash);
     if (hit && clock().getTime() - hit.at < 30_000) return hit.guilds;   // short cache only; permissions are re-read from Discord, never trusted from the client
-    const token = open(cfg.sessionSecret, s.accessTokenEnc);
-    if (!token) return null;
-    try {
-      const guilds = await deps.oauth.fetchGuilds(token);
-      guildCache.set(s.tokenHash, { at: clock().getTime(), guilds });
-      return guilds;
-    } catch (e) {
-      if (e instanceof DiscordAuthError) { await deleteSessionRow(db, s.tokenHash); guildCache.delete(s.tokenHash); return null; }   // token revoked/expired => end session
-      throw e;
-    }
+    const running = guildFlight.get(s.tokenHash); if (running) return running;
+    const p = (async (): Promise<DiscordGuildInfo[] | null> => {
+      const token = open(cfg.sessionSecret, s.accessTokenEnc);
+      if (!token) return null;
+      try {
+        const guilds = await deps.oauth.fetchGuilds(token);
+        guildCache.set(s.tokenHash, { at: clock().getTime(), guilds });
+        return guilds;
+      } catch (e) {
+        if (e instanceof DiscordAuthError) { await deleteSessionRow(db, s.tokenHash); guildCache.delete(s.tokenHash); return null; }   // token revoked/expired => end session
+        deps.log?.(`dashboard: Discord guild list failed (${e instanceof Error ? e.message.slice(0, 80) : 'error'})${hit && clock().getTime() - hit.at < STALE_GUILDS_MS ? '; serving the last list (< 2 min old)' : ''}`);
+        if (hit && clock().getTime() - hit.at < STALE_GUILDS_MS) return hit.guilds;       // Discord hiccup: keep the dashboard usable for at most 2 minutes
+        throw e;
+      }
+    })().finally(() => { guildFlight.delete(s.tokenHash); });
+    guildFlight.set(s.tokenHash, p); return p;
   }
+  /** The 503 every Discord-read failure returns. Same error code as before; `reason` says WHY (rate limit, bot not in the server, ...) when known. */
+  const unavailable = (reply: FastifyReply, source: 'bot' | 'oauth' = 'bot') => {
+    const lf = source === 'bot' ? deps.botRest.lastFailure?.() : null;
+    return fail(reply, 503, 'discord_unavailable', { reason: source === 'oauth' ? 'discord_oauth' : lf && clock().getTime() - lf.at < 15_000 ? lf.reason : 'unknown' });
+  };
 
   /**
    * Trusted bot administrator: holds one of the server's configured trusted roles. The member's roles are read from Discord by the BOT (never from the
@@ -141,7 +158,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
       if (!writeLimit(`w:${s.tokenHash}`)) { await fail(reply, 429, 'rate_limited'); return null; }
     }
     let guilds: DiscordGuildInfo[] | null;
-    try { guilds = await liveGuilds(s); } catch { await fail(reply, 503, 'discord_unavailable'); return null; }
+    try { guilds = await liveGuilds(s); } catch { await unavailable(reply, 'oauth'); return null; }
     if (!guilds) { await fail(reply, 401, 'unauthenticated'); return null; }
     const g = guilds.find((x) => x.id === guildId);
     if (!g) { await fail(reply, 403, 'forbidden'); return null; }                                  // same answer whether or not the guild exists
@@ -200,7 +217,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const s = await currentSession(req);
     if (!s) return fail(reply, 401, 'unauthenticated');
     let guilds: DiscordGuildInfo[] | null;
-    try { guilds = await liveGuilds(s); } catch { return fail(reply, 503, 'discord_unavailable'); }
+    try { guilds = await liveGuilds(s); } catch { return unavailable(reply, 'oauth'); }
     if (!guilds) return fail(reply, 401, 'unauthenticated');
     const manageable = guilds.filter(canManageGuild);       // ONLY guilds the user may manage (or is a trusted bot administrator of) are ever returned
     const others = guilds.filter((g) => !canManageGuild(g)); const withTrust = await guildsWithAdminRoles(db, others.map((g) => g.id));
@@ -306,7 +323,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (b.verificationChannelId !== undefined) {
       if (b.verificationChannelId !== null) {
         const chans = await deps.botRest.listChannels(a.guildId);
-        if (!chans) return fail(reply, 503, 'discord_unavailable');
+        if (!chans) return unavailable(reply);
         if (!chans.some((c) => c.id === b.verificationChannelId && TEXT_CHANNEL.has(c.type))) return fail(reply, 422, 'invalid_channel');   // a channel of another server is never accepted
       }
       patch.verification_channel_id = b.verificationChannelId;
@@ -314,6 +331,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     let removedMappings = 0;
     try { removedMappings = (await updateGuildSettings(db, a.guildId, patch, a.session.discordUserId, clock(), { confirmRemoveIncompatible: b.confirmRemoveIncompatible === true })).removedMappings.length; }   // re-anchors the durable schedule atomically
     catch (e) {
+      if (e instanceof PanelChannelIsLogChannelError) return fail(reply, 409, 'channel_is_log_channel');         // the ticket panel and the staff log must be different channels; nothing was saved
       if (e instanceof CountryReservedError) return fail(reply, 409, 'country_reserved');                          // nothing was saved
       if (e instanceof IncompatibleMappingsError) return fail(reply, 409, 'incompatible_mappings', { mappings: e.mappings });   // nothing was saved; resend with confirmRemoveIncompatible
       throw e;
@@ -343,7 +361,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.get('/api/guilds/:guildId/roles', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const roles = await rolesFor(a.guildId);
-    return roles ? { roles } : fail(reply, 503, 'discord_unavailable');
+    return roles ? { roles } : unavailable(reply);
   });
 
   // ------------------------------------------------------------------ verification tickets
@@ -351,12 +369,48 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.get('/api/guilds/:guildId/channels', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const chans = await deps.botRest.listChannels(a.guildId);
-    return chans ? { channels: chans.filter((c) => TEXT_CHANNEL.has(c.type)).sort((x, y) => x.position - y.position).map((c) => ({ id: c.id, name: c.name })) } : fail(reply, 503, 'discord_unavailable');
+    return chans ? { channels: chans.filter((c) => TEXT_CHANNEL.has(c.type)).sort((x, y) => x.position - y.position).map((c) => ({ id: c.id, name: c.name })) } : unavailable(reply);
   });
   app.get('/api/guilds/:guildId/verification', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const [stats, cfg] = await Promise.all([verificationStats(db, a.guildId, clock()), getGuildConfig(db, a.guildId)]);
     return { channelId: cfg?.verificationChannelId ?? null, unverifiedRole: { enabled: cfg?.unverifiedRoleEnabled ?? false, roleId: cfg?.unverifiedRoleId ?? null }, ...stats };
+  });
+  // ---- verification log channel (M2b): settings, delivery status, test message. Every value is per server; nothing here can read or change another server.
+  const logView = async (guildId: string) => {
+    const [cfg, outbox] = await Promise.all([getGuildConfig(db, guildId), getOutboxSummary(db, guildId)]);
+    return { enabled: cfg?.verificationLogEnabled ?? false, channelId: cfg?.verificationLogChannelId ?? null, canTest: !!deps.verificationLog, outbox };
+  };
+  app.get('/api/guilds/:guildId/verification/log', async (req, reply) => { const a = await guard(req, reply); if (!a) return; return { log: await logView(a.guildId) }; });
+  app.put('/api/guilds/:guildId/verification/log', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const body = z.object({ enabled: z.boolean(), channelId: z.string().regex(SNOWFLAKE).nullable() }).strict().safeParse(req.body);
+    if (!body.success) return fail(reply, 422, 'validation');
+    if (body.data.enabled && body.data.channelId === null) return fail(reply, 422, 'channel_required');
+    if (body.data.channelId !== null) {                                                          // the channel must exist, be a text channel and belong to THIS server
+      const chans = await deps.botRest.listChannels(a.guildId);
+      if (!chans) return unavailable(reply);
+      if (!chans.some((c) => c.id === body.data.channelId && TEXT_CHANNEL.has(c.type))) return fail(reply, 422, 'invalid_channel');
+    }
+    const res = await setVerificationLog(db, { guildId: a.guildId, enabled: body.data.enabled, channelId: body.data.channelId, actor: a.session.discordUserId });
+    if (!res.ok) return fail(reply, res.code === 'SAME_AS_PANEL' ? 409 : res.code === 'GUILD_NOT_FOUND' ? 404 : 422, res.code === 'SAME_AS_PANEL' ? 'channel_is_panel_channel' : res.code.toLowerCase());
+    let requeued = 0;
+    if (body.data.enabled) { requeued = await requeueFailedEvents(db, { guildId: a.guildId, now: clock(), sinceMs: 24 * 3600_000 }); if (requeued) deps.verificationLog?.kick?.(); }   // events that failed while the channel was broken are sent now
+    return { ok: true, requeued, log: await logView(a.guildId) };
+  });
+  app.post('/api/guilds/:guildId/verification/log/test', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    if (!testLimit(a.guildId)) return fail(reply, 429, 'rate_limited');                    // at most a few test messages per minute per server
+    const r = await sendVerificationLogTest({ db, sink: deps.verificationLog?.sink, now: clock, ...(deps.log ? { log: deps.log } : {}) }, { guildId: a.guildId, actor: a.session.discordUserId });
+    if (r.ok) return { ok: true, messageId: r.messageId, url: `https://discord.com/channels/${a.guildId}/${r.channelId}/${r.messageId}`, log: await logView(a.guildId) };
+    switch (r.code) {
+      case 'not_configured': return fail(reply, 409, 'no_channel');
+      case 'sink_unavailable': return fail(reply, 503, 'publisher_unavailable');
+      case 'missing_permissions': return fail(reply, 422, 'bot_missing_permissions', { missing: r.missing ?? [] });
+      case 'channel_unavailable': return fail(reply, 422, 'invalid_channel');
+      case 'rate_limited': return fail(reply, 429, 'discord_rate_limited');
+      default: return fail(reply, 502, 'discord_error');
+    }
   });
   /**
    * Optional: remove this server's "Unverified" role from a member after a successful verification. Disabled by default. The role must exist in THIS
@@ -368,7 +422,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (!body.success) return fail(reply, 422, 'validation');
     if (body.data.enabled && body.data.roleId === null) return fail(reply, 422, 'role_required');
     if (body.data.enabled && body.data.roleId !== null) {                                   // a DISABLED setting may keep a role that no longer exists; an enabled one must be usable now
-      const ru = await usableRole(a.guildId, body.data.roleId); if (ru === 'unavailable') return fail(reply, 503, 'discord_unavailable'); if (ru === 'invalid') return fail(reply, 422, 'role_invalid');
+      const ru = await usableRole(a.guildId, body.data.roleId); if (ru === 'unavailable') return unavailable(reply); if (ru === 'invalid') return fail(reply, 422, 'role_invalid');
       // the bot must be able to REMOVE it: Manage Roles and the role below the bot's top role (a role above the bot would fail on every verification)
       const found = (await rolesFor(a.guildId))?.find((r) => r.id === body.data.roleId); if (found && !found.manageable) return fail(reply, 422, 'role_not_removable');
     }
@@ -435,7 +489,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const wanted = p.data.ranks.map((r) => r.discordRoleId).filter((x): x is string => x !== null);
     if (wanted.length) {
       const roles = await rolesFor(a.guildId);
-      if (!roles) return fail(reply, 503, 'discord_unavailable');
+      if (!roles) return unavailable(reply);
       const bad = unusableRoles(roles, wanted);
       if (bad.length) return fail(reply, 422, 'role_invalid', { roleIds: bad });             // must exist in THIS guild and be safe to manage
     }
@@ -474,7 +528,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
       if (!own.data.some((o) => o.id === p.data.gameRef)) return fail(reply, 422, 'entity_not_in_country');
     }
     const roles = await rolesFor(a.guildId);
-    if (!roles) return fail(reply, 503, 'discord_unavailable');
+    if (!roles) return unavailable(reply);
     const role = roles.find((r) => r.id === p.data.discordRoleId);
     if (!role || unusableRoles(roles, [p.data.discordRoleId]).length) return fail(reply, 422, 'role_invalid');
     const res = await addRoleMapping(db, { guildId: a.guildId, kind: p.data.kind, ...(p.data.gameRef ? { gameRef: p.data.gameRef } : {}), discordRoleId: p.data.discordRoleId, actor: a.session.discordUserId });
@@ -494,7 +548,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     return unusableRoles(roles, [roleId]).length ? 'invalid' : 'ok';
   };
   const mappingFail = (reply: FastifyReply, code: string) =>
-    fail(reply, code === 'ROLE_CONFLICT' || code === 'ROLE_IN_USE' || code === 'ROLE_ENTITY_DUPLICATE' ? 409 : 422, code === 'KIND_NOT_ALLOWED' ? 'kind_not_allowed_for_type' : code.toLowerCase());
+    fail(reply, code === 'ROLE_CONFLICT' || code === 'ROLE_IN_USE' || code === 'ROLE_ENTITY_DUPLICATE' || code === 'MINISTERS_ALREADY_SET' ? 409 : 422, code === 'KIND_NOT_ALLOWED' ? 'kind_not_allowed_for_type' : code.toLowerCase());
   const countryName = async (id: string): Promise<string | null> => {
     const g = deps.game; if (!g.countryOptions) return null;
     const r = await cachedOptions('countries', () => g.countryOptions!()); return r.status === 'ok' ? (r.data.find((o) => o.id === id)?.name ?? null) : null;
@@ -519,7 +573,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (list.status !== 'ok') return fail(reply, 503, `game_${list.status}`);
     const country = list.data.find((o) => o.id === countryId);
     if (!country) return fail(reply, 422, 'unknown_country');
-    const ru = await usableRole(a.guildId, body.data.discordRoleId); if (ru === 'unavailable') return fail(reply, 503, 'discord_unavailable'); if (ru === 'invalid') return fail(reply, 422, 'role_invalid');
+    const ru = await usableRole(a.guildId, body.data.discordRoleId); if (ru === 'unavailable') return unavailable(reply); if (ru === 'invalid') return fail(reply, 422, 'role_invalid');
     const res = await setProxyCountry(db, { guildId: a.guildId, countryId: country.id, discordRoleId: body.data.discordRoleId, actor: a.session.discordUserId });
     return res.ok ? { ok: true, countryId: country.id, countryName: country.name } : res.code === 'SAME_AS_OWN_COUNTRY' ? fail(reply, 422, 'same_country') : mappingFail(reply, res.code);
   });
@@ -538,7 +592,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.put('/api/guilds/:guildId/identity-roles', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;
     const body = z.object({ kind: z.enum(SHARED_IDENTITY_KINDS), roleId: z.string().regex(SNOWFLAKE).nullable() }).strict().safeParse(req.body); if (!body.success) return fail(reply, 422, 'validation');
-    if (body.data.roleId !== null) { const ru = await usableRole(a.guildId, body.data.roleId); if (ru === 'unavailable') return fail(reply, 503, 'discord_unavailable'); if (ru === 'invalid') return fail(reply, 422, 'role_invalid'); }
+    if (body.data.roleId !== null) { const ru = await usableRole(a.guildId, body.data.roleId); if (ru === 'unavailable') return unavailable(reply); if (ru === 'invalid') return fail(reply, 422, 'role_invalid'); }
     const res = await setIdentityRole(db, { guildId: a.guildId, kind: body.data.kind, discordRoleId: body.data.roleId, actor: a.session.discordUserId });
     return res.ok ? { ok: true } : mappingFail(reply, res.code);
   });
@@ -554,7 +608,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.post('/api/guilds/:guildId/admin-roles', async (req, reply) => {
     const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
     const body = z.object({ roleId: z.string().regex(SNOWFLAKE) }).strict().safeParse(req.body); if (!body.success) return fail(reply, 422, 'validation');
-    const roles = await rolesFor(a.guildId); if (!roles) return fail(reply, 503, 'discord_unavailable');
+    const roles = await rolesFor(a.guildId); if (!roles) return unavailable(reply);
     const role = roles.find((r) => r.id === body.data.roleId);
     // @everyone would make EVERY member a bot administrator; integration roles belong to bots. Neither is ever accepted. (Roles that carry Discord's Administrator permission are fine: the role itself adds nothing.)
     if (!role || role.reason === 'everyone_role' || role.reason === 'integration_managed') return fail(reply, 422, 'role_invalid');
@@ -633,7 +687,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const ids = Object.values(p.data).filter((x): x is string => typeof x === 'string');
     if (ids.length) {
       const roles = await rolesFor(a.guildId);
-      if (!roles) return fail(reply, 503, 'discord_unavailable');
+      if (!roles) return unavailable(reply);
       const bad = unusableRoles(roles, ids);                                                       // must exist in THIS server and be safe to manage
       if (bad.length) return fail(reply, 422, 'role_invalid', { roleIds: bad });
     }
@@ -754,7 +808,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (own.status !== 'ok') return fail(reply, 503, `game_${own.status}`);
     const entity = own.data.find((o) => o.id === params.entityId);
     if (!entity) return fail(reply, 422, 'entity_not_in_country');
-    const ru = await usableRole(a.guildId, body.data.discordRoleId); if (ru === 'unavailable') return fail(reply, 503, 'discord_unavailable'); if (ru === 'invalid') return fail(reply, 422, 'role_invalid');
+    const ru = await usableRole(a.guildId, body.data.discordRoleId); if (ru === 'unavailable') return unavailable(reply); if (ru === 'invalid') return fail(reply, 422, 'role_invalid');
     const res = await setEntityMemberRole(db, { guildId: a.guildId, kind: memberKindOf(type.data), entityId: entity.id, discordRoleId: body.data.discordRoleId, actor: a.session.discordUserId });
     return res.ok ? { ok: true, entityId: entity.id, name: entity.name } : mappingFail(reply, res.code);
   });

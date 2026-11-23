@@ -19,7 +19,10 @@
   }
   // Never leave the skeleton on screen: every failure ends in a localized message with a Retry button.
   const failPanel = (msg, retry) => el('div', { class: 'callout warn', role: 'alert' }, el('p', { text: msg }), el('div', { class: 'row' }, el('button', { class: 'btn primary', type: 'button', id: 'retry', text: t('retry'), onclick: retry })));
-  const errText = (r) => { const k = `e_${r.data?.error}`; const s = t(k); return s === k ? t('error_generic') : s; };
+  const errText = (r) => {
+    const rk = r.data?.reason ? `e_${r.data.error}_${r.data.reason}` : null; if (rk) { const rs = t(rk); if (rs !== rk) return rs; }     // a specific reason (rate limit, bot not in the server, ...) when the server knows it
+    const k = `e_${r.data?.error}`; const s = t(k); return s === k ? t('error_generic') : s;
+  };
   function toast(msg, bad = false) {
     document.querySelectorAll('.toast').forEach((n) => n.remove());
     const n = el('div', { class: `toast${bad ? ' bad' : ''}`, role: 'status', text: msg }); document.body.append(n); setTimeout(() => n.remove(), 4000);
@@ -283,11 +286,11 @@
   // ---------------------------------------------------------------- role mappings
   // Grouped by community type. Alliance kinds are NOT offered: there is no verified game data behind them.
   const KIND_GROUPS = [
-    ['grp_country', ['president', 'vice_president', 'minister_defense', 'minister_foreign', 'minister_economy', 'congress', 'citizen', 'government_role']],
+    ['grp_country', ['president', 'vice_president', 'ministers', 'minister_defense', 'minister_foreign', 'minister_economy', 'congress', 'citizen', 'government_role']],
     ['grp_party', ['party_leader', 'party_role', 'party_member']],
     ['grp_unit', ['unit_leader', 'unit_member']],
   ];
-  const NEEDS_VALUE = ['minister_foreign', 'government_role', 'party_role'];
+  const NEEDS_VALUE = ['government_role', 'party_role'];      // minister_foreign no longer needs one: its office code (ministerForeignAffairs) is known
   async function rolesPage(g) {
     const [m, rl, rk, st, cfg] = await Promise.all([api('GET', `/api/guilds/${g}/mappings`), api('GET', `/api/guilds/${g}/roles`), api('GET', `/api/guilds/${g}/ranks`), api('GET', `/api/guilds/${g}/sync/status`), api('GET', `/api/guilds/${g}/settings`)]);
     const allowed = cfg.ok ? new Set(cfg.data.settings.allowedKinds) : null;      // the server type decides which role kinds exist
@@ -302,7 +305,7 @@
     const ref = el('input', { class: 'wide', maxlength: 80, id: 'map-ref' }); const role = roleSelect(roles, '', false, rankRoles);
     const chips = el('div', { id: 'seen-values', class: 'row' });
     const refreshChips = () => {
-      const vals = kind.value === 'party_role' ? Object.keys(seen.party || {}) : ['government_role', 'minister_foreign'].includes(kind.value) ? (seen.governmentUnknown || []) : [];
+      const vals = kind.value === 'party_role' ? Object.keys(seen.party || {}) : ['government_role'].includes(kind.value) ? (seen.governmentUnknown || []) : [];
       chips.replaceChildren(...(NEEDS_VALUE.includes(kind.value) ? [el('span', { class: 'muted', text: vals.length ? t('map_seen') : t('map_seen_none') }), ...vals.map((v) => el('button', { class: 'btn', type: 'button', text: v, onclick: () => { ref.value = v; } }))] : []));
     };
     kind.addEventListener('change', refreshChips); refreshChips();
@@ -512,7 +515,7 @@
 
   // ---------------------------------------------------------------- verification tickets
   async function verifyPage(g) {
-    const [st, ch, pn, rl] = await Promise.all([api('GET', `/api/guilds/${g}/verification`), api('GET', `/api/guilds/${g}/channels`), api('GET', `/api/guilds/${g}/verification/panel`), api('GET', `/api/guilds/${g}/roles`)]);
+    const [st, ch, pn, rl, lg] = await Promise.all([api('GET', `/api/guilds/${g}/verification`), api('GET', `/api/guilds/${g}/channels`), api('GET', `/api/guilds/${g}/verification/panel`), api('GET', `/api/guilds/${g}/roles`), api('GET', `/api/guilds/${g}/verification/log`)]);
     if (!st.ok) return [failPanel(errText(st), route)];
     const d = st.data; const n = (k) => fmtNum(d.last30d[k] ?? 0);
     const kpi = (ic, label, value) => el('div', { class: 'card stat' }, el('h3', {}, icon(ic), ' ', label), el('p', { text: value }));
@@ -530,8 +533,9 @@
     return [
       el('div', { class: 'stats' }, kpi('check', t('vf_verified'), n('verified')), kpi('clock', t('vf_pending'), n('pending')), kpi('close', t('vf_failed'), fmtNum((d.last30d.expired ?? 0) + (d.last30d.cancelled ?? 0) + (d.last30d.locked ?? 0))), kpi('link', t('vf_linked'), fmtNum(d.linkedMembers.total))),
       el('div', { class: 'card' }, el('h3', { text: t('vf_channel') }), el('p', { class: 'muted', text: t('vf_channel_hint') }),
-        ch.ok ? field(t('vf_channel'), sel) : el('p', { class: 'err', text: t('vf_channels_unavailable') }), el('div', { class: 'row' }, ch.ok ? save : [])),
+        ch.ok ? field(t('vf_channel'), sel) : el('p', { class: 'err', text: ch.data && ch.data.reason && errText(ch) !== t('error_generic') ? `${t('vf_channels_unavailable')} ${errText(ch)}` : t('vf_channels_unavailable') }), el('div', { class: 'row' }, ch.ok ? save : [])),
       unverifiedCard(g, d.unverifiedRole, rl),
+      verificationLogCard(g, lg, ch),
       panelEditorSafe(g, pn, ch.ok ? ch.data.channels : [], sel, d.channelId),
       legacy ? el('div', { class: 'callout warn', role: 'note' }, el('p', { text: t('vf_legacy_note', { n: fmtNum(legacy) }) })) : null,
       el('h3', { text: t('vf_recent') }),
@@ -558,6 +562,34 @@
     });
     return el('div', { class: 'card', id: 'uv-card' }, el('h3', { text: t('uv_title') }), el('p', { class: 'muted', text: t('uv_hint') }),
       el('label', { class: 'check' }, on, ' ', t('uv_enable')), field(t('uv_role'), pick), warn, el('div', { class: 'row' }, save));
+  }
+
+
+  /** Verification log channel (M2b): toggle + channel picker + delivery status + test message. Off by default; per server. */
+  function verificationLogCard(g, lg, ch) {
+    if (!lg || !lg.ok || !lg.data || !lg.data.log) return el('div', { class: 'card', id: 'vlog-card' }, el('h3', { text: t('vlog_title') }), el('p', { class: 'err', text: lg && lg.data ? errText(lg) : t('error_generic') }));
+    let cur = lg.data.log; const chans = ch && ch.ok ? ch.data.channels : null;
+    const on = el('input', { type: 'checkbox', id: 'vlog-enabled', ...(cur.enabled ? { checked: true } : {}) });
+    const sel = el('select', { id: 'vlog-channel' }, el('option', { value: '', text: t('vf_channel_none') }), (chans || []).map((c) => el('option', { value: c.id, text: `# ${c.name}`, ...(c.id === cur.channelId ? { selected: true } : {}) })));
+    if (cur.channelId && chans && !chans.some((c) => c.id === cur.channelId)) sel.append(el('option', { value: cur.channelId, text: cur.channelId, selected: true }));
+    const status = el('p', { class: 'muted', id: 'vlog-status' });
+    const showStatus = () => { const o = cur.outbox || {}; status.textContent = t('vlog_stat', { sent: fmtNum(o.sent || 0), pending: fmtNum(o.pending || 0), failed: fmtNum(o.failed || 0) }) + (o.lastError ? ` · ${t('vlog_last_error', { e: o.lastError })}` : ''); };
+    showStatus();
+    const perms = (r) => (r.data && r.data.error === 'bot_missing_permissions' ? t('e_bot_missing_permissions', { perms: (r.data.missing || []).join(', ') || '—' }) : errText(r));
+    const save = el('button', { class: 'btn primary', type: 'button', id: 'vlog-save', text: t('save') });
+    const test = el('button', { class: 'btn', type: 'button', id: 'vlog-test', text: t('vlog_test') });
+    save.addEventListener('click', async () => {
+      if (on.checked && !sel.value) { toast(t('vlog_need_channel'), true); return; }
+      save.disabled = true; const r = await api('PUT', `/api/guilds/${g}/verification/log`, { enabled: on.checked, channelId: sel.value || null }); save.disabled = false;
+      if (r.ok) { cur = r.data.log; showStatus(); toast(r.data.requeued ? t('vlog_requeued', { n: fmtNum(r.data.requeued) }) : t('vlog_saved')); } else toast(errText(r), true);
+    });
+    test.addEventListener('click', async () => {
+      if (!cur.channelId || sel.value !== cur.channelId) { toast(t('vlog_need_channel'), true); return; }     // the test goes to the SAVED channel
+      test.disabled = true; const r = await api('POST', `/api/guilds/${g}/verification/log/test`, {}); test.disabled = false;
+      if (r.ok) { cur = r.data.log; showStatus(); toast(t('vlog_test_ok')); } else toast(perms(r), true);
+    });
+    return el('div', { class: 'card', id: 'vlog-card' }, el('h3', { text: t('vlog_title') }), el('p', { class: 'muted', text: t('vlog_hint') }),
+      chans ? [el('label', { class: 'check' }, on, ' ', t('vlog_enable')), field(t('vlog_channel'), sel), status, el('div', { class: 'row' }, save, cur.canTest ? test : [])] : el('p', { class: 'err', text: errText(ch || { data: {} }) }));
   }
 
   // The editor is an add-on to the statistics/channel page: a failed or malformed panel response must never take the rest of the page down.

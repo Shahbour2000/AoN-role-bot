@@ -7,6 +7,7 @@ export const ROLE_KINDS = [
   'citizen', 'party_member', 'party_leader', 'party_role', 'unit_member', 'unit_leader', 'alliance_member', 'alliance_leader',
   'build_war', 'build_eco', 'build_hybrid',
   'proxy_citizen', 'country_party_member', 'country_party_president', 'country_unit_member', 'country_unit_leader', 'country_unit_owner',
+  'ministers',
 ] as const;
 export type RoleKind = (typeof ROLE_KINDS)[number];
 
@@ -23,6 +24,8 @@ export interface GuildConfig {
   verificationChannelId: string | null;
   /** Optional: remove this server's "Unverified" role from a member after a successful verification (off by default). */
   unverifiedRoleEnabled: boolean; unverifiedRoleId: string | null;
+  /** Optional (M2b): channel that receives the verification log embeds. Always a different channel from the ticket panel's. */
+  verificationLogEnabled: boolean; verificationLogChannelId: string | null;
 }
 export interface RoleMapping { id: string; guildId: string; kind: RoleKind; gameRef: string; discordRoleId: string }
 
@@ -33,6 +36,7 @@ interface GuildRow {
   demotion_grace_days: number; sync_interval_minutes: number; auto_sync_enabled: boolean; next_sync_at: Date | null;
   unit_leader_replaces_member: boolean; verification_channel_id: string | null;
   unverified_role_enabled: boolean; unverified_role_id: string | null;
+  verification_log_enabled: boolean; verification_log_channel_id: string | null;
 }
 
 export async function ensureGuild(db: Db, guildId: string, name: string): Promise<void> {
@@ -46,7 +50,7 @@ export async function getGuildConfig(db: Db, guildId: string): Promise<GuildConf
   return {
     guildId: g.guild_id, name: g.name, communityType: g.community_type, language: g.language,
     countryId: g.country_id, partyId: g.party_id, unitId: g.unit_id, allianceId: g.alliance_id,
-    modules: g.modules, requireStaffApproval: g.require_staff_approval, linkMode: g.require_staff_approval ? 'staff_approval' : 'direct', unitLeaderReplacesMember: g.unit_leader_replaces_member, autoSyncEnabled: g.auto_sync_enabled, syncIntervalMinutes: g.sync_interval_minutes, nextSyncAt: g.next_sync_at, verificationChannelId: g.verification_channel_id, unverifiedRoleEnabled: g.unverified_role_enabled, unverifiedRoleId: g.unverified_role_id,
+    modules: g.modules, requireStaffApproval: g.require_staff_approval, linkMode: g.require_staff_approval ? 'staff_approval' : 'direct', unitLeaderReplacesMember: g.unit_leader_replaces_member, autoSyncEnabled: g.auto_sync_enabled, syncIntervalMinutes: g.sync_interval_minutes, nextSyncAt: g.next_sync_at, verificationChannelId: g.verification_channel_id, unverifiedRoleEnabled: g.unverified_role_enabled, unverifiedRoleId: g.unverified_role_id, verificationLogEnabled: g.verification_log_enabled, verificationLogChannelId: g.verification_log_channel_id,
     demotion: g.demotion_mode === 'grace' ? { mode: 'grace', graceDays: g.demotion_grace_days } : { mode: g.demotion_mode },
   };
 }
@@ -56,7 +60,7 @@ export async function listRoleMappings(db: Db, guildId: string): Promise<RoleMap
   return rows.map((r) => ({ id: r.id, guildId: r.guild_id, kind: r.kind, gameRef: r.game_ref, discordRoleId: r.discord_role_id }));
 }
 
-export type MappingFailure = 'INVALID_KIND' | 'GAME_REF_REQUIRED' | 'DISCORD_ROLE_INVALID' | 'ROLE_CONFLICT' | 'KIND_NOT_ALLOWED' | 'GUILD_NOT_FOUND' | 'USE_DEDICATED' | 'ROLE_IN_USE' | 'SAME_AS_OWN_COUNTRY' | 'NOT_COUNTRY_SERVER' | 'ROLE_ENTITY_DUPLICATE';
+export type MappingFailure = 'INVALID_KIND' | 'GAME_REF_REQUIRED' | 'DISCORD_ROLE_INVALID' | 'ROLE_CONFLICT' | 'MINISTERS_ALREADY_SET' | 'KIND_NOT_ALLOWED' | 'GUILD_NOT_FOUND' | 'USE_DEDICATED' | 'ROLE_IN_USE' | 'SAME_AS_OWN_COUNTRY' | 'NOT_COUNTRY_SERVER' | 'ROLE_ENTITY_DUPLICATE';
 export type SetMappingResult = { ok: true } | { ok: false; code: MappingFailure };
 /** Mapping kinds whose game value (raw role string) is mandatory: the game decides what the value is. */
 export const KINDS_NEEDING_GAME_VALUE: readonly string[] = ['government_role', 'party_role'];
@@ -95,6 +99,26 @@ export async function setUnverifiedRole(db: Db, a: { guildId: string; enabled: b
   });
 }
 
+export type SetVerificationLogResult = { ok: true } | { ok: false; code: 'GUILD_NOT_FOUND' | 'CHANNEL_INVALID' | 'CHANNEL_REQUIRED' | 'SAME_AS_PANEL' };
+/**
+ * The verification log channel setting (M2b). `enabled` needs a channel; the channel must differ from the ticket panel's channel (the log is a staff view,
+ * the panel is public). Under the guild lock, so it cannot race `updateGuildSettings` writing the panel channel (which refuses the log channel).
+ */
+export async function setVerificationLog(db: Db, a: { guildId: string; enabled: boolean; channelId: string | null; actor: string | null }): Promise<SetVerificationLogResult> {
+  if (a.channelId !== null && !ROLE_ID.test(a.channelId)) return { ok: false, code: 'CHANNEL_INVALID' };
+  if (a.enabled && a.channelId === null) return { ok: false, code: 'CHANNEL_REQUIRED' };
+  return db.tx<SetVerificationLogResult>(async (t) => {
+    const g = await lockGuild(t, a.guildId); if (!g) return { ok: false, code: 'GUILD_NOT_FOUND' };
+    const cur = (await t.query<{ verification_channel_id: string | null }>('SELECT verification_channel_id FROM guilds WHERE guild_id=$1', [a.guildId])).rows[0];
+    if (a.channelId !== null && cur?.verification_channel_id === a.channelId) return { ok: false, code: 'SAME_AS_PANEL' };
+    await t.query('UPDATE guilds SET verification_log_enabled=$2, verification_log_channel_id=$3, updated_at=now() WHERE guild_id=$1', [a.guildId, a.enabled, a.channelId]);
+    await audit(t, { guildId: a.guildId, actor: a.actor, action: 'verification.log.set', target: a.channelId ?? 'none', details: { enabled: a.enabled } });
+    return { ok: true };
+  });
+}
+/** Thrown by `updateGuildSettings` when the ticket panel channel would become the verification log channel. */
+export class PanelChannelIsLogChannelError extends Error { constructor() { super('verification panel channel equals the verification log channel'); } }
+
 /**
  * One membership role per party / unit per server, across BOTH kinds of the family (generic `party_member` / `unit_member` with a game reference and
  * `country_party_member` / `country_unit_member`): another membership row for the same entity with a different kind or role would hand the player
@@ -105,6 +129,7 @@ const entityHasOtherMembershipRole = async (t: Db, guildId: string, kind: string
   return (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND kind = ANY($2::text[]) AND game_ref=$3 AND NOT (kind=$4 AND ($5::text IS NULL OR discord_role_id=$5))`, [guildId, [...MEMBERSHIP_FAMILIES[fam]], entityRef, kind, roleId])).rows.length > 0;
 };
 
+const MINISTRY_KINDS: string[] = ['minister_defense', 'minister_economy', 'minister_foreign'];
 export async function addRoleMapping(db: Db, a: { guildId: string; kind: string; gameRef?: string; discordRoleId: string; actor: string | null }): Promise<SetMappingResult> {
   if (!(ROLE_KINDS as readonly string[]).includes(a.kind)) return { ok: false, code: 'INVALID_KIND' };
   if (isProxyKind(a.kind) || isIdentityKind(a.kind)) return { ok: false, code: 'USE_DEDICATED' };       // these have replace-semantics and their own validation
@@ -121,6 +146,12 @@ export async function addRoleMapping(db: Db, a: { guildId: string; kind: string;
     // exclusivity (proxy nationals get the same citizen role). A citizen role for some OTHER specific country still may not double as a proxy role.
     if (a.kind === 'citizen' && ref !== '' && (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind='proxy_citizen'`, [a.guildId, a.discordRoleId])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
     if (ref && await entityHasOtherMembershipRole(t, a.guildId, a.kind, ref, a.discordRoleId)) return { ok: false, code: 'ROLE_ENTITY_DUPLICATE' };
+    // The general Ministers role and the ministry-specific roles are separate roles: one Discord role can never be both, and a server has exactly one Ministers role.
+    if (a.kind === 'ministers' || MINISTRY_KINDS.includes(a.kind)) {
+      const other = a.kind === 'ministers' ? MINISTRY_KINDS : ['ministers'];
+      if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind = ANY($3::text[])`, [a.guildId, a.discordRoleId, other])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
+      if (a.kind === 'ministers' && (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND kind='ministers' AND discord_role_id<>$2`, [a.guildId, a.discordRoleId])).rows.length) return { ok: false, code: 'MINISTERS_ALREADY_SET' };
+    }
     await t.query('INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [a.guildId, a.kind, ref, a.discordRoleId]);
     await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id=$2', [a.guildId, a.discordRoleId]);     // re-used: no longer a leftover
     await audit(t, { guildId: a.guildId, actor: a.actor, action: 'mapping.added', target: a.kind, details: { gameRef: ref, discordRoleId: a.discordRoleId } });
@@ -289,6 +320,10 @@ export async function updateGuildSettings(db: Db, guildId: string, patch: Partia
   await db.tx(async (t) => {
     // Lock the row first: the type-change check, the mapping removal and the update then see one consistent state.
     const before = (await t.query<{ community_type: string; country_id: string | null }>('SELECT community_type, country_id FROM guilds WHERE guild_id=$1 FOR UPDATE', [guildId])).rows[0];
+    if (typeof patch.verification_channel_id === 'string') {
+      const lg = (await t.query<{ verification_log_channel_id: string | null }>('SELECT verification_log_channel_id FROM guilds WHERE guild_id=$1', [guildId])).rows[0];
+      if (lg?.verification_log_channel_id === patch.verification_channel_id) throw new PanelChannelIsLogChannelError();
+    }
     if (patch.community_type !== undefined && before && patch.community_type !== before.community_type) {
       const ms = (await t.query<{ id: string; kind: string; discord_role_id: string; game_ref: string }>('SELECT id, kind, discord_role_id, game_ref FROM role_mappings WHERE guild_id=$1 FOR UPDATE', [guildId])).rows
         .filter((m) => !isBuildKind(m.kind)).map((m) => ({ id: m.id, kind: m.kind, discordRoleId: m.discord_role_id, gameRef: m.game_ref }));

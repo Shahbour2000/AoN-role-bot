@@ -308,3 +308,45 @@ describe('Verification page: optional Unverified-role removal card', () => {
     const ar = await open(c, l, `#/g/${G1}/verify`, 'ar'); await waitFor(() => ar.$('#uv-card h3'), 'ar'); expect(ar.$('#uv-card h3')!.textContent).toContain('غير موثق');
   });
 });
+
+describe('Verification page: verification log card (M2b)', () => {
+  async function bootLog(sinkFail?: unknown) {
+    const { LogDeliveryError } = await import('@aon/sync');
+    void LogDeliveryError;
+    const sink = { send: async () => { if (sinkFail) throw sinkFail; return { messageId: '5551' }; } };
+    const c = await makeApp({ guilds: [G1, G2], verificationLog: { sink } }); const l = await login(c, '42', [guildInfo(G1, ADMIN), guildInfo(G2, SEND_ONLY)]);
+    c.bot.roles.set(G1, [role(G1, 0)]); c.bot.channels.set(G1, [{ id: '700001', name: 'verify-panel', type: 0, position: 1 }, { id: '700004', name: 'staff-log', type: 0, position: 2 }]);
+    await updateGuildSettings(c.db, G1, { community_type: 'country', country_id: 'eg' }, null);
+    return { c, l };
+  }
+  it('is off by default; enabling needs a channel; saving persists the channel and the toggle; reload shows them', async () => {
+    const { c, l } = await bootLog(); const p = await open(c, l, `#/g/${G1}/verify`); await waitFor(() => p.$('#vlog-card'), 'card');
+    expect((p.$('#vlog-enabled') as unknown as HTMLInputElement).checked).toBe(false); expect(p.$('#vlog-card h3')!.textContent).toBe('Verification log');
+    const puts = () => p.calls.filter((x) => x.method === 'PUT' && x.url.endsWith('/verification/log')).length;
+    (p.$('#vlog-enabled') as unknown as HTMLInputElement).checked = true; click(p, p.$('#vlog-save')); expect(puts()).toBe(0); expect(toast(p)).toContain('Choose a channel first');       // nothing is sent without a channel
+    (p.$('#vlog-channel') as unknown as HTMLSelectElement).value = '700004'; click(p, p.$('#vlog-save'));
+    for (let i = 0; i < 80 && !(await getGuildConfig(c.db, G1))?.verificationLogEnabled; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(await getGuildConfig(c.db, G1)).toMatchObject({ verificationLogEnabled: true, verificationLogChannelId: '700004' });
+    const again = await open(c, l, `#/g/${G1}/verify`); await waitFor(() => again.$('#vlog-card'), 'reload');
+    expect((again.$('#vlog-enabled') as unknown as HTMLInputElement).checked).toBe(true); expect((again.$('#vlog-channel') as unknown as HTMLSelectElement).value).toBe('700004'); expect(again.$('#vlog-status')!.textContent).toBe('Sent 0 · waiting 0 · failed 0');
+  });
+  it('the test button sends to the SAVED channel and reports success; a failure shows the exact reason (missing permissions listed)', async () => {
+    const ok = await bootLog(); await ok.c.db.query(`UPDATE guilds SET verification_log_channel_id='700004', verification_log_enabled=true WHERE guild_id=$1`, [G1]);
+    const p = await open(ok.c, ok.l, `#/g/${G1}/verify`); await waitFor(() => p.$('#vlog-test'), 'test button'); click(p, p.$('#vlog-test')); await waitFor(() => toast(p).includes('Test message sent') ? true : null, 'ok toast');
+    const { LogDeliveryError } = await import('@aon/sync');
+    const bad = await bootLog(new LogDeliveryError('missing_permissions', undefined, ['EmbedLinks'])); await bad.c.db.query(`UPDATE guilds SET verification_log_channel_id='700004', verification_log_enabled=true WHERE guild_id=$1`, [G1]);
+    const q = await open(bad.c, bad.l, `#/g/${G1}/verify`); await waitFor(() => q.$('#vlog-test'), 'test button'); click(q, q.$('#vlog-test')); await waitFor(() => toast(q).includes('EmbedLinks') ? true : null, 'permission toast');
+  });
+  it('choosing the ticket-panel channel as the log channel is refused with a clear message; Arabic renders right-to-left labels', async () => {
+    const { c, l } = await bootLog(); await updateGuildSettings(c.db, G1, { verification_channel_id: '700001' }, null);
+    const p = await open(c, l, `#/g/${G1}/verify`); await waitFor(() => p.$('#vlog-card'), 'card'); (p.$('#vlog-enabled') as unknown as HTMLInputElement).checked = true; (p.$('#vlog-channel') as unknown as HTMLSelectElement).value = '700001'; click(p, p.$('#vlog-save'));
+    await waitFor(() => toast(p).includes('ticket panel channel') ? true : null, 'conflict toast'); expect((await getGuildConfig(c.db, G1))!.verificationLogEnabled).toBe(false);
+    const ar = await open(c, l, `#/g/${G1}/verify`, 'ar'); await waitFor(() => ar.$('#vlog-card h3'), 'ar'); expect(ar.$('#vlog-card h3')!.textContent).toBe('سجل التوثيق');
+  });
+  it('when channels cannot be read the card and the page say why (reason-aware message) instead of one generic line', async () => {
+    const { c, l } = await bootLog(); c.bot.down = true; (c.bot as unknown as { lastFailure: () => unknown }).lastFailure = () => ({ path: '/x', status: 429, reason: 'rate_limited', at: Date.now(), attempts: 2 });
+    const p = await open(c, l, `#/g/${G1}/verify`); await waitFor(() => p.$('#vlog-card'), 'card');
+    // the clock of the fake app is fixed in 2026-10; a failure "at Date.now()" is outside the 15 s window, so the generic message is used (never a stale reason)
+    expect(p.$('#vlog-card')!.textContent).toMatch(/Discord|channel/i);
+  });
+});

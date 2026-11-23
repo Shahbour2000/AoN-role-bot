@@ -108,7 +108,9 @@ export function extractPlayerProfile(res: Fetched<unknown>): Fetched<PlayerProfi
   if (root['deleted'] === true) return { status: 'not_found' };      // deleted accounts behave like missing players
   const id = idString(root['id']);
   if (!id) return { status: 'incomplete', missing: ['id'] };
-  const offices = Array.isArray(root['offices']) && root['offices'].every((o) => typeof o === 'string') ? (root['offices'] as string[]) : null;
+  // Verified shape: top-level `offices`. A newer sample nests it as `roles.offices`; it is read only when the top-level field is absent.
+  const officeList = (v: unknown): string[] | null => (Array.isArray(v) && v.every((o) => typeof o === 'string') ? (v as string[]) : null);
+  const offices = officeList(root['offices']) ?? (isObj(root['roles']) ? officeList((root['roles'] as Record<string, unknown>)['offices']) : null);
   return {
     status: 'ok',
     data: {
@@ -141,13 +143,14 @@ export function citizenshipOf(profile: PlayerProfile, countryId: string): Member
 // ---------------------------------------------------------------- government roster
 
 /** Canonical kinds for the role values actually observed. Everything else stays `other` + raw role. */
-export type GovernmentKind = 'president' | 'vice_president' | 'minister_defense' | 'minister_economy' | 'congress' | 'other';
+export type GovernmentKind = 'president' | 'vice_president' | 'minister_defense' | 'minister_economy' | 'minister_foreign' | 'congress' | 'other';
 
 const OBSERVED_ROLES: Readonly<Record<string, GovernmentKind>> = {
   president: 'president',
   vicePresident: 'vice_president',
   ministerDefense: 'minister_defense',
   ministerEconomy: 'minister_economy',
+  ministerForeignAffairs: 'minister_foreign',      // code seen in a real player profile (roles.offices); the roster is expected to use the same code
   congress: 'congress',
 };
 
