@@ -5,3 +5,5 @@ export * from './community.js';
 export * from './verification.js';
 export * from './panel.js';
 export * from './shape.js';
+export * from './search.js';
+export * from './names.js';

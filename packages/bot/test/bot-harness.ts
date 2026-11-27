@@ -38,21 +38,21 @@ export function inv(o: Partial<{ guildId: string | null; userId: string; admin: 
   };
   return { i, replies, deferred, last: () => replies[replies.length - 1]! };
 }
-export function click(customId: string, o: { userId?: string; admin?: boolean; roles?: string[]; guildId?: string | null } = {}) {
+export function click(customId: string, o: { userId?: string; admin?: boolean; roles?: string[]; guildId?: string | null; names?: { username?: string; displayName?: string } } = {}) {
   const updates: Reply[] = [];
-  const b: ButtonInvocation = { guildId: o.guildId === undefined ? 'A' : o.guildId, userId: o.userId ?? 'u1', canManageGuild: o.admin ?? false, memberRoleIds: o.roles ?? [], customId, update: async (r) => { updates.push(r); } };
+  const b: ButtonInvocation = { guildId: o.guildId === undefined ? 'A' : o.guildId, userId: o.userId ?? 'u1', ...(o.names ? { discordNames: o.names } : {}), canManageGuild: o.admin ?? false, memberRoleIds: o.roles ?? [], customId, update: async (r) => { updates.push(r); } };
   return { b, last: () => updates[updates.length - 1]! };
 }
 export const player = (id: string, username: string): Fetched<PlayerIdentity> => ({ status: 'ok', data: { id, username } });
 
 /** Runs the REAL ticket flow: /verify -> (member renames a company) -> Check. Returns the code and the final message. */
-export async function verifyViaTicket(h: { deps: BotDeps; game: BotGame }, o: { playerId: string; username: string; userId?: string; guildId?: string }) {
+export async function verifyViaTicket(h: { deps: BotDeps; game: BotGame }, o: { playerId: string; username: string; userId?: string; guildId?: string; names?: { username?: string; displayName?: string } }) {
   const userId = o.userId ?? 'u1'; const guildId = o.guildId ?? 'A';
   h.game.names.set(o.username.toLowerCase(), player(o.playerId, o.username));
   const c = inv({ group: 'verify', userId, guildId, str: { username: o.username } }); await handleCommand(h.deps, c.i);
   const code = /`(AON-[A-Z0-9]{10})`/.exec(c.last().content)?.[1];
   if (!code) throw new Error(`no code in: ${c.last().content}`);
   h.game.companies.set(o.playerId, { status: 'ok', data: { companies: [{ id: 'c1', name: `Acme ${code}` }] } });
-  const k = click(c.last().buttons![0]!.id, { userId, guildId }); await handleButton(h.deps, k.b);
+  const k = click(c.last().buttons![0]!.id, { userId, guildId, ...(o.names ? { names: o.names } : {}) }); await handleButton(h.deps, k.b);
   return { code, result: k.last(), ticket: c.last() };
 }

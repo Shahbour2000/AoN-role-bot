@@ -22,8 +22,10 @@ export interface Reply { content: string; buttons?: { id: string; label: string;
  */
 export interface OwnershipVerifier { id: string; verify(ctx: { guildId: string; discordUserId: string; playerId: string; username: string | null }): Promise<{ ok: true; proof: string } | { ok: false; reason: string }> }
 export const nameOnlyVerifier: OwnershipVerifier = { id: 'name_only', async verify() { return { ok: true, proof: 'none' }; } };
+/** What Discord told us about the caller in this interaction (display only; recorded with verification events so the history can show a name instead of an id). */
+export interface DiscordNames { username?: string; displayName?: string }
 export interface Invocation {
-  guildId: string | null; guildName: string; userId: string;
+  guildId: string | null; guildName: string; userId: string; discordNames?: DiscordNames;
   /** Computed by Discord for this interaction (ManageGuild or Administrator). Authoritative; never taken from options. */
   canManageGuild: boolean;
   /** The caller's role ids in THIS server, as Discord reports them for this interaction (used for the trusted bot-administrator roles). Never taken from options. */
@@ -37,7 +39,7 @@ export interface Invocation {
 }
 export interface ModalSpec { id: string; title: string; fieldId: string; label: string; maxLength: number }
 export interface ButtonInvocation {
-  guildId: string | null; userId: string; canManageGuild: boolean; memberRoleIds?: readonly string[]; customId: string;
+  guildId: string | null; userId: string; discordNames?: DiscordNames; canManageGuild: boolean; memberRoleIds?: readonly string[]; customId: string;
   update(r: Reply): Promise<void>;
   /** Acknowledge now, answer later with `update` (Discord allows 3 s; game-API checks can take longer). */
   deferUpdate?(): Promise<void>;
@@ -45,7 +47,7 @@ export interface ButtonInvocation {
   deferReply?(): Promise<void>; reply?(r: Reply): Promise<void>;
   showModal?(m: ModalSpec): Promise<void>;
 }
-export interface ModalInvocation { guildId: string | null; userId: string; customId: string; field(id: string): string; deferReply?(): Promise<void>; reply(r: Reply): Promise<void> }
+export interface ModalInvocation { guildId: string | null; userId: string; discordNames?: DiscordNames; customId: string; field(id: string): string; deferReply?(): Promise<void>; reply(r: Reply): Promise<void> }
 export interface BotDeps {
   db: Db;
   game: GameData & {
@@ -112,7 +114,7 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
     case 'link/link': case 'verify/verify': {   // `/link` is now an alias: it starts verification (a name-only claim is no longer accepted)
       if (onCooldown(deps, inv.userId, 'verify')) return inv.reply({ content: t(lang, 'cooldown') });
       await inv.defer();
-      return inv.reply(await openTicket({ deps, guildId: inv.guildId, userId: inv.userId }, inv.str('username')));
+      return inv.reply(await openTicket({ deps, guildId: inv.guildId, userId: inv.userId, ...(inv.discordNames ? { discordNames: inv.discordNames } : {}) }, inv.str('username')));
     }
     case 'admin/verify-panel': {          // same implementation as the dashboard's "Publish" button (publishVerificationPanel)
       if (!(await needAdmin())) return;
@@ -233,12 +235,12 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
 export async function handleModal(deps: BotDeps, inv: ModalInvocation): Promise<void> {
   if (inv.customId !== 'vm:open' || !inv.guildId) return;
   await inv.deferReply?.();
-  await inv.reply(await openTicket({ deps, guildId: inv.guildId, userId: inv.userId }, inv.field('username')));
+  await inv.reply(await openTicket({ deps, guildId: inv.guildId, userId: inv.userId, ...(inv.discordNames ? { discordNames: inv.discordNames } : {}) }, inv.field('username')));
 }
 
 async function handleVerificationButton(deps: BotDeps, inv: ButtonInvocation, kind: string, id: string | undefined, lang: Lang): Promise<void> {
   if (!inv.guildId) return inv.update({ content: t(lang, 'guild_only') });
-  const ctx = { deps, guildId: inv.guildId, userId: inv.userId };
+  const ctx = { deps, guildId: inv.guildId, userId: inv.userId, ...(inv.discordNames ? { discordNames: inv.discordNames } : {}) };
   if (kind === 'vt') {                                                  // the public panel button: never edit the panel itself
     const known = (await getGlobalLinkForUser(deps.db, inv.userId)) ?? (await getPendingAttemptForUser(deps.db, inv.userId, (deps.now ?? (() => new Date()))()));
     if (!known && inv.showModal) return inv.showModal({ id: 'vm:open', title: t(lang, 'vt_modal_title'), fieldId: 'username', label: t(lang, 'vt_modal_label'), maxLength: 40 });

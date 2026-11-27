@@ -176,6 +176,40 @@
 
   // ---------------------------------------------------------------- overview
   const jobStatus = (st) => { const k = `js_${st}`; const v = t(k); return v === k ? String(st) : v; };
+  // ---------------------------------------------------------------- names instead of ids (M3)
+  // A person reads names. Identifiers stay in the data and in tooltips; when a name cannot be resolved the page says so (deleted / unknown / unavailable) and shows the id.
+  const NAME_CAT = { user: 'users', player: 'players', role: 'roles', channel: 'channels', country: 'countries', party: 'parties', unit: 'units' };
+  const NAME_FALLBACK = { user: 'nm_unknown_user', player: 'nm_unknown_player', role: 'nm_deleted_role', channel: 'nm_deleted_channel', country: 'nm_unknown_country', party: 'nm_unknown_party', unit: 'nm_unknown_unit' };
+  const nameCache = new Map(); const nameKey = (g, kind, id) => `${g}|${kind}|${id}`;
+  async function loadNames(g, want) {
+    const chunks = {}; let rounds = 0;
+    for (const [kind, list] of Object.entries(want)) {
+      const ids = [...new Set((list || []).filter((x) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(x)))].filter((id) => { const c = nameCache.get(nameKey(g, kind, id)); return !c || c.state === 'unavailable'; });
+      chunks[kind] = []; for (let i = 0; i < ids.length; i += 50) chunks[kind].push(ids.slice(i, i + 50)); rounds = Math.max(rounds, chunks[kind].length);
+    }
+    for (let r = 0; r < rounds; r++) {
+      const p = new URLSearchParams(); for (const kind of Object.keys(chunks)) if (chunks[kind][r]) p.set(NAME_CAT[kind], chunks[kind][r].join(','));
+      const res = await api('GET', `/api/guilds/${g}/names?${p}`);
+      if (!res.ok) continue;                                                            // not cached: the page shows "name unavailable" and the id
+      if (nameCache.size > 5000) nameCache.clear();
+      for (const kind of Object.keys(chunks)) { const m = res.data[NAME_CAT[kind]] || {}; for (const [id, v] of Object.entries(m)) nameCache.set(nameKey(g, kind, id), v); }
+    }
+  }
+  /** `r` = { state, name?, sub? }. ok => the name (the id is only a tooltip); otherwise a localised label plus the id, which is then the administrator's only handle. */
+  function nameNodeOf(kind, id, r) {
+    if (!id) return el('span', { class: 'muted', text: '—' });
+    if (r && r.state === 'ok' && r.name) return el('span', { class: 'nm', title: id }, el('bdi', { text: r.name }), r.sub ? el('small', { class: 'nm-sub', dir: 'ltr', text: ` @${r.sub}` }) : null);
+    return el('span', { class: 'nm nm-fallback', title: id }, el('bdi', { text: r && r.state === 'missing' ? t(NAME_FALLBACK[kind]) : t('nm_unavailable') }), ' ', el('code', { class: 'nm-id', dir: 'ltr', text: id }));
+  }
+  const nameNode = (g, kind, id, known) => nameNodeOf(kind, id, known ? { state: 'ok', name: known } : nameCache.get(nameKey(g, kind, id)));
+  /** A role from the list the page already loaded: absent from a successfully loaded list = deleted. */
+  const roleNode = (names, id) => nameNodeOf('role', id, names.has(id) ? { state: 'ok', name: names.get(id) } : { state: 'missing' });
+  const proxyName = (p) => p.countryName || `${t('nm_unknown_country')} (${p.countryId})`;     // never a bare id
+  const channelOptionText = (id) => `${t('nm_deleted_channel')} (${id})`;
+  const actionLabel = (a) => { const k = `au_a_${String(a).replace(/[^a-z_]/g, '_')}`; const v = t(k); return v === k ? String(a) : v; };
+  /** Audit rows: what the `target` is depends on the action (the server says which kind it is). */
+  const AUDIT_NAME_KIND = { role: 'role', channel: 'channel', player: 'player', country: 'country', user: 'user' };
+
   async function overview(g) {
     const r = await api('GET', `/api/guilds/${g}/overview`);
     if (!r.ok) return [el('p', { class: 'err', text: errText(r) })];
@@ -187,7 +221,7 @@
       stat('sync', t('ov_lastjob'), job ? `${jobStatus(job.status)} · ${fmtDate(job.finishedAt || job.createdAt)}` : t('ov_none'), true),
       stat('clock', t('sy_next'), d.settings && d.settings.autoSyncEnabled ? `${fmtDate(d.settings.nextSyncAt)} · ${t(`sy_every_${d.settings.syncIntervalHours}`)}` : t('sy_next_off'), true)),
       d.warnings.length ? el('div', { class: 'card' }, el('h3', { text: t('ov_warnings') }), el('ul', {}, d.warnings.map((w) => el('li', { text: t(`w_${w}`) })))) : null,
-      el('div', { class: 'card' }, el('h3', { text: t('ov_recent') }), d.recentAudit.length ? el('ul', {}, d.recentAudit.map((e) => el('li', { text: `${fmtDate(e.createdAt)} · ${e.action}` }))) : el('p', { class: 'muted', text: t('ov_none') }))];
+      el('div', { class: 'card' }, el('h3', { text: t('ov_recent') }), d.recentAudit.length ? el('ul', {}, d.recentAudit.map((e) => el('li', { text: `${fmtDate(e.createdAt)} · ${actionLabel(e.action)}` }))) : el('p', { class: 'muted', text: t('ov_none') }))];
   }
 
   // ---------------------------------------------------------------- setup (settings)
@@ -297,9 +331,11 @@
     if (!m.ok) return [el('p', { class: 'err', text: errText(m) })];
     if (!rl.ok) return [el('p', { class: 'err', text: errText(rl) })];
     const roles = rl.data.roles; const names = new Map(roles.map((r) => [r.id, r.name]));
+    const refKind = (x) => (!x.gameRef ? null : x.kind === 'party_leader' || x.kind === 'party_member' ? 'party' : x.kind === 'unit_leader' || x.kind === 'unit_member' ? 'unit' : x.kind === 'party_role' || x.kind === 'government_role' ? null : 'country');   // party_role / government_role keep a plain value (an office code), everything else with a reference is an entity id
+    await loadNames(g, { party: m.data.mappings.filter((x) => refKind(x) === 'party').map((x) => x.gameRef), unit: m.data.mappings.filter((x) => refKind(x) === 'unit').map((x) => x.gameRef), country: m.data.mappings.filter((x) => refKind(x) === 'country').map((x) => x.gameRef) });
     const rankRoles = new Set(rk.ok ? rk.data.ranks.map((r) => r.discordRoleId).filter(Boolean) : []);
     const job = st.ok ? (st.data.lastSuccess || st.data.lastJob) : null; const seen = (job && job.details && job.details.seenRoles) || { party: {}, unit: {}, governmentUnknown: [] };
-    const body = el('tbody', {}, m.data.mappings.map((x) => el('tr', {}, el('td', { text: t(`k_${x.kind}`) }), el('td', { text: x.gameRef || '—' }), el('td', { text: names.get(x.discordRoleId) || x.discordRoleId }),
+    const body = el('tbody', {}, m.data.mappings.map((x) => el('tr', {}, el('td', { text: t(`k_${x.kind}`) }), el('td', {}, refKind(x) ? nameNode(g, refKind(x), x.gameRef) : x.gameRef ? el('span', { text: x.gameRef }) : el('span', { class: 'muted', text: '—' })), el('td', {}, roleNode(names, x.discordRoleId)),
       el('td', {}, el('button', { class: 'btn danger', type: 'button', text: t('remove'), onclick: async () => { const res = await api('DELETE', `/api/guilds/${g}/mappings/${x.id}`); if (res.ok) route(); else toast(errText(res), true); } })))));
     const kind = el('select', { id: 'map-kind' }, KIND_GROUPS.map(([gl, ks]) => [gl, allowed ? ks.filter((k) => allowed.has(k)) : ks]).filter(([, ks]) => ks.length).map(([gl, ks]) => el('optgroup', { label: t(gl) }, ks.map((k) => el('option', { value: k, text: t(`k_${k}`) })))));
     const ref = el('input', { class: 'wide', maxlength: 80, id: 'map-ref' }); const role = roleSelect(roles, '', false, rankRoles);
@@ -435,8 +471,9 @@
       const r = await api('GET', `/api/guilds/${g}/links${filter.value ? `?status=${filter.value}` : ''}`);
       if (!r.ok) return holder.replaceChildren(el('p', { class: 'err', text: errText(r) }));
       const act = async (path, label) => { const res = await api('POST', `/api/guilds/${g}/links/${path}`, {}); if (res.ok) { toast(label); load(); } else toast(errText(res), true); };
+      await loadNames(g, { user: r.data.links.map((l) => l.discordUserId), player: r.data.links.filter((l) => !l.username).map((l) => l.playerId) });
       holder.replaceChildren(r.data.links.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('status'), t('pl_damage'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
-        el('tbody', {}, r.data.links.map((l) => el('tr', {}, el('td', { text: l.discordUserId }), el('td', { text: `${l.username || ''} (${l.playerId})` }),
+        el('tbody', {}, r.data.links.map((l) => el('tr', {}, el('td', {}, nameNode(g, 'user', l.discordUserId)), el('td', {}, nameNode(g, 'player', l.playerId, l.username)),
           el('td', {}, badge(t(`st_${l.status}`), l.status === 'pending' ? 'warn' : l.status === 'rejected' || l.status === 'unlinked' ? 'bad' : 'ok'), ' ', badge(t(`pm_${l.method}`), l.method === 'self_direct' ? 'warn' : ''), l.conflict ? badge(t('conflict'), 'bad') : null),
           el('td', { text: fmtNum(l.lastDamage) }), el('td', { text: fmtDate(l.lastSyncedAt) }),
           el('td', {}, l.status === 'pending' ? [el('button', { class: 'btn primary', type: 'button', text: t('approve'), onclick: () => act(`${l.id}/approve`, t('approve')) }), el('button', { class: 'btn danger', type: 'button', text: t('reject'), onclick: () => act(`${l.id}/reject`, t('reject')) })]
@@ -486,7 +523,7 @@
         el('span', { text: t('sy_last_result') }), el('span', {}, last ? [badge(last.status, last.status === 'succeeded' ? 'ok' : last.status === 'failed' ? 'bad' : 'warn'), ' ', t('sy_roles_summary', { added: fmtNum(c.rolesAdded ?? 0), removed: fmtNum(c.rolesRemoved ?? 0), processed: fmtNum(c.processed ?? 0), total: fmtNum(c.total ?? 0), skipped: fmtNum(c.skipped ?? 0), failed: fmtNum(c.failed ?? 0) })] : t('sy_never')),
         last && last.error ? [el('span', { text: t('sy_errors_t') }), el('span', { class: 'err', text: last.error })] : null),
         last ? el('div', { class: 'card', id: 'sync-details' }, el('p', { class: 'muted', text: t('sy_keep_note') }), reasonList(t('sy_skipped_t'), det.skippedReasons), reasonList(t('sy_blocked_t'), det.blockedReasons), reasonList(t('sy_lookups_t'), det.lookupFailures),
-          (det.errors && det.errors.length) ? el('div', {}, el('h4', { text: t('sy_errors_t') }), el('ul', {}, det.errors.map((e) => el('li', { text: `${e.discordUserId}: ${reasonText(e.note)}` })))) : null) : null);
+          (det.errors && det.errors.length) ? el('div', {}, el('h4', { text: t('sy_errors_t') }), el('ul', {}, det.errors.map((e) => el('li', {}, nameNode(g, 'user', e.discordUserId), `: ${reasonText(e.note)}`)))) : null) : null);
       if (jobs.ok) jobsHolder.replaceChildren(jobs.data.jobs.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('status'), '', ''].map((h) => el('th', { text: h })))),
         el('tbody', {}, jobs.data.jobs.map((j) => el('tr', {}, el('td', { text: fmtDate(j.createdAt) }), el('td', {}, badge(j.status === 'running' ? t('sy_running') : j.status, j.status === 'succeeded' ? 'ok' : j.status === 'failed' ? 'bad' : 'warn'), ' ', badge(j.kind)),
           el('td', { text: j.counts && j.counts.total !== undefined ? t('sy_counts', { processed: j.counts.processed ?? 0, total: j.counts.total, updated: j.counts.updated ?? 0, failed: j.counts.failed ?? 0 }) : '' }), el('td', { class: 'muted', text: j.error || '' })))))) : el('div', { class: 'empty', text: t('sy_none') }));
@@ -505,7 +542,11 @@
     async function load() {
       const r = await api('GET', `/api/guilds/${g}/audit?limit=50${cursor ? `&before=${cursor}` : ''}`);
       if (!r.ok) { toast(errText(r), true); return; }
-      tbody.append(...r.data.events.map((e) => el('tr', {}, el('td', { text: fmtDate(e.createdAt) }), el('td', { text: e.actor || t('au_system') }), el('td', { text: e.action }), el('td', { text: e.target || '' }))));
+      const want = { user: r.data.events.map((e) => e.actor).filter(Boolean) };
+      for (const e of r.data.events) { const k = AUDIT_NAME_KIND[e.targetKind]; if (k && e.target) (want[k] = want[k] || []).push(e.target); }
+      await loadNames(g, want);
+      tbody.append(...r.data.events.map((e) => el('tr', {}, el('td', { text: fmtDate(e.createdAt) }), el('td', {}, e.actor ? nameNode(g, 'user', e.actor) : el('span', { text: t('au_system') })),
+        el('td', { title: e.action, text: actionLabel(e.action) }), el('td', {}, AUDIT_NAME_KIND[e.targetKind] && e.target ? nameNode(g, AUDIT_NAME_KIND[e.targetKind], e.target) : el('span', { text: e.target || '' })))));
       cursor = r.data.nextBefore; more.hidden = r.data.events.length < 50;
     }
     more.addEventListener('click', load); await load();
@@ -514,6 +555,83 @@
 
 
   // ---------------------------------------------------------------- verification tickets
+  // ---------------------------------------------------------------- verification history: search, filters, pagination, detail (M3)
+  function historyCard(g) {
+    const f = { q: '', kind: '', from: '', to: '', member: null }; let cursor = null; let seq = 0; let shown = 0;
+    const q = el('input', { type: 'search', id: 'vh-q', maxlength: 100, autocomplete: 'off', placeholder: t('vh_q_ph'), 'aria-label': t('vh_q'), dir: 'auto' });
+    const kind = el('select', { id: 'vh-kind', 'aria-label': t('vh_kind') }, el('option', { value: '', text: t('vh_kind_all') }), ['verified', 'activated', 'locked'].map((k) => el('option', { value: k, text: t(`vh_k_${k}`) })));
+    const from = el('input', { type: 'date', id: 'vh-from', 'aria-label': t('vh_from') }); const to = el('input', { type: 'date', id: 'vh-to', 'aria-label': t('vh_to') });
+    const chip = el('div', { class: 'row', id: 'vh-member', hidden: true });
+    const clear = el('button', { class: 'btn', type: 'button', id: 'vh-clear', text: t('vh_clear') });
+    const status = el('p', { class: 'muted', id: 'vh-status', role: 'status' }); const tbody = el('tbody', { id: 'vh-rows' });
+    const more = el('button', { class: 'btn', type: 'button', id: 'vh-more', text: t('au_more'), hidden: true });
+    const detail = el('div', { id: 'vh-detail' });
+    const table = el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('vh_col_event'), t('vh_col_member'), t('vh_col_player'), t('vh_col_result'), t('vh_col_delivery'), ''].map((h) => el('th', { text: h })))), tbody));
+
+    const userNode = (item, names) => {                      // the names recorded WITH the event win; older events fall back to the live lookup the server did
+      const name = item.discordDisplayName || item.discordUsername;
+      if (name) return nameNodeOf('user', item.discordUserId, { state: 'ok', name, ...(item.discordUsername && item.discordUsername !== name ? { sub: item.discordUsername } : {}) });
+      return nameNodeOf('user', item.discordUserId, names && names.users && names.users[item.discordUserId]);
+    };
+    const playerNode = (item) => nameNodeOf('player', item.playerId, item.playerUsername ? { state: 'ok', name: item.playerUsername } : { state: 'missing' });
+    const delivery = (d) => badge(t(`vh_d_${d.status}`), d.status === 'sent' ? 'ok' : d.status === 'failed' ? 'bad' : d.status === 'pending' ? 'warn' : '');
+    const result = (it) => { const p = it.payload; if (it.kind === 'locked') return el('span', { text: p.checks !== undefined ? `${t('vh_checks')}: ${fmtNum(p.checks)}` : '' }); return el('span', {}, p.syncOutcome ? badge(t(`vh_sy_${p.syncOutcome}`), p.syncOutcome === 'failed' ? 'bad' : p.syncOutcome === 'partial' ? 'warn' : 'ok') : null, ' ', el('span', { class: 'muted', text: t('vh_roles_n', { a: fmtNum(p.rolesAdded.length), r: fmtNum(p.rolesRemoved.length) }) })); };
+
+    function setMember(id, label) {
+      f.member = id; chip.hidden = !id; chip.replaceChildren(...(id ? [badge(t('vh_member_filter', { name: label || id })), el('button', { class: 'btn', type: 'button', id: 'vh-member-x', 'aria-label': t('vh_clear'), text: '✕', onclick: () => { setMember(null); run(); } })] : []));
+    }
+    async function openDetail(item) {
+      detail.replaceChildren(el('p', { class: 'muted', text: t('vh_loading_detail') }));
+      const r = await api('GET', `/api/guilds/${g}/verification/history/${encodeURIComponent(item.id)}`);
+      if (!r.ok) { detail.replaceChildren(el('p', { class: 'err', text: r.status === 404 ? t('vh_gone') : errText(r) })); return; }
+      const it = r.data.item; const names = r.data.names || {}; const p = it.payload;
+      const roleList = (ids) => (ids.length ? el('span', { class: 'chips' }, ids.map((id) => nameNodeOf('role', id, names.roles && names.roles[id]))) : el('span', { class: 'muted', text: t('vh_none') }));
+      const kv = [[t('vh_when'), el('span', { text: fmtDate(it.createdAt) })], [t('vh_col_event'), el('span', { text: t(`vh_k_${it.kind}`) })], [t('vh_col_member'), userNode(it, names)], [t('vh_col_player'), playerNode(it)]];
+      if (!it.discordUsername && !it.discordDisplayName) kv.push(['', el('span', { class: 'muted', text: t('vh_no_discord_name') })]);
+      if (it.kind === 'verified') kv.push([t('vh_link'), el('span', { text: t(p.displacedLegacy ? 'vh_link_new_displaced' : 'vh_link_new') })]);
+      if (it.kind === 'activated') kv.push([t('vh_link'), el('span', { text: t(p.originThisServer === true ? 'vh_link_here' : p.originThisServer === false ? 'vh_link_other' : 'vh_link_unknown') })]);
+      if (it.kind !== 'locked') {
+        kv.push([t('vh_roles_added'), roleList(p.rolesAdded)], [t('vh_roles_removed'), roleList(p.rolesRemoved)]);
+        if (p.rolesBlocked) kv.push([t('vh_roles_blocked'), el('span', { text: fmtNum(p.rolesBlocked) })]);
+        if (p.syncOutcome) kv.push([t('vh_sync'), el('span', { text: t(`vh_sy_${p.syncOutcome}`) })]);
+        if (p.unverified && p.unverified.status !== 'disabled') kv.push([t('vh_unv'), el('span', {}, p.unverified.roleId ? nameNodeOf('role', p.unverified.roleId, names.roles && names.roles[p.unverified.roleId]) : null, ' ', badge(t(`vh_unv_${p.unverified.status}`), p.unverified.status === 'failed' ? 'bad' : p.unverified.status === 'removed' ? 'ok' : ''))]);
+      } else if (p.checks !== undefined) kv.push([t('vh_checks'), el('span', { text: fmtNum(p.checks) })]);
+      kv.push([t('vh_col_delivery'), el('span', {}, delivery(it.delivery), it.delivery.error ? el('span', { class: 'muted', text: ` ${it.delivery.error}` }) : null, el('span', { class: 'muted', text: ` · ${t('vh_d_attempts')}: ${fmtNum(it.delivery.attempts)}` }))]);
+      detail.replaceChildren(el('div', { class: 'card kv', id: 'vh-detail-card' }, kv.map(([k, v]) => [el('span', { text: k }), v])), el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', id: 'vh-detail-close', text: t('vh_close'), onclick: () => detail.replaceChildren() })));
+    }
+    async function run(append = false) {
+      const my = ++seq;                                                       // a slower, older response can never overwrite a newer search
+      if (!append) { cursor = null; shown = 0; }
+      if (f.from && f.to && f.from > f.to) { status.className = 'err'; status.textContent = t('vh_bad_range'); return; }
+      const p = new URLSearchParams({ limit: '25' });
+      if (f.q.trim()) p.set('q', f.q.trim()); if (f.kind) p.set('kind', f.kind); if (f.from) p.set('from', f.from); if (f.to) p.set('to', f.to); if (f.member) p.set('member', f.member); if (append && cursor) p.set('cursor', cursor);
+      const r = await api('GET', `/api/guilds/${g}/verification/history?${p}`);
+      if (my !== seq) return;
+      if (!r.ok) { status.className = 'err'; status.textContent = r.data && r.data.error === 'validation' ? t('vh_bad_filter') : errText(r); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }
+      const names = r.data.names || {}; for (const [id, v] of Object.entries(names.users || {})) nameCache.set(nameKey(g, 'user', id), v);
+      const rows = r.data.items.map((it) => el('tr', {}, el('td', { text: fmtDate(it.createdAt) }), el('td', {}, badge(t(`vh_k_${it.kind}`), it.kind === 'locked' ? 'bad' : it.kind === 'verified' ? 'ok' : '')),
+        el('td', {}, userNode(it, names)), el('td', {}, playerNode(it)), el('td', {}, result(it)), el('td', {}, delivery(it.delivery)),
+        el('td', {}, el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', text: t('vh_details'), onclick: () => openDetail(it) }),
+          it.discordUserId ? el('button', { class: 'btn', type: 'button', text: t('vh_member_history'), onclick: () => { const nm = it.discordDisplayName || it.discordUsername || (names.users && names.users[it.discordUserId] && names.users[it.discordUserId].name); setMember(it.discordUserId, nm); run(); } }) : null))));
+      if (append) tbody.append(...rows); else tbody.replaceChildren(...rows);
+      shown += rows.length; cursor = r.data.nextCursor; more.hidden = !cursor;
+      const filtered = !!(f.q.trim() || f.kind || f.from || f.to || f.member);
+      status.className = 'muted'; status.textContent = shown ? t('vh_shown', { n: fmtNum(shown) }) : t(filtered ? 'vh_empty_filtered' : 'vh_empty');
+      table.hidden = !shown;
+    }
+    let timer = null;
+    q.addEventListener('input', () => { f.q = q.value; clearTimeout(timer); timer = setTimeout(() => run(), 300); });
+    q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); f.q = q.value; run(); } });
+    kind.addEventListener('change', () => { f.kind = kind.value; run(); });
+    from.addEventListener('change', () => { f.from = from.value; run(); }); to.addEventListener('change', () => { f.to = to.value; run(); });
+    clear.addEventListener('click', () => { q.value = ''; kind.value = ''; from.value = ''; to.value = ''; Object.assign(f, { q: '', kind: '', from: '', to: '' }); setMember(null); detail.replaceChildren(); run(); });
+    more.addEventListener('click', () => run(true));
+    run();
+    return el('div', { class: 'card', id: 'vh-card' }, el('h3', { text: t('vh_title') }), el('p', { class: 'muted', text: t('vh_hint') }),
+      el('div', { class: 'row vh-filters' }, field(t('vh_q'), q), field(t('vh_kind'), kind), field(t('vh_from'), from), field(t('vh_to'), to), el('div', { class: 'field' }, el('label', { text: '\u00a0' }), clear)),
+      chip, status, table, el('div', { class: 'row' }, more), detail);
+  }
+
   async function verifyPage(g) {
     const [st, ch, pn, rl, lg] = await Promise.all([api('GET', `/api/guilds/${g}/verification`), api('GET', `/api/guilds/${g}/channels`), api('GET', `/api/guilds/${g}/verification/panel`), api('GET', `/api/guilds/${g}/roles`), api('GET', `/api/guilds/${g}/verification/log`)]);
     if (!st.ok) return [failPanel(errText(st), route)];
@@ -521,14 +639,15 @@
     const kpi = (ic, label, value) => el('div', { class: 'card stat' }, el('h3', {}, icon(ic), ' ', label), el('p', { text: value }));
     const sel = el('select', { id: 'vf-channel' }, el('option', { value: '', text: t('vf_channel_none') }),
       ch.ok ? ch.data.channels.map((c) => el('option', { value: c.id, text: `# ${c.name}`, ...(c.id === d.channelId ? { selected: true } : {}) })) : []);
-    if (d.channelId && ch.ok && !ch.data.channels.some((c) => c.id === d.channelId)) sel.append(el('option', { value: d.channelId, text: d.channelId, selected: true }));
+    if (d.channelId && ch.ok && !ch.data.channels.some((c) => c.id === d.channelId)) sel.append(el('option', { value: d.channelId, text: channelOptionText(d.channelId), selected: true }));
     const save = el('button', { class: 'btn primary', type: 'button', id: 'vf-save', text: t('save'), onclick: async () => {
       save.disabled = true;
       const r = await api('PUT', `/api/guilds/${g}/settings`, { verificationChannelId: sel.value || null });
       save.disabled = false; toast(r.ok ? t('vf_saved') : r.data?.error === 'invalid_channel' ? t('vf_invalid_channel') : errText(r), !r.ok);
     } });
     const legacy = d.linkedMembers.byMethod.legacy_unverified ?? 0;
-    const rows = d.recent.map((a) => el('tr', {}, el('td', { text: fmtDate(a.createdAt) }), el('td', { text: a.discordUserId }), el('td', { text: a.playerUsername || a.playerId }),
+    await loadNames(g, { user: d.recent.map((a) => a.discordUserId) });
+    const rows = d.recent.map((a) => el('tr', {}, el('td', { text: fmtDate(a.createdAt) }), el('td', {}, nameNode(g, 'user', a.discordUserId)), el('td', {}, nameNode(g, 'player', a.playerId, a.playerUsername)),
       el('td', {}, badge(t(`vf_s_${a.status}`), a.status === 'verified' ? 'ok' : a.status === 'pending' ? '' : 'bad')), el('td', { text: fmtNum(a.checkCount) }), el('td', { text: a.lastResult ? t(`vf_r_${a.lastResult}`) : '' })));
     return [
       el('div', { class: 'stats' }, kpi('check', t('vf_verified'), n('verified')), kpi('clock', t('vf_pending'), n('pending')), kpi('close', t('vf_failed'), fmtNum((d.last30d.expired ?? 0) + (d.last30d.cancelled ?? 0) + (d.last30d.locked ?? 0))), kpi('link', t('vf_linked'), fmtNum(d.linkedMembers.total))),
@@ -537,6 +656,7 @@
       unverifiedCard(g, d.unverifiedRole, rl),
       verificationLogCard(g, lg, ch),
       panelEditorSafe(g, pn, ch.ok ? ch.data.channels : [], sel, d.channelId),
+      historyCard(g, rl),
       legacy ? el('div', { class: 'callout warn', role: 'note' }, el('p', { text: t('vf_legacy_note', { n: fmtNum(legacy) }) })) : null,
       el('h3', { text: t('vf_recent') }),
       rows.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('vf_col_member'), t('vf_col_player'), t('vf_col_status'), t('vf_col_checks'), t('vf_col_result')].map((h) => el('th', { text: h })))), el('tbody', {}, rows))) : el('p', { class: 'muted', text: t('vf_none') }),
@@ -571,7 +691,7 @@
     let cur = lg.data.log; const chans = ch && ch.ok ? ch.data.channels : null;
     const on = el('input', { type: 'checkbox', id: 'vlog-enabled', ...(cur.enabled ? { checked: true } : {}) });
     const sel = el('select', { id: 'vlog-channel' }, el('option', { value: '', text: t('vf_channel_none') }), (chans || []).map((c) => el('option', { value: c.id, text: `# ${c.name}`, ...(c.id === cur.channelId ? { selected: true } : {}) })));
-    if (cur.channelId && chans && !chans.some((c) => c.id === cur.channelId)) sel.append(el('option', { value: cur.channelId, text: cur.channelId, selected: true }));
+    if (cur.channelId && chans && !chans.some((c) => c.id === cur.channelId)) sel.append(el('option', { value: cur.channelId, text: channelOptionText(cur.channelId), selected: true }));
     const status = el('p', { class: 'muted', id: 'vlog-status' });
     const showStatus = () => { const o = cur.outbox || {}; status.textContent = t('vlog_stat', { sent: fmtNum(o.sent || 0), pending: fmtNum(o.pending || 0), failed: fmtNum(o.failed || 0) }) + (o.lastError ? ` · ${t('vlog_last_error', { e: o.lastError })}` : ''); };
     showStatus();
@@ -731,9 +851,9 @@
       const pick = roleSelect(roles, p.discordRoleId, false, takenIdentity(p.discordRoleId), t('px_role')); const save = el('button', { class: 'btn', type: 'button', text: t('save'), hidden: true });
       pick.addEventListener('change', () => { save.hidden = pick.value === p.discordRoleId; });
       save.addEventListener('click', async () => { const r = await api('PUT', `/api/guilds/${g}/proxy-countries/${encodeURIComponent(p.countryId)}`, { discordRoleId: pick.value }); if (r.ok) { toast(t('px_added')); route(); } else fail(r); });
-      const del = el('button', { class: 'btn danger', type: 'button', text: t('remove'), 'aria-label': `${t('remove')}: ${p.countryName || p.countryId}` });
+      const del = el('button', { class: 'btn danger', type: 'button', text: t('remove'), 'aria-label': `${t('remove')}: ${proxyName(p)}` });
       del.addEventListener('click', async () => { if (!(await confirmDialog(t('px_remove_title'), t('px_remove_text'), true))) return; const r = await api('DELETE', `/api/guilds/${g}/proxy-countries/${encodeURIComponent(p.countryId)}`); if (r.ok) { toast(t('px_removed')); route(); } else fail(r); });
-      return el('div', { class: 'proxy-row card', 'data-country': p.countryId }, el('div', { class: 'who' }, el('span', { class: 'avatar', 'aria-hidden': 'true', text: (p.countryName || p.countryId).slice(0, 1).toUpperCase() }), el('strong', {}, el('bdi', { text: p.countryName || p.countryId }))), pick, el('div', { class: 'row' }, save, del));
+      return el('div', { class: 'proxy-row card', 'data-country': p.countryId }, el('div', { class: 'who' }, el('span', { class: 'avatar', 'aria-hidden': 'true', text: (proxyName(p)).slice(0, 1).toUpperCase() }), el('strong', {}, el('bdi', { text: proxyName(p) }))), pick, el('div', { class: 'row' }, save, del));
     });
     const proxyCard = el('div', { class: 'card', id: 'px-card' }, el('h3', { text: t('px_title') }), el('p', { class: 'muted', text: t('px_intro') }),
       el('h4', { text: t('px_current') }), el('div', { class: 'proxy-list' }, rows.length ? rows : [el('p', { class: 'muted', id: 'px-none', text: t('px_none') })]),
@@ -794,7 +914,7 @@
     const intro = el('div', { class: 'card', id: 'ad-info' }, el('h3', {}, icon('admins'), ' ', t('ad_title')), el('p', { class: 'muted', text: t('ad_intro') }), el('ul', {}, el('li', { text: t('ad_can') }), el('li', { text: t('ad_cannot') })),
       el('p', {}, el('strong', { text: `${t('ad_you')}: ` }), badge(t(d.level === 'admin' ? 'ad_level_admin' : 'ad_level_trusted'), 'ok')));
     const rows = list.map((r) => {
-      const del = d.canManage ? el('button', { class: 'btn danger', type: 'button', text: t('remove'), 'aria-label': `${t('remove')}: ${r.name || r.roleId}` }) : null;
+      const del = d.canManage ? el('button', { class: 'btn danger', type: 'button', text: t('remove'), 'aria-label': `${t('remove')}: ${r.name || t('nm_deleted_role')}` }) : null;
       if (del) del.addEventListener('click', async () => { if (!(await confirmDialog(t('ad_remove_title'), t('ad_remove_text'), true))) return; const x = await api('DELETE', `/api/guilds/${g}/admin-roles/${r.roleId}`); if (x.ok) { toast(t('ad_removed')); route(); } else toast(errText(x), true); });
       return el('div', { class: 'proxy-row card', 'data-role-id': r.roleId }, el('div', { class: 'who' }, el('span', { class: 'role-dot', 'aria-hidden': 'true', style: `background:${hex(r.color)}` }), el('strong', {}, el('bdi', { text: r.name || t('rp_unknown') })), r.missing ? badge(t('ad_missing'), 'warn') : null), el('span', { class: 'muted', text: r.addedAt ? fmtDate(r.addedAt) : '' }), del);
     });

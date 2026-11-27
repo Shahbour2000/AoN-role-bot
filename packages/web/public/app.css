@@ -291,3 +291,13 @@ ul.checks .icon { color: var(--ok); margin-block-start: .25em; }
 /* ------------------------------------------------------------------ 7 motion */
 @keyframes shimmer { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---- M3: names instead of ids, verification history */
+.nm { display: inline-flex; flex-wrap: wrap; gap: .25em; align-items: baseline; max-width: 100%; }
+.nm-sub { color: var(--muted, #8a93a6); font-size: .85em; }
+.nm-fallback bdi { color: var(--muted, #8a93a6); font-style: italic; }
+.nm-id { font-size: .78em; opacity: .75; direction: ltr; unicode-bidi: isolate; overflow-wrap: anywhere; }
+.vh-filters { align-items: flex-end; flex-wrap: wrap; gap: .75rem; }
+.vh-filters .field { min-width: 11rem; flex: 1 1 11rem; }
+.chips { display: inline-flex; flex-wrap: wrap; gap: .35rem; }
+#vh-detail .kv { margin-top: .75rem; }

@@ -4,8 +4,9 @@ import fastifyCookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, disallowedEnabledModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
-import { SHARED_IDENTITY_KINDS, describeShape } from '@aon/core';
-import { audit, getGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
+import { SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch } from '@aon/core';
+import { createNameResolver, type NamesRequest } from './names.js';
+import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
   ROLE_KINDS, BUILD_ROLE_KEYS, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
@@ -711,7 +712,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (r.status === 'ok') { entityCache.set(key, { at: t, value: r.data }); if (entityCache.size > 300) entityCache.delete(entityCache.keys().next().value as string); }
     return r;
   }
-  const norm = (x: string) => x.normalize('NFKC').toLocaleLowerCase();
+  const norm = (x: string) => normalizeSearch(x);   // M3: case, accents and Arabic spelling variants are folded (NFKC + lower-case before)
   const EntityQuery = z.object({ q: z.string().max(40).default(''), limit: z.coerce.number().int().min(1).max(50).default(20), offset: z.coerce.number().int().min(0).max(5000).default(0), countryId: GAME_ID.optional() }).strict();
   const EntityType = z.enum(['country', 'party', 'unit']);
 
@@ -862,7 +863,66 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const before = q.before !== undefined ? Number(q.before) : undefined;
     if (before !== undefined && (!Number.isInteger(before) || before < 1)) return fail(reply, 400, 'invalid_cursor');
     const rows = await listAudit(db, a.guildId, { limit: Math.min(Number(q.limit) || 50, 200), ...(before !== undefined ? { beforeId: before } : {}) });
-    return { events: rows, nextBefore: rows.length ? rows[rows.length - 1]!.id : null };
+    return { events: rows.map((r) => ({ ...r, targetKind: auditTargetKind(r.action) })), nextBefore: rows.length ? rows[rows.length - 1]!.id : null };
+  });
+
+  // ------------------------------------------------------------------ names instead of ids (M3)
+  // One read-only endpoint turns the identifiers a page holds into names. Roles / channels come from the lists the dashboard already caches, countries / parties /
+  // units from the cached game lists, game accounts from this server's own records, Discord users from Discord (cached). Nothing here reads another server's data.
+  const resolveNames = createNameResolver({
+    roles: async (g) => (await deps.botRest.listRoles(g))?.map((r) => ({ id: r.id, name: r.name, color: r.color })) ?? null,
+    channels: async (g) => (await deps.botRest.listChannels(g))?.map((c) => ({ id: c.id, name: c.name })) ?? null,
+    countries: async () => { if (!deps.game.countryOptions) return null; const r = await cachedOptions('countries', () => deps.game.countryOptions!()); return r.status === 'ok' ? r.data : null; },
+    entity: async (type, id) => {
+      if (!deps.game.entityName) return { status: 'unavailable' };
+      const r = await cachedOptions(`name:${type}:${id}`, async () => { const x = await deps.game.entityName!(type, id); return x.status === 'ok' ? { status: 'ok', data: [{ id, name: x.data }] } : x; });
+      return r.status === 'ok' && r.data[0] ? { status: 'ok', name: r.data[0].name } : r.status === 'not_found' ? { status: 'missing' } : { status: 'unavailable' };
+    },
+    playerNames: (g, ids) => playerNamesForGuild(db, g, ids),
+    knownUsers: (g, ids) => discordUsersKnownToGuild(db, g, ids),
+    ...(deps.botRest.userInfo ? { userInfo: (g: string, u: string) => deps.botRest.userInfo!(g, u) } : {}),
+    now: () => clock().getTime(),
+  });
+  const namesLimit = limiter(90, 60_000, () => clock().getTime());
+  const IdList = z.string().max(2200).transform((v) => v.split(',').map((x) => x.trim()).filter(Boolean)).pipe(z.array(z.string()).max(100));
+  const NamesQuery = z.object({ users: IdList.optional(), players: IdList.optional(), roles: IdList.optional(), channels: IdList.optional(), countries: IdList.optional(), parties: IdList.optional(), units: IdList.optional() }).strict();
+  app.get('/api/guilds/:guildId/names', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    if (!namesLimit(`n:${a.session.discordUserId}`)) return fail(reply, 429, 'rate_limited');
+    const q = NamesQuery.safeParse(req.query); if (!q.success) return fail(reply, 422, 'validation');
+    return resolveNames(a.guildId, q.data as NamesRequest);
+  });
+
+  // ------------------------------------------------------------------ verification history: search, filters, pagination, detail (M3)
+  const histLimit = limiter(90, 60_000, () => clock().getTime());
+  const HistoryQuery = z.object({
+    q: z.string().max(100).optional(), kind: z.enum(['verified', 'activated', 'locked']).optional(),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    member: z.string().regex(SNOWFLAKE).optional(), player: GAME_ID.optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(25), cursor: z.string().max(120).optional(),
+  }).strict();
+  /** Names for the people on a page: only for rows that did not record a Discord name (the recorded ones need no lookup). */
+  const historyNames = async (guildId: string, items: Awaited<ReturnType<typeof searchVerificationHistory>>['items'], withRoles: boolean) => {
+    const users = [...new Set(items.filter((i) => i.discordUserId && !i.discordUsername && !i.discordDisplayName).map((i) => i.discordUserId!))];
+    const roles = withRoles ? [...new Set(items.flatMap((i) => [...i.payload.rolesAdded, ...i.payload.rolesRemoved, ...(i.payload.unverified?.roleId ? [i.payload.unverified.roleId] : [])]))] : [];
+    return resolveNames(guildId, { users, roles });
+  };
+  app.get('/api/guilds/:guildId/verification/history', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    if (!histLimit(`h:${a.session.discordUserId}`)) return fail(reply, 429, 'rate_limited');
+    const q = HistoryQuery.safeParse(req.query); if (!q.success) return fail(reply, 422, 'validation');
+    try {
+      const r = await searchVerificationHistory(db, a.guildId, { ...(q.data.q ? { q: q.data.q } : {}), ...(q.data.kind ? { kind: q.data.kind } : {}), ...(q.data.from ? { from: q.data.from } : {}), ...(q.data.to ? { to: q.data.to } : {}),
+        ...(q.data.member ? { discordUserId: q.data.member } : {}), ...(q.data.player ? { playerId: q.data.player } : {}), limit: q.data.limit, ...(q.data.cursor ? { cursor: q.data.cursor } : {}) });
+      return { items: r.items, nextCursor: r.nextCursor, names: await historyNames(a.guildId, r.items, false) };
+    } catch (e) { if (e instanceof InvalidHistoryFilterError) return fail(reply, 422, 'validation', { field: e.field }); throw e; }
+  });
+  app.get('/api/guilds/:guildId/verification/history/:eventId', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    if (!histLimit(`h:${a.session.discordUserId}`)) return fail(reply, 429, 'rate_limited');
+    const item = await getVerificationHistoryEvent(db, a.guildId, (req.params as { eventId: string }).eventId);
+    if (!item) return fail(reply, 404, 'not_found');
+    return { item, names: await historyNames(a.guildId, [item], true) };
   });
 
   app.get('/healthz', async (_req, reply) => {

@@ -73,11 +73,11 @@ describe('/unlink', () => {
 });
 
 describe('/link-status', () => {
-  it('shows none / linked with the player id', async () => {
+  it('shows none / linked with the player NAME (not the raw id)', async () => {
     const h = await botSetup();
     const a = inv({ group: 'link-status' }); await handleCommand(h.deps, a.i); expect(a.last().content).toMatch(/no linked account/);
     await forceLink(h.db, { guildId: 'A', adminId: 'm', discordUserId: 'u1', playerId: 'p1', username: 'Alpha' });
-    const b = inv({ group: 'link-status' }); await handleCommand(h.deps, b.i); expect(b.last().content).toContain('p1');
+    const b = inv({ group: 'link-status' }); await handleCommand(h.deps, b.i); expect(b.last().content).toContain('Alpha'); expect(b.last().content).not.toContain('p1');
   });
 });
 

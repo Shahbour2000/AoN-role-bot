@@ -8,6 +8,7 @@
  *
  * The table never holds a verification code, a code hash, a token or any other secret.
  */
+import { buildSearchKey, escapeLike, parseSearchQuery } from '@aon/core';
 import type { Db } from './db.js';
 import { getGuildConfig } from './guild-repo.js';
 
@@ -26,26 +27,31 @@ export interface VerificationEventPayload {
 }
 export interface VerificationEvent {
   id: string; guildId: string; kind: VerificationEventKind; discordUserId: string | null; playerId: string | null; playerUsername: string | null; attemptId: string | null;
+  /** Names the member had in Discord when the event happened (M3). Display / search only; absent on older rows. */
+  discordUsername?: string | null; discordDisplayName?: string | null;
   payload: VerificationEventPayload; createdAt: Date; status: VerificationEventStatus; attempts: number; nextAttemptAt: Date; lastError: string | null; sentAt: Date | null; channelId: string | null; messageId: string | null;
 }
 interface Row {
   id: string; guild_id: string; kind: VerificationEventKind; discord_user_id: string | null; player_id: string | null; player_username: string | null; attempt_id: string | null;
+  discord_username?: string | null; discord_display_name?: string | null;
   payload: VerificationEventPayload; created_at: Date; status: VerificationEventStatus; attempts: number; next_attempt_at: Date; last_error: string | null; sent_at: Date | null; channel_id: string | null; message_id: string | null;
 }
-const map = (r: Row): VerificationEvent => ({ id: r.id, guildId: r.guild_id, kind: r.kind, discordUserId: r.discord_user_id, playerId: r.player_id, playerUsername: r.player_username, attemptId: r.attempt_id, payload: r.payload ?? {}, createdAt: new Date(r.created_at), status: r.status, attempts: r.attempts, nextAttemptAt: new Date(r.next_attempt_at), lastError: r.last_error, sentAt: r.sent_at ? new Date(r.sent_at) : null, channelId: r.channel_id, messageId: r.message_id });
+const map = (r: Row): VerificationEvent => ({ id: r.id, guildId: r.guild_id, kind: r.kind, discordUserId: r.discord_user_id, playerId: r.player_id, playerUsername: r.player_username, attemptId: r.attempt_id, discordUsername: r.discord_username ?? null, discordDisplayName: r.discord_display_name ?? null, payload: r.payload ?? {}, createdAt: new Date(r.created_at), status: r.status, attempts: r.attempts, nextAttemptAt: new Date(r.next_attempt_at), lastError: r.last_error, sentAt: r.sent_at ? new Date(r.sent_at) : null, channelId: r.channel_id, messageId: r.message_id });
 
 /**
  * Records an event. When this server has no enabled log channel the row is stored as `skipped` (`log_disabled`): it stays in the history for M3 but is never
  * sent. `test` events are always queued. A repeated (guild, attempt, kind) is a no-op (returns null), so a double click never logs twice.
  */
-export async function enqueueVerificationEvent(db: Db, e: { guildId: string; kind: VerificationEventKind; discordUserId?: string | null; playerId?: string | null; playerUsername?: string | null; attemptId?: string | null; payload?: VerificationEventPayload; now?: Date }): Promise<{ id: string; status: 'pending' | 'skipped' } | null> {
+export async function enqueueVerificationEvent(db: Db, e: { guildId: string; kind: VerificationEventKind; discordUserId?: string | null; playerId?: string | null; playerUsername?: string | null; discordUsername?: string | null; discordDisplayName?: string | null; attemptId?: string | null; payload?: VerificationEventPayload; now?: Date }): Promise<{ id: string; status: 'pending' | 'skipped' } | null> {
   const cfg = await getGuildConfig(db, e.guildId); if (!cfg) return null;
   const queue = e.kind === 'test' || (cfg.verificationLogEnabled && !!cfg.verificationLogChannelId);
   const now = (e.now ?? new Date()).toISOString();
+  const clip = (x: string | null | undefined): string | null => { const v = typeof x === 'string' ? x.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 100) : ''; return v || null; };   // names are display text: control characters out, bounded
+  const uname = clip(e.discordUsername); const dname = clip(e.discordDisplayName); const pname = e.playerUsername ?? null;
   const { rows } = await db.query<{ id: string }>(
-    `INSERT INTO verification_log_events (guild_id, kind, discord_user_id, player_id, player_username, attempt_id, payload, created_at, status, next_attempt_at, last_error)
-     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::timestamptz,$9,$8::timestamptz,$10) ON CONFLICT DO NOTHING RETURNING id`,
-    [e.guildId, e.kind, e.discordUserId ?? null, e.playerId ?? null, e.playerUsername ?? null, e.attemptId ?? null, JSON.stringify(e.payload ?? {}), now, queue ? 'pending' : 'skipped', queue ? null : 'log_disabled']);
+    `INSERT INTO verification_log_events (guild_id, kind, discord_user_id, player_id, player_username, discord_username, discord_display_name, search_key, attempt_id, payload, created_at, status, next_attempt_at, last_error)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::timestamptz,$12,$11::timestamptz,$13) ON CONFLICT DO NOTHING RETURNING id`,
+    [e.guildId, e.kind, e.discordUserId ?? null, e.playerId ?? null, pname, uname, dname, buildSearchKey([pname, uname, dname]), e.attemptId ?? null, JSON.stringify(e.payload ?? {}), now, queue ? 'pending' : 'skipped', queue ? null : 'log_disabled']);
   return rows[0] ? { id: rows[0].id, status: queue ? 'pending' : 'skipped' } : null;
 }
 
@@ -119,4 +125,107 @@ export async function getOutboxSummary(db: Db, guildId: string): Promise<OutboxS
 export async function pruneVerificationEvents(db: Db, a: { olderThan: Date; limit: number }): Promise<number> {
   const { rows } = await db.query(`DELETE FROM verification_log_events WHERE id IN (SELECT id FROM verification_log_events WHERE status <> 'pending' AND created_at < $1::timestamptz ORDER BY created_at LIMIT $2) RETURNING id`, [a.olderThan.toISOString(), a.limit]);
   return rows.length;
+}
+
+// ------------------------------------------------------------------ verification history (roadmap M3): search, filters, pagination, detail
+export type HistoryKind = 'verified' | 'activated' | 'locked';
+export const HISTORY_KINDS: readonly HistoryKind[] = ['verified', 'activated', 'locked'];
+export const HISTORY_MAX_LIMIT = 100;
+/** What the history may show about the payload. A WHITELIST: any other key that ever ended up in the stored JSON (a code, a hash, a token, ...) is never returned. */
+export interface PublicHistoryPayload {
+  originThisServer?: boolean; displacedLegacy?: boolean; rolesAdded: string[]; rolesRemoved: string[]; rolesBlocked: number;
+  syncOutcome?: NonNullable<VerificationEventPayload['syncOutcome']>; unverified?: { status: NonNullable<VerificationEventPayload['unverified']>['status']; roleId?: string; reason?: string }; checks?: number;
+}
+export interface VerificationHistoryItem {
+  id: string; kind: HistoryKind; createdAt: Date; discordUserId: string | null; discordUsername: string | null; discordDisplayName: string | null; playerId: string | null; playerUsername: string | null;
+  payload: PublicHistoryPayload; delivery: { status: VerificationEventStatus; attempts: number; error: string | null; sentAt: Date | null };
+}
+export interface HistoryFilter {
+  /** Free text: player name, Discord username / display name (case, accents and Arabic spelling variants are folded), or an exact Discord user id / game player id / mention. Every word must match. */
+  q?: string; kind?: HistoryKind;
+  /** Inclusive UTC calendar days, `YYYY-MM-DD`. */
+  from?: string; to?: string;
+  /** Exact member / player references (the "show this member's history" action). */
+  discordUserId?: string; playerId?: string;
+  limit?: number; cursor?: string | null;
+}
+export class InvalidHistoryFilterError extends Error { constructor(readonly field: 'cursor' | 'from' | 'to' | 'kind') { super(`invalid history filter: ${field}`); } }
+
+const SNOWFLAKE = /^\d{5,25}$/; const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SYNC_OUTCOMES = new Set(['updated', 'unchanged', 'partial', 'failed', 'skipped', 'unavailable']);
+const UNVERIFIED_STATUS = new Set(['disabled', 'absent', 'removed', 'skipped', 'failed']);
+const roleIds = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && SNOWFLAKE.test(x)).slice(0, 50) : []);
+export function publicHistoryPayload(raw: unknown): PublicHistoryPayload {
+  const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const out: PublicHistoryPayload = { rolesAdded: roleIds(p['rolesAdded']), rolesRemoved: roleIds(p['rolesRemoved']), rolesBlocked: Number.isInteger(p['rolesBlocked']) && (p['rolesBlocked'] as number) >= 0 ? Math.min(p['rolesBlocked'] as number, 1000) : 0 };
+  if (typeof p['originThisServer'] === 'boolean') out.originThisServer = p['originThisServer'];
+  if (typeof p['displacedLegacy'] === 'boolean') out.displacedLegacy = p['displacedLegacy'];
+  if (typeof p['syncOutcome'] === 'string' && SYNC_OUTCOMES.has(p['syncOutcome'])) out.syncOutcome = p['syncOutcome'] as NonNullable<PublicHistoryPayload['syncOutcome']>;
+  if (Number.isInteger(p['checks']) && (p['checks'] as number) >= 0) out.checks = Math.min(p['checks'] as number, 1000);
+  const u = p['unverified'] as Record<string, unknown> | undefined;
+  if (u && typeof u === 'object' && typeof u['status'] === 'string' && UNVERIFIED_STATUS.has(u['status'])) {
+    out.unverified = { status: u['status'] as NonNullable<PublicHistoryPayload['unverified']>['status'] };
+    if (typeof u['roleId'] === 'string' && SNOWFLAKE.test(u['roleId'])) out.unverified.roleId = u['roleId'];
+    if (typeof u['reason'] === 'string' && /^[A-Za-z0-9_:.-]{1,60}$/.test(u['reason'])) out.unverified.reason = u['reason'];
+  }
+  return out;
+}
+
+interface HistoryRow extends Row { cursor_ts: string }
+const toItem = (r: HistoryRow): VerificationHistoryItem => ({
+  id: r.id, kind: r.kind as HistoryKind, createdAt: new Date(r.created_at), discordUserId: r.discord_user_id, discordUsername: r.discord_username ?? null, discordDisplayName: r.discord_display_name ?? null,
+  playerId: r.player_id, playerUsername: r.player_username, payload: publicHistoryPayload(r.payload),
+  delivery: { status: r.status, attempts: r.attempts, error: r.last_error && /^[A-Za-z0-9_:,.() -]{1,200}$/.test(r.last_error) ? r.last_error : null, sentAt: r.sent_at ? new Date(r.sent_at) : null },
+});
+// Columns are listed explicitly: the history can never select (and so never leak) anything that is not named here.
+const HISTORY_COLS = `id, guild_id, kind, discord_user_id, player_id, player_username, discord_username, discord_display_name, payload, created_at, status, attempts, last_error, sent_at,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts`;
+const encodeCursor = (ts: string, id: string) => Buffer.from(`${ts}|${id}`, 'utf8').toString('base64url');
+function decodeCursor(c: string): { ts: string; id: string } {
+  if (c.length > 120 || !/^[A-Za-z0-9_-]+$/.test(c)) throw new InvalidHistoryFilterError('cursor');
+  const [ts, id, extra] = Buffer.from(c, 'base64url').toString('utf8').split('|');
+  if (extra !== undefined || !ts || !id || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(ts) || !UUID.test(id)) throw new InvalidHistoryFilterError('cursor');
+  return { ts, id };
+}
+function dayStart(d: string, field: 'from' | 'to'): Date {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d); const t = m ? new Date(`${d}T00:00:00.000Z`) : null;
+  if (!t || Number.isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== d) throw new InvalidHistoryFilterError(field);   // 2026-02-31 is refused, not rolled over
+  return t;
+}
+
+/**
+ * One server's verification history, newest first. Always scoped by `guild_id` (an event of another server can never be returned) and never includes the
+ * delivery-test events. Keyset pagination on (created_at, id): stable while new events arrive, and each page is one index range scan
+ * (`verification_log_history_idx`); exact member / player filters use `verification_log_member_idx` / `_player_idx`. Text search compares normalised words
+ * against the stored `search_key` inside that one server's rows only. All values are bound parameters (LIKE wildcards in the input are escaped).
+ */
+export async function searchVerificationHistory(db: Db, guildId: string, f: HistoryFilter = {}): Promise<{ items: VerificationHistoryItem[]; nextCursor: string | null }> {
+  const limit = Math.min(Math.max(Math.trunc(f.limit ?? 25) || 25, 1), HISTORY_MAX_LIMIT);
+  const args: unknown[] = [guildId]; const where: string[] = ['guild_id = $1', `kind <> 'test'`];
+  const arg = (v: unknown): string => { args.push(v); return `$${args.length}`; };
+  if (f.kind !== undefined) { if (!HISTORY_KINDS.includes(f.kind)) throw new InvalidHistoryFilterError('kind'); where.push(`kind = ${arg(f.kind)}`); }
+  const from = f.from ? dayStart(f.from, 'from') : null; const to = f.to ? dayStart(f.to, 'to') : null;
+  if (from && to && from > to) throw new InvalidHistoryFilterError('to');
+  if (from) where.push(`created_at >= ${arg(from.toISOString())}::timestamptz`);
+  if (to) where.push(`created_at < ${arg(new Date(to.getTime() + 86_400_000).toISOString())}::timestamptz`);
+  if (f.discordUserId) where.push(`discord_user_id = ${arg(f.discordUserId)}`);
+  if (f.playerId) where.push(`player_id = ${arg(f.playerId)}`);
+  const parsed = parseSearchQuery(f.q ?? '');
+  parsed.tokens.forEach((tok, i) => {
+    const like = arg(`%${escapeLike(tok)}%`); const ids = parsed.ids[i] ?? [];
+    if (!ids.length) { where.push(`coalesce(search_key, '') LIKE ${like}`); return; }
+    const idp = arg(ids);                                                      // one bound array, used for both reference columns
+    where.push(`(coalesce(search_key, '') LIKE ${like} OR discord_user_id = ANY(${idp}::text[]) OR player_id = ANY(${idp}::text[]))`);
+  });
+  if (f.cursor) { const c = decodeCursor(f.cursor); where.push(`(created_at, id) < (${arg(c.ts)}::timestamptz, ${arg(c.id)}::uuid)`); }
+  const { rows } = await db.query<HistoryRow>(`SELECT ${HISTORY_COLS} FROM verification_log_events WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ${limit + 1}`, args);
+  const page = rows.slice(0, limit); const last = page[page.length - 1];
+  return { items: page.map(toItem), nextCursor: rows.length > limit && last ? encodeCursor(last.cursor_ts, last.id) : null };
+}
+
+/** One event of THIS server (another server's event answers null, exactly like an unknown id). */
+export async function getVerificationHistoryEvent(db: Db, guildId: string, id: string): Promise<VerificationHistoryItem | null> {
+  if (!UUID.test(id)) return null;
+  const r = (await db.query<HistoryRow>(`SELECT ${HISTORY_COLS} FROM verification_log_events WHERE guild_id = $1 AND id = $2 AND kind <> 'test'`, [guildId, id])).rows[0];
+  return r ? toItem(r) : null;
 }

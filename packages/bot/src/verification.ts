@@ -12,7 +12,7 @@ import { t, type Lang } from './messages.js';
 import { describeSync, esc, gameFailure, removeGrantedRoles, syncDeps } from './shared.js';
 import { buildUserSyncEmbed } from './sync-embed.js';
 
-export interface VerifyCtx { deps: BotDeps; guildId: string; userId: string }
+export interface VerifyCtx { deps: BotDeps; guildId: string; userId: string; /** Discord names seen in THIS interaction; stored with the verification event (display / search only). */ discordNames?: { username?: string; displayName?: string } }
 const nowOf = (d: BotDeps) => (d.now ?? (() => new Date()))();
 const langOf = async (c: VerifyCtx): Promise<Lang> => (await getGuildConfig(c.deps.db, c.guildId))?.language ?? 'en';
 const ticketButtons = (lang: Lang, id: string): NonNullable<Reply['buttons']> => [
@@ -50,7 +50,9 @@ function payloadOf(o: Outcome): VerificationEventPayload {
 }
 /** Records one verification event in the durable outbox (never throws, never blocks the reply beyond one INSERT) and wakes the delivery worker. */
 async function logEvent(c: VerifyCtx, e: Parameters<typeof recordVerificationEvent>[1]): Promise<void> {
-  const id = await recordVerificationEvent({ db: c.deps.db, ...(c.deps.log ? { log: c.deps.log } : {}), ...(c.deps.now ? { now: c.deps.now } : {}) }, e);
+  const names = c.discordNames;
+  const id = await recordVerificationEvent({ db: c.deps.db, ...(c.deps.log ? { log: c.deps.log } : {}), ...(c.deps.now ? { now: c.deps.now } : {}) },
+    { ...e, ...(names?.username ? { discordUsername: names.username } : {}), ...(names?.displayName ? { discordDisplayName: names.displayName } : {}) });
   if (id) { try { c.deps.onVerificationEvent?.(); } catch { /* the worker polls anyway */ } }
 }
 /** Reply = the message text + (when a sync result exists) the shared sync card; the full original text is the plain fallback. */

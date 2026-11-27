@@ -12,6 +12,14 @@ const roleIds = (i: { member: unknown }): string[] => {
   const cache = (r as { cache?: Map<string, unknown> } | undefined)?.cache; return cache ? [...cache.keys()] : [];
 };
 
+/** The caller's Discord names for this interaction: account username, global display name and (in a server) the nickname. Display only. */
+const discordNames = (i: { user: { username?: string; globalName?: string | null }; member: unknown }): { discordNames?: { username?: string; displayName?: string } } => {
+  const m = i.member as { nick?: string | null; displayName?: string | null } | null;
+  const username = typeof i.user.username === 'string' && i.user.username ? i.user.username : undefined;
+  const displayName = [m?.nick, m?.displayName, i.user.globalName].find((x): x is string => typeof x === 'string' && x.length > 0);
+  return username || displayName ? { discordNames: { ...(username ? { username } : {}), ...(displayName ? { displayName } : {}) } } : {};
+};
+
 export function components(r: Reply) {
   if (!r.buttons?.length) return [];
   return [new ActionRowBuilder<ButtonBuilder>().addComponents(r.buttons.map((b) => new ButtonBuilder().setCustomId(b.id).setLabel(b.label).setStyle(b.primary ? ButtonStyle.Primary : ButtonStyle.Secondary)))];
@@ -35,7 +43,7 @@ export async function sendWithEmbedFallback(r: Reply, send: (body: { content: st
 export function toInvocation(i: ChatInputCommandInteraction): Invocation {
   let used = false; let isPublic = false;
   return {
-    guildId: i.guildId, guildName: i.guild?.name ?? '', userId: i.user.id, canManageGuild: canManage(i), memberRoleIds: roleIds(i),
+    guildId: i.guildId, guildName: i.guild?.name ?? '', userId: i.user.id, ...discordNames(i), canManageGuild: canManage(i), memberRoleIds: roleIds(i),
     group: i.commandName, sub: i.options.getSubcommand(false) ?? i.commandName,
     str: (n) => i.options.getString(n) ?? undefined,
     user: (n) => i.options.getUser(n)?.id,
@@ -53,7 +61,7 @@ export function toInvocation(i: ChatInputCommandInteraction): Invocation {
 export function toButtonInvocation(i: ButtonInteraction): ButtonInvocation {
   let deferredUpdate = false;
   return {
-    guildId: i.guildId, userId: i.user.id, canManageGuild: canManage(i), memberRoleIds: roleIds(i), customId: i.customId,
+    guildId: i.guildId, userId: i.user.id, ...discordNames(i), canManageGuild: canManage(i), memberRoleIds: roleIds(i), customId: i.customId,
     update: async (r) => { await sendWithEmbedFallback(r, async (b) => { if (deferredUpdate) await i.editReply(b); else await i.update(b); }); },
     deferUpdate: async () => { await i.deferUpdate(); deferredUpdate = true; },
     deferReply: async () => { await i.deferReply({ flags: MessageFlags.Ephemeral }); },
@@ -67,7 +75,7 @@ export function toButtonInvocation(i: ButtonInteraction): ButtonInvocation {
 
 export function toModalInvocation(i: ModalSubmitInteraction): ModalInvocation {
   return {
-    guildId: i.guildId, userId: i.user.id, customId: i.customId, field: (id) => i.fields.getTextInputValue(id).trim(),
+    guildId: i.guildId, userId: i.user.id, ...discordNames(i), customId: i.customId, field: (id) => i.fields.getTextInputValue(id).trim(),
     deferReply: async () => { await i.deferReply({ flags: MessageFlags.Ephemeral }); },
     reply: async (r) => { await sendWithEmbedFallback(r, async (b) => { if (i.deferred || i.replied) await i.editReply(b); else await i.reply({ ...b, flags: MessageFlags.Ephemeral }); }); },
   };

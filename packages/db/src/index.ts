@@ -11,3 +11,4 @@ export * from './verification-repo.js';
 export * from './panel-repo.js';
 export * from './admin-roles-repo.js';
 export * from './verification-log-repo.js';
+export * from './names-repo.js';

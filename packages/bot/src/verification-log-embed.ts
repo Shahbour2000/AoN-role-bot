@@ -10,8 +10,11 @@ const SYNC_LABEL: Record<string, MsgKey> = { updated: 'se_st_updated', unchanged
 export function buildVerificationLogEmbed(lang: Lang, ev: VerificationEvent): EmbedJson {
   const p = ev.payload; const f = (name: MsgKey, value: string, inline = false): EmbedField => ({ name: t(lang, name), value: rtl(lang, value), inline });
   const fields: EmbedField[] = [];
-  const who = ev.discordUserId ? `<@${ev.discordUserId}>\n\`${ev.discordUserId}\`` : '—';
-  const game = ev.playerId ? `**${esc(ev.playerUsername ?? t(lang, 'vl_unknown_player'))}**\n\`${ev.playerId}\`` : '—';
+  // M3: a person reads names. The Discord user is the mention (Discord renders it) plus the names recorded WITH the event, which stay readable even when the member
+  // has left the server; the id is shown only when no name was recorded. The game account is its name; the id only when the name is unknown.
+  const dn = [ev.discordDisplayName, ev.discordUsername ? `@${ev.discordUsername}` : null].filter((x, i, a): x is string => !!x && a.indexOf(x) === i);
+  const who = ev.discordUserId ? `<@${ev.discordUserId}>${dn.length ? `\n${esc(dn.join(' · '))}` : `\n\`${ev.discordUserId}\``}` : '—';
+  const game = ev.playerId ? (ev.playerUsername ? `**${esc(ev.playerUsername)}**` : `**${t(lang, 'vl_unknown_player')}**\n\`${ev.playerId}\``) : '—';
   let title: MsgKey; let color: number; let description: string | undefined;
   if (ev.kind === 'verified') {
     title = 'vl_title_verified'; color = COLORS.success;

@@ -1,4 +1,4 @@
-# Roadmap (v3, approved) — M1.1 and M5a done, M2a in production, M2b delivered; the rest is not implemented yet
+# Roadmap (v3, approved) — M1.1, M5a, M2a, M2b done (M2b in production); M3 delivered, awaiting production confirmation; M4, M5b, M5c not implemented yet
 
 Status: **APPROVED with the default answers to Q1–Q9.** M1.1 + M5a are delivered. Written after M1 was deployed and confirmed in production. Every completed delivery stays as it is (Delivery A, Delivery B, M1). This document adds three requirements to the existing roadmap; it does not redesign the project.
 
@@ -11,8 +11,8 @@ Status: **APPROVED with the default answers to Q1–Q9.** M1.1 + M5a are deliver
 | – | M1 | shared citizen role, per-party / per-unit membership roles, shared president / leader / owner, server-side country isolation | B | 0012 | **DONE** (production) |
 | **M1.1** | strict one-party / one-unit membership (**new req. 1**) + read-only API shape probe (see M5a) | hardening of the M1 sync rules | M1 | none (no index: application-level check under the guild lock) | **DONE** (in production) |
 | **M2a** | optional Unverified-role removal (**new req. 2**) + a shared "verification outcome" result object | verification success path, verification settings card | M1 | 0013 (2 columns on `guilds`) | **DELIVERED** and deployed (live Discord behaviour NOT yet confirmed by the owner) |
-| **M2b** | verification log channel, durable outbox, "new link vs activated in another server" events (original M2) **+ the reusable localized sync-result embed formatter (owner request, section 9)** **+ small tasks bundled by the owner: general Ministers role, Dashboard "Discord unavailable" fix, scalability analysis** | the outcome object from M2a (roles granted / removed) | M2a | 0014 (log + outbox), 0015 (`ministers` role kind) | **DELIVERED** (awaiting your deployment and production confirmation; see `docs/INVESTIGATIONS_M2b.md`) |
-| M3 | names instead of IDs everywhere, verification history search / filters / pagination / detail (original M3) | M2b events table | M2b | none planned | PLANNED |
+| **M2b** | verification log channel, durable outbox, "new link vs activated in another server" events (original M2) **+ the reusable localized sync-result embed formatter (owner request, section 9)** **+ small tasks bundled by the owner: general Ministers role, Dashboard "Discord unavailable" fix, scalability analysis** | the outcome object from M2a (roles granted / removed) | M2a | 0014 (log + outbox), 0015 (`ministers` role kind) | **DONE** (deployed; production behaviour confirmed by the owner; see `docs/INVESTIGATIONS_M2b.md`) |
+| M3 | names instead of IDs everywhere, verification history search / filters / pagination / detail (original M3) | M2b events table | M2b | **0016** (additive: 3 nullable columns, SQL normaliser, trigger, 3 indexes) | **DELIVERED** — awaiting the owner's deployment and production confirmation (see section 11) |
 | M4 | professional dashboard redesign on every page + custom scrollbar (original M4) | – | M3 (so the new tables are redesigned once) | none | PLANNED |
 | **M5a** | **evidence for skill data** (read-only API shape probe, run by the bot on a linked account) (**new req. 3, part 1**) | – | – | none | **DONE** — probe output received (section 5.6) |
 | **M5b** | **skill-point based War / Economy / Hybrid classification + role sync** (**new req. 3, part 2**) | M5a evidence **and** owner answers in section 7 | M5a | none planned (role kinds `build_war/eco/hybrid` exist since 0007) | PLANNED — **UNBLOCKED** (skill data confirmed, section 5.6); stays after M4 in the original order |
@@ -160,3 +160,22 @@ Placement: **M2b**, because M2b introduces the shared Discord-embed layer (verif
 * **Sync-result message inventory:** the only places that produce sync summaries for Discord are `describeSync` (single member: `/sync me`, link confirmation, both verification success notes) and `syncall_done` (`/sync all`). Scheduled and dashboard-triggered syncs do not post to Discord (the dashboard shows its own table), so there is nothing else to convert.
 * **Open decisions for the owner** (details in `docs/INVESTIGATIONS_M2b.md`): (1) which two government roles are "unnecessary" and what to do with existing mappings (nothing removed meanwhile); (2) the roster code of the Foreign Affairs office is only confirmed from a player profile; (3) M5b Prestige budget and a re-check of the skill cost schedule against the wiki (section 5.6 is preserved unchanged; M5b is NOT started).
 * **Production-only checks** for M2b are listed in `PROJECT_STATUS.md`.
+
+## 11. M3 delivery notes (what was built, what is open)
+
+Full reference: `docs/M3_NAMES_AND_HISTORY.md`. M5b (section 5, including the open Prestige question, skill classification, costs, budget formula and thresholds) is **unchanged** and not implemented. The two government role kinds `minister_foreign` and `government_role` are **unchanged** (their current purpose is documented in the reference; removal awaits the owner's decision).
+
+Acceptance criteria and where they are met:
+
+| Criterion | Result |
+|---|---|
+| IDs replaced by names where the person needs a name | Players, Role mappings, Sync errors, Audit (actor / target / action text), Overview, Verification (attempts, channels), Proxy countries, the staff log embed, 7 bot messages (AR + EN) |
+| Ids kept internally | database, URLs, API payloads, tooltips, fallback labels, Diagnostics |
+| No guessed names; deleted / unavailable / incomplete handled | three states (`ok` / `missing` / `unavailable`) with localised labels; "deleted" only when a list was read successfully |
+| Minimal API calls | one `names` request per page load; lists reused from existing caches; Discord users cached 10 min, max 40 live lookups per request; player names from the server's own records |
+| Verification history search | text (player, Discord username / display name, exact Discord / player id, mention), type, UTC date range, member filter, keyset pagination, detail view |
+| Arabic + English | one shared normaliser (stored key and query); also used by the entity pickers |
+| Privacy | whitelist payload, explicit column list, no ticket id, no code / hash / token anywhere |
+| Isolation | every query scoped by `guild_id`; detail of another server's event = 404; users who left the server are resolved only if this server has a record of them |
+
+Open points: (1) events recorded before M3 have no Discord name (shown as such); (2) Discord user name lookup is live and cached, so a very large first page may show "Name unavailable" for part of the rows until the next view; (3) the SQL normaliser's `lower()` follows the database locale (affects only the safety-net path for cased non-Latin scripts); (4) live Discord, live game API, real browser and production behaviour are not verified.

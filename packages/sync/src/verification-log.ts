@@ -31,7 +31,7 @@ export interface DeliverOptions { limit?: number; perGuild?: number; leaseMs?: n
 export interface DeliverSummary { claimed: number; sent: number; retried: number; failed: number; skipped: number }
 
 /** Fire-and-forget safe: returns the event id (or null) and swallows every error. */
-export async function recordVerificationEvent(deps: Pick<VerificationLogDeps, 'db' | 'log' | 'now'>, e: { guildId: string; kind: VerificationEventKind; discordUserId?: string | null; playerId?: string | null; playerUsername?: string | null; attemptId?: string | null; payload?: VerificationEventPayload }): Promise<string | null> {
+export async function recordVerificationEvent(deps: Pick<VerificationLogDeps, 'db' | 'log' | 'now'>, e: { guildId: string; kind: VerificationEventKind; discordUserId?: string | null; playerId?: string | null; playerUsername?: string | null; discordUsername?: string | null; discordDisplayName?: string | null; attemptId?: string | null; payload?: VerificationEventPayload }): Promise<string | null> {
   try { const r = await enqueueVerificationEvent(deps.db, { ...e, ...(deps.now ? { now: deps.now() } : {}) }); return r?.status === 'pending' ? r.id : null; }
   catch (err) { deps.log?.(`verification log: could not record ${e.kind} event in ${e.guildId}: ${err instanceof Error ? err.message.slice(0, 120) : 'error'}`); return null; }
 }

@@ -101,7 +101,7 @@ describe('verification log embed', () => {
   it('verified: both accounts, link meaning, roles granted / removed, role-sync outcome, and the Unverified-role result', () => {
     const e = buildVerificationLogEmbed('en', ev({ payload: { rolesAdded: ['11', '12'], rolesRemoved: ['13'], syncOutcome: 'updated', unverified: { status: 'removed', roleId: '99' } } }));
     expect(validateEmbed(e)).toEqual([]); expect(e.title).toBe('Account verified'); expect(e.color).toBe(COLORS.success); expect(e.timestamp).toBe(NOW.toISOString());
-    expect(field(e, 'Discord account')).toContain('<@111222333>'); expect(field(e, 'Age of Nations account')).toContain('Abu\\_Dujana'); expect(field(e, 'Age of Nations account')).toContain('usr_abc');
+    expect(field(e, 'Discord account')).toContain('<@111222333>'); expect(field(e, 'Age of Nations account')).toContain('Abu\\_Dujana'); expect(field(e, 'Age of Nations account')).not.toContain('usr_abc');   // M3: the name, not the id
     expect(field(e, 'Link')).toContain('New global link'); expect(field(e, 'Roles granted')).toBe('<@&11> <@&12>'); expect(field(e, 'Roles removed')).toBe('<@&13>'); expect(field(e, 'Role sync')).toBe('Roles updated'); expect(field(e, 'Unverified role')).toBe('Removed <@&99>');
   });
   it('a new global link vs a link activated here for an EXISTING global link (this server / another server, which is never named)', () => {

@@ -21,7 +21,11 @@ export interface DiscordBotRest {
   listChannels(guildId: string): Promise<DiscordChannel[] | null>;
   /** Role ids of one member of the server, read by the bot (never supplied by the browser). null = unknown / not a member / API down: always treated as "no trusted role". */
   memberRoles(guildId: string, userId: string): Promise<string[] | null>;
+  /** Names of one Discord user (server nickname when a member, otherwise the account's own names). Optional: absent => names fall back to "unknown user" in the dashboard. */
+  userInfo?(guildId: string, userId: string): Promise<DiscordUserLookup>;
 }
+/** Result of looking one Discord user up. `missing` = Discord answered "no such user / member"; `unavailable` = could not be read right now (rate limit, outage, no access). */
+export interface DiscordUserLookup { state: 'ok' | 'missing' | 'unavailable'; username?: string; globalName?: string | null; nick?: string | null; /** false = not (or no longer) a member of this server */ inGuild?: boolean }
 export interface DiscordChannel { id: string; name: string; type: number; position: number }
 
 const API = 'https://discord.com/api/v10';
@@ -118,6 +122,16 @@ export function createDiscordBotRest(o: { botToken: string; clientId: string; fe
   return {
     lastFailure: () => last,
     listRoles: (g) => get<DiscordRole[]>(`/guilds/${g}/roles`),
+    /** Quiet by design: a user who left the server (404) is an ordinary answer here, so it must NOT touch `lastFailure()` (which would make the dashboard report "bot not in server"). */
+    async userInfo(g, u): Promise<DiscordUserLookup> {
+      if (!/^\d{5,25}$/.test(g) || !/^\d{5,25}$/.test(u)) return { state: 'missing' };
+      const m = await fetchOnce<{ nick?: string | null; user?: { username?: string; global_name?: string | null } }>(`/guilds/${g}/members/${u}`);
+      if ('data' in m && typeof m.data.user?.username === 'string') return { state: 'ok', username: m.data.user.username, globalName: m.data.user.global_name ?? null, nick: m.data.nick ?? null, inGuild: true };
+      if ('fail' in m && m.fail.status !== 404) return { state: 'unavailable' };
+      const us = await fetchOnce<{ username?: string; global_name?: string | null }>(`/users/${u}`);
+      if ('data' in us) return typeof us.data.username === 'string' ? { state: 'ok', username: us.data.username, globalName: us.data.global_name ?? null, nick: null, inGuild: false } : { state: 'missing' };
+      return us.fail.status === 404 ? { state: 'missing' } : { state: 'unavailable' };
+    },
     async memberRoles(g, u) { const m = await get<{ roles?: unknown }>(`/guilds/${g}/members/${u}`); return m && Array.isArray(m.roles) ? m.roles.filter((x): x is string => typeof x === 'string') : null; },
     async listChannels(g) { const r = await get<{ id: string; name: string; type: number; position?: number }[]>(`/guilds/${g}/channels`); return r ? r.map((c) => ({ id: c.id, name: c.name, type: c.type, position: c.position ?? 0 })) : null; },
     async botTopRolePosition(g) {

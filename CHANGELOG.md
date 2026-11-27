@@ -1,5 +1,20 @@
 # Changelog
 
+## M3 — names instead of IDs; searchable verification history
+**Added**
+- Migration `0016` (additive): `verification_log_events.discord_username / discord_display_name / search_key` (length CHECKs), SQL function `aon_search_norm`, trigger `verification_log_search_key_bi`, indexes `verification_log_history_idx`, `_member_idx`, `_player_idx`.
+- `@aon/core`: `normalizeSearch`, `parseSearchQuery`, `escapeLike`, `buildSearchKey`, `auditTargetKind`, `shortId`.
+- `@aon/db`: `searchVerificationHistory` (keyset pagination, filters, whitelist payload), `getVerificationHistoryEvent`, `playerNamesForGuild`, `discordUsersKnownToGuild`; `enqueueVerificationEvent` records Discord names.
+- `@aon/web`: `GET /api/guilds/:g/names`, `GET /api/guilds/:g/verification/history[/:eventId]`, quiet `userInfo` Discord lookup, `targetKind` on audit rows; verification history card; localised audit action labels.
+- Bot: Discord username / display name of the caller are captured from the interaction and stored with verification events.
+- `docs/M3_NAMES_AND_HISTORY.md`.
+
+**Changed**
+- Raw ids replaced by names on Players, Role mappings, Sync errors, Audit, Overview, Verification, Proxy countries, the staff log embed and 7 bot messages (AR + EN); unresolvable names show a localised fallback plus the id.
+- Entity pickers use the shared Arabic-aware normaliser.
+
+**Unchanged on purpose**: `minister_foreign`, `government_role`, M5b specification, all M1–M2b behaviour.
+
 ## M2b — verification log channel + durable outbox; shared sync-result embeds; general Ministers role; Dashboard Discord reliability fix
 **Added**
 - Migration `0014` (additive): `guilds.verification_log_enabled / verification_log_channel_id` (CHECKs: enabled needs a channel, id format), table `verification_log_events` (event history AND outbox: status, attempts, `next_attempt_at`, lease, last error, message id; no code / hash column; unique `(guild, attempt, kind)` for idempotency). Existing servers: log disabled, behaviour unchanged.

@@ -1,6 +1,6 @@
 # AoN Role Bot — project status
 
-Updated for **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; section "M2b — this delivery")**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
+Updated for **M3 (names instead of IDs, verification history search; section "M3 — this delivery")**, on top of **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; in production)**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
 (no `.git` metadata in the upload, so no commit hash can be stated). Statuses: **COMPLETE** implemented and verified · **PARTIAL** implemented but
 incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evidence") · **BLOCKED** genuine external limitation · **NOT STARTED**.
 
@@ -19,6 +19,32 @@ incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evide
 | 5 | Trusted bot administrators | **Delivery B: implemented (dashboard + slash commands); never run on real Discord.** |
 | 6 | Guild-level lock (server type vs mappings); stale-response protection in pickers | **Delivery B: both fixed.** Lock proven on real PostgreSQL 16 (red/green); stale fix has a red/green test for one of two scenarios. |
 | – | Phase 3-6 items from the older plan (nickname sync, build roles formula, alliance, …) | unchanged, see the older phase tables below |
+
+## M3 — this delivery (names instead of IDs, verification history search)
+
+Reference: `docs/M3_NAMES_AND_HISTORY.md`. Migration `0016` (additive). M2b is the accepted production baseline; its log, outbox, sync-result embeds and Ministers role are unchanged. M5b and the two government role kinds are unchanged.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Migration 0016 on top of the 0015 production schema (rows preserved, backfill, trigger, indexes, idempotent) | COMPLETE | PGlite + PG16 |
+| Shared Arabic / English normaliser; SQL twin agrees with the JavaScript one | COMPLETE | unit + PGlite + PG16 |
+| History search: text, type, date range, member / player, keyset pagination, detail, whitelist payload | COMPLETE | PGlite + PG16 (real planner plans checked) |
+| Discord names recorded with new verification events | COMPLETE | mock (full ticket flow) + PGlite |
+| `GET /names` (users, players, roles, channels, countries, parties, units) with caching, caps, isolation, auth, rate limit | COMPLETE | mock + PGlite + PG16 |
+| History card in the dashboard (AR / EN, RTL), names on Players / Role mappings / Sync / Audit / Overview / Verification / Proxy | COMPLETE | jsdom (shipped scripts, real API) |
+| Staff log embed and 7 bot messages without raw ids | COMPLETE | mock |
+| Live Discord name lookups, real browser rendering, production data volume | **UNVERIFIED** | not tested |
+
+### Test results of M3 (exact)
+
+Typecheck: all 6 packages clean. Real PostgreSQL 16.15 (`TEST_DATABASE_URL`): core 126, aon-client 71, db 184, sync 176, bot 150, web 341 — **all passed**. PGlite (no `TEST_DATABASE_URL`): core 126, aon-client 71, db 184, sync 175 passed + 1 skipped (the PG-only test), bot 150, web 341 — **all passed**. New tests: core 16, db 24, bot 8 (+2 updated assertions), web 35 (20 API, 15 jsdom). One web UI test (`phase2-ui`) failed once during a full parallel run on PG16 (load-related, as in earlier deliveries) and passed on two reruns and in the final full run.
+
+### Production-only checks for M3 (not performed here)
+
+1. After migrating, open Verification: the history lists existing events; older ones show the player name and "Discord name not recorded".
+2. Verify one account: the new event shows your Discord name; search it by Discord name, by player name and by an Arabic spelling variant.
+3. Players / Audit / Role mappings show names; a deleted role shows "Deleted role".
+4. The staff log message shows names without raw ids.
 
 ## M2b — this delivery
 | Requirement | What exists now | Status | Evidence |

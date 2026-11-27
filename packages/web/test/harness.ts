@@ -6,7 +6,7 @@ import type { Fetched, PanelMessage } from '@aon/core';
 import { PanelPublishError, type PanelPublisher } from '@aon/sync';
 import { ensureGuild, type Db } from '@aon/db';
 import { freshDb } from '../../db/test/helpers.js';
-import { DiscordAuthError, buildApp, pkceChallenge, type DiscordBotRest, type DiscordGuildInfo, type DiscordOAuth, type DiscordRole, type WebConfig, type WebDeps } from '../src/index.js';
+import { DiscordAuthError, buildApp, pkceChallenge, type DiscordBotRest, type DiscordUserLookup, type DiscordGuildInfo, type DiscordOAuth, type DiscordRole, type WebConfig, type WebDeps } from '../src/index.js';
 
 export const BASE = 'https://dash.example.test';
 export const cfgOf = (over: Partial<WebConfig> = {}): WebConfig => ({
@@ -52,6 +52,9 @@ export class FakeBotRest implements DiscordBotRest {
   /** `guild:user` -> role ids the member holds (what the bot would read from Discord). Absent = unknown member. */
   members = new Map<string, string[]>();
   async memberRoles(g: string, u: string) { return this.down ? null : this.members.get(`${g}:${u}`) ?? null; }
+  /** `guild:user` -> what Discord would answer for a name lookup (M3). Absent = Discord says "no such user". `userCalls` counts live lookups so tests can prove caching / caps. */
+  userNames = new Map<string, DiscordUserLookup>(); userCalls: string[] = [];
+  async userInfo(g: string, u: string): Promise<DiscordUserLookup> { this.userCalls.push(`${g}:${u}`); if (this.down) return { state: 'unavailable' }; return this.userNames.get(`${g}:${u}`) ?? { state: 'missing' }; }
 }
 export const role = (id: string, position: number, over: Partial<DiscordRole> = {}): DiscordRole => ({ id, name: `role-${id}`, position, managed: false, color: 0, permissions: '0', ...over });
 
