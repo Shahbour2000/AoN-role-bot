@@ -1,4 +1,4 @@
-import { classifyBuild, computeRank, type RankDefinition } from '@aon/core';
+import { budgetShare, classifyBuild, computeRank, type RankDefinition } from '@aon/core';
 import type { ProfileCard, StatsCard } from '@aon/client';
 import type { Lang } from './messages.js';
 
@@ -99,11 +99,12 @@ export function buildProfileEmbed(i: ProfileCardInput): EmbedJson {
   if (i.countryName) add(`🌍 ${t.country}`, esc(clip(i.countryName, 60)));
   if (p.level !== null) add(`⭐ ${t.level}`, `${n.format(p.level)}${p.xp !== null ? ` · ${t.xp} ${n.format(p.xp)}` : ''}${p.prestige ? ` · ✨ ${t.prestige} ${n.format(p.prestige)}` : ''}`);
 
-  // Skill-based build (shared classifier). Only a definite War / Eco / Hybrid is shown; insufficient or unclassified data shows nothing.
-  const build = classifyBuild(p.skills);
-  if ((build.kind === 'war' || build.kind === 'eco' || build.kind === 'hybrid') && build.warScore !== null && build.ecoScore !== null) {
+  // Skill-point build (shared classifier, M5b). Only a definite War / Eco / Hybrid is shown; insufficient data shows nothing.
+  // The shares are whole percentages of the player's skill-point budget (unspent points included), display only.
+  const build = classifyBuild({ skills: p.skills, level: p.level, prestige: p.prestige });
+  if (build.kind !== 'insufficient' && build.budget !== null && build.warPoints !== null && build.ecoPoints !== null) {
     const nm = build.kind === 'war' ? t.buildWar : build.kind === 'eco' ? t.buildEco : t.buildHybrid;
-    add(`🧬 ${t.build}`, `**${nm}**\n${t.scoreWar} ${n.format(Math.round(build.warScore))} · ${t.scoreEco} ${n.format(Math.round(build.ecoScore))}`);
+    add(`🧬 ${t.build}`, `**${nm}**\n${t.scoreWar} ${n.format(budgetShare(build.warPoints, build.budget))}% · ${t.scoreEco} ${n.format(budgetShare(build.ecoPoints, build.budget))}%`);
   }
 
   const total = st?.damage.all ?? p.damage.total;                          // all-time damage: stats first, profile as the documented alternative

@@ -109,23 +109,6 @@ describe('helpers', () => {
   });
 });
 
-describe('skill-based build on the card', () => {
-  const sk = (war: number, eco: number) => [
-    ...['attack', 'criticalChance', 'criticalDamages', 'armor', 'precision', 'dodge', 'health', 'lootChance'].map((code) => ({ code, level: war, maxLevel: 100 })),
-    ...['production', 'entrepreneurship', 'companies', 'management'].map((code) => ({ code, level: eco, maxLevel: 100 })),
-  ];
-  const withSkills = (s: unknown, lang: 'en' | 'ar' = 'en') => build({ lang, profile: card({ skills: s }) });
-  it('shows War / Economy / Hybrid with the two scores, in the server language', () => {
-    expect(field(withSkills(sk(80, 20)), 'Build')!.value).toBe('**War**\nWar 80 · Eco 20');
-    expect(field(withSkills(sk(20, 80)), 'Build')!.value).toContain('**Economy**'); expect(field(withSkills(sk(70, 65)), 'Build')!.value).toContain('**Hybrid**');
-    expect(field(withSkills(sk(80, 20), 'ar'), 'البناء')!.value).toContain('**حرب**');
-  });
-  it('omits the field for unclassified or insufficient data (never forces a build)', () => {
-    expect(field(withSkills(sk(10, 10)), 'Build')).toBeUndefined(); expect(field(withSkills(undefined), 'Build')).toBeUndefined(); expect(field(withSkills([{ code: 'attack', level: 1, maxLevel: 0 }]), 'Build')).toBeUndefined();
-    expect(validateEmbed(withSkills(sk(80, 20)))).toEqual([]);
-  });
-});
-
 describe('country row (name only, never the raw ID)', () => {
   it('shows the resolved name and never the country id', () => {
     const e = build({ countryName: 'Egypt' }); expect(field(e, 'Country')!.value).toBe('Egypt'); expect(JSON.stringify(e)).not.toContain('`eg`');
@@ -135,5 +118,22 @@ describe('country row (name only, never the raw ID)', () => {
   });
   it('escapes markdown/mentions in the name and keeps the embed valid for an enormous one', () => {
     const e = build({ countryName: '@everyone **x**' + 'y'.repeat(5000) }); expect(validateEmbed(e)).toEqual([]); expect(field(e, 'Country')!.value).not.toContain('@everyone');
+  });
+});
+
+
+describe('skill-point build on the card (M5b)', () => {
+  const skills = (levels: Record<string, number>) => [...['health', 'hunger', 'attack', 'criticalChance', 'criticalDamages', 'armor', 'precision', 'dodge', 'lootChance', 'energy', 'companies', 'entrepreneurship', 'production', 'management']
+    .map((code) => ({ code, level: levels[code] ?? 0, maxLevel: 10 })), { code: 'stamina', level: 0, maxLevel: 0 }];
+  const withSkills = (levels: Record<string, number>, over: Record<string, unknown> = {}) => card({ level: 29, prestige: 0, skills: skills(levels), ...over });
+  it('shows the class and the shares of the skill-point budget (whole %, unspent points included)', () => {
+    const f = field(build({ profile: withSkills({ attack: 10, criticalChance: 7, health: 4, hunger: 1, production: 2 }) }), 'Build')!.value;      // 79 war, 2 eco of 112
+    expect(f).toContain('**War**'); expect(f).toContain('War 70%'); expect(f).toContain('Eco 1%');
+    expect(field(build({ lang: 'ar', profile: withSkills({ production: 10, energy: 7, management: 4, companies: 1 }) }), 'البناء')!.value).toContain('**اقتصاد**');
+    expect(field(build({ profile: withSkills({ attack: 3 }) }), 'Build')!.value).toContain('**Hybrid**');
+    expect(validateEmbed(build({ profile: withSkills({ attack: 10, criticalChance: 7, health: 4, hunger: 1 }) }))).toEqual([]);
+  });
+  it('shows nothing for insufficient data: Prestige above 0, no skills, level 1, unknown skill', () => {
+    for (const p of [withSkills({ attack: 10 }, { prestige: 1 }), card({ skills: undefined }), withSkills({ attack: 10 }, { level: 1 }), card({ level: 29, prestige: 0, skills: [...skills({}), { code: 'luck', level: 1, maxLevel: 10 }] })]) expect(field(build({ profile: p }), 'Build')).toBeUndefined();
   });
 });

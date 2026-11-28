@@ -246,6 +246,19 @@ describe('skills in the player profile', () => {
   });
 });
 
+describe('level and prestige for the build classification (M5b)', () => {
+  it('real sample: level 17, prestige 0 reach the sync profile model as numbers', () => {
+    const p = extractPlayerProfile(ok(profileAbuDujana)); expect(p.status === 'ok' && p.data).toMatchObject({ level: 17, prestige: 0 });
+  });
+  it('only real JSON numbers are accepted; text, null, NaN and missing become null (never parsed)', () => {
+    for (const bad of ['17', null, undefined, {}, [], true]) { const r = extractPlayerProfile(ok({ ...profileAbuDujana, level: bad, prestige: bad })); expect(r.status === 'ok' && [r.data.level, r.data.prestige]).toEqual([null, null]); }
+    const r = extractPlayerProfile(ok({ ...profileAbuDujana, level: 1e999, prestige: -0 })); expect(r.status === 'ok' && r.data.level).toBeNull();
+  });
+  it('a fractional level is passed through unchanged (the classifier rejects it, the mapper does not guess)', () => {
+    const r = extractPlayerProfile(ok({ ...profileAbuDujana, level: 17.5, prestige: 2 })); expect(r.status === 'ok' && [r.data.level, r.data.prestige]).toEqual([17.5, 2]);
+  });
+});
+
 describe('extractCountryNames (tolerant; GET /countries shape is UNVERIFIED, fixtures are synthetic)', () => {
   it('accepts an array or { countries: [...] } and keeps only id+name pairs', () => {
     const arr = extractCountryNames(ok([{ id: 'eg', name: 'Egypt' }, { id: 'pl', name: ' Poland ' }, { id: 'x' }, null, { name: 'no id' }]));

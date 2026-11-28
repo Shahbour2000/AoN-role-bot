@@ -1,5 +1,18 @@
 # Changelog
 
+## M5b — skill-point War / Economy / Hybrid classification
+**Changed**
+- `@aon/core` `classifyBuild` now classifies from skill POINTS: war / economic points from the wiki cost schedule (1,1,2,3,4,5,6,8,9,10 per level) against the budget `4 × (level − 1)`, 70 % inclusive, integer arithmetic only. Groups: economic = energy, companies, entrepreneurship, production, management; war = health, hunger, attack, criticalChance, criticalDamages, armor, precision, dodge, lootChance; `stamina` counts for neither. Result: `war` | `eco` | `hybrid` | `insufficient` (with a machine-readable `reason`). The old level-progress formula and the `unclassified` class are removed.
+- Sync build block (`member-sync.ts`) passes `skills`, `level` and `prestige`; unchanged safety: only a definite class changes roles, one role granted and the other two removed, nothing on doubt, nothing when the class's role is not configured. Skipped reasons are `build_insufficient:<reason>`.
+- `@aon/client` `PlayerProfile` gains `level` and `prestige` (JSON numbers only, else `null`).
+- `/profile` card: class plus war / eco share of the budget (whole percent). Dashboard "How is the build decided?" texts (AR + EN) describe the new rule.
+**Added**
+- `scripts/preview-builds.mts`: read-only operator preview of the classification for real usernames (no database, no Discord).
+- `docs/M5B_BUILD_CLASSIFICATION.md`.
+**Prestige:** not supported by owner decision (2026-11-28): `prestige > 0`, missing or invalid ⇒ `insufficient`, roles untouched.
+**Tests:** core 30 new (file replaced), sync 22 new, client +3, bot 2 replace 2. Replaced assertions of the removed formula: `core/test/builds.test.ts`, `bot/test/profile-card.test.ts` (block "skill-based build on the card").
+**Unchanged:** database (no migration), role mappings, every other role family, M5c, `minister_foreign`, `government_role`.
+
 ## M4 — dashboard redesign and scrollbar
 **Added**
 - Custom scrollbar: thin, dark, themed (standard `scrollbar-width` / `scrollbar-color`), hover colour on inner scrollers, `scrollbar-gutter: stable`, WebKit fallback where needed, forced-colours reset; shared by dashboard and landing page.

@@ -337,14 +337,15 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
   const computePlan = () => {
   const evaluations: RuleEvaluation[] = evalMaps.map((m) => evalMapping(m, cfg, link.playerId, roster, profile, citizens, parties, units, evalMaps));
   enforceOneMembershipRole(evalMaps, evaluations, base);
-  // Player build roles: ONE classification (shared service) decides; only a definite War/Eco/Hybrid changes roles. 'unclassified'
-  // (data complete, no build qualifies) and 'insufficient' (missing/invalid skills, failed profile) are never destructive: nothing changes.
+  // Player build roles (M5b): ONE classification (shared service, skill POINTS) decides; only a definite War / Eco / Hybrid changes roles.
+  // 'insufficient' (missing / invalid / unsupported data, Prestige > 0, level 1, failed profile) is never destructive: nothing changes, and the
+  // reason is reported as the skipped reason (`build_insufficient:<reason>`) so it can be seen in the sync result.
   if (buildMaps.length) {
     if (!profile || profile.status !== 'ok') evaluations.push(...buildMaps.map((m) => unknown(m.discordRoleId, `profile_${profile?.status ?? 'missing'}`)));
     else {
-      const b = classifyBuild(profile.data.skills); base.build = b.kind;
-      const target = b.kind === 'war' || b.kind === 'eco' || b.kind === 'hybrid' ? buildMaps.find((m) => m.kind === `build_${b.kind}`) : undefined;
-      if (b.kind !== 'war' && b.kind !== 'eco' && b.kind !== 'hybrid') evaluations.push(...buildMaps.map((m) => unknown(m.discordRoleId, `build_${b.kind}`)));
+      const b = classifyBuild({ skills: profile.data.skills, level: profile.data.level, prestige: profile.data.prestige }); base.build = b.kind;
+      const target = b.kind === 'insufficient' ? undefined : buildMaps.find((m) => m.kind === `build_${b.kind}`);
+      if (b.kind === 'insufficient') evaluations.push(...buildMaps.map((m) => unknown(m.discordRoleId, `build_insufficient:${b.reason}`)));
       else if (!target) evaluations.push(...buildMaps.map((m) => unknown(m.discordRoleId, 'build_role_not_configured')));       // never guess another build's role
       else evaluations.push(...buildMaps.map((m) => ({ roleId: m.discordRoleId, evidence: m === target ? ('qualifies' as const) : ('not_qualifies' as const), why: 'build' })));
     }

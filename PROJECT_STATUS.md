@@ -1,6 +1,6 @@
 # AoN Role Bot — project status
 
-Updated for **M4 (dashboard redesign + scrollbar; section "M4 — this delivery")**, on top of **M3 (names instead of IDs, verification history search; section "M3 — this delivery")**, on top of **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; in production)**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
+Updated for **M5b (skill-point War / Economy / Hybrid classification; section "M5b — this delivery")**, on top of **M4 (dashboard redesign + scrollbar; section "M4 — this delivery")**, on top of **M3 (names instead of IDs, verification history search; section "M3 — this delivery")**, on top of **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; in production)**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
 (no `.git` metadata in the upload, so no commit hash can be stated). Statuses: **COMPLETE** implemented and verified · **PARTIAL** implemented but
 incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evidence") · **BLOCKED** genuine external limitation · **NOT STARTED**.
 
@@ -8,6 +8,23 @@ incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evide
 *jsdom* = simulated browser. **Nothing has been verified against real Discord, the live game API, a real browser, or the production host.**
 
 > **ROADMAP v3 (approved):** three requirements were added after M1 (strict one-party / one-unit membership, optional Unverified-role removal, skill-point War / Eco / Hybrid). M1.1 and the probe M5a are in production; M2a is delivered; M2b, M3, M4, M5b, M5c are not implemented. The probe output UNBLOCKED M5b (skill data confirmed; the Prestige budget is the one open point): see `docs/ROADMAP.md` section 5.6. The owner's sync-result-embed request is placed in M2b (section 9). The complete updated roadmap, design, test plan, acceptance criteria and open questions are in **`docs/ROADMAP.md`**. New order: M1.1 → M2a → M2b → M3 → M4 → M5a → M5b → M5c. The skill-based classification (M5b) is **BLOCKED on data**: the API reference and the real profile samples contain no skill information.
+
+## M5b — this delivery (skill-point build classification)
+
+Full reference: `docs/M5B_BUILD_CLASSIFICATION.md`. No migration, no new dependency, no endpoint change.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Rule: war / economic points ÷ `4 × (level − 1)`, 70 % inclusive, integers only | COMPLETE | core unit tests (30) incl. exact boundaries |
+| Cost schedule 1,1,2,3,4,5,6,8,9,10 and budget 4 per level above 1 | COMPLETE (owner-confirmed wiki values) | not checked against live data by the developer |
+| Prestige | **Unsupported by owner decision**: `prestige > 0` / missing ⇒ `insufficient`, no role change | tests |
+| Sync: one role granted, others removed, nothing on doubt, nothing when class role unconfigured | COMPLETE (mock + PGlite) | `sync/test/builds.test.ts` (22) |
+| `/profile` card, dashboard texts AR/EN | COMPLETE (mock / jsdom) | bot + web tests |
+| Real-data check | **OPEN — owner action** | `npx tsx scripts/preview-builds.mts <username> ...` (read-only) |
+
+Typecheck: all 6 packages clean. PGlite only (no PostgreSQL server here; no database change): core 136, aon-client 74, bot 150, db 184, sync 197 passed + 1 PG-only skip (pre-existing), web 358 — all passed. Real PostgreSQL 16 was not run.
+
+**Production-sensitive:** the Egypt server already has build roles mapped. After deployment the next sync re-classifies everyone by the new rule: classes can change, previously unclassified players with valid data become Hybrid, and Prestige / level-1 / bad-data players keep their current build role. Run the preview first.
 
 ## Roadmap requested by the owner (priority order) — where each item stands
 | # | Requirement | Status |
@@ -266,7 +283,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 | Trusted bot-administrator roles (bot + dashboard) | see Delivery B | implemented in Delivery B |
 | Nickname synchronisation | NOT STARTED | needs Manage Nicknames + hierarchy rules |
 | Role reconciliation, manual (`/sync`) and scheduled sync, history | UNVERIFIED | durable scheduler + tests (mock/PGlite/PG16); never run on real Discord |
-| War / Economy / Hybrid build roles | PARTIAL / BLOCKED | code + migration 0007 exist with the OLD level-progress formula; superseded by the skill-point 70 % rule (roadmap M5a/M5b). The real profile sample has no `skills` and the API reference never mentions skills |
+| War / Economy / Hybrid build roles | COMPLETE (mock + PGlite; awaiting owner deployment) | M5b: skill-point 70 % rule (`core/src/builds.ts`), integer arithmetic, wiki cost schedule, budget `4 × (level − 1)`. **Prestige above 0 is unsupported by owner decision: `insufficient`, roles untouched.** Not verified against live data: run `scripts/preview-builds.mts` first. See `docs/M5B_BUILD_CLASSIFICATION.md` |
 | Military rank roles | UNVERIFIED | strong tests, never on real Discord |
 | Government office roles | UNVERIFIED | foreign-minister raw value unknown |
 | Party-specific roles (leader, member, Treasurer, Council) | PARTIAL | Treasurer/Council need the game's role value (admin enters it) |

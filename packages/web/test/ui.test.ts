@@ -423,7 +423,7 @@ describe('player build roles page', () => {
     const { c, l } = await setup(); const p = await openApp(c, l, `#/g/${G1}/builds`); await waitFor(() => p.$('#build-war'), 'form');
     for (const k of ['war', 'eco']) { sel(p, k).value = '900001'; sel(p, k).dispatchEvent(new p.win.Event('change', { bubbles: true })); }
     expect((p.$('#builds-save') as HTMLButtonElement).disabled).toBe(true); expect(p.$('#card-eco')!.textContent).toContain('الدور نفسه');
-    expect(p.$('details')!.textContent).toContain('نتيجة الحرب');
+    expect(p.$('details')!.textContent).toContain('نقاط مهارات الحرب'); expect(p.$('details')!.textContent).toContain('70%');
   });
   it('roles used as military ranks or mappings are not selectable', async () => {
     const { c, l } = await setup(); await c.app.inject({ method: 'POST', url: `/api/guilds/${G1}/mappings`, headers: { ...l.headers, cookie: `aon_session=${l.cookies['aon_session']}`, 'content-type': 'application/json' }, payload: JSON.stringify({ kind: 'president', discordRoleId: '900002' }) });

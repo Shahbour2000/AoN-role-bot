@@ -89,7 +89,12 @@ export interface PlayerProfile {
   offices: string[] | null;
   /** The profile's `skills` array ({code, level, maxLevel}) exactly as returned; null when absent. Interpreted ONLY by core's classifyBuild. */
   skills: unknown[] | null;
+  /** Profile `level` and `prestige`, only when they are real JSON numbers (null otherwise: never parsed from text). Interpreted ONLY by core's classifyBuild (M5b). */
+  level: number | null;
+  prestige: number | null;
 }
+
+const jsonNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 function affiliation(root: Json, key: 'party' | 'unit' | 'militaryUnit'): Membership<Affiliation> {
   if (!(key in root)) return { state: 'unknown' };          // key absent: cannot conclude anything
@@ -123,6 +128,8 @@ export function extractPlayerProfile(res: Fetched<unknown>): Fetched<PlayerProfi
       unit: 'militaryUnit' in root ? affiliation(root, 'militaryUnit') : affiliation(root, 'unit'),
       offices,
       skills: Array.isArray(root['skills']) ? (root['skills'] as unknown[]) : null,
+      level: jsonNumber(root['level']),
+      prestige: jsonNumber(root['prestige']),
     },
   };
 }
