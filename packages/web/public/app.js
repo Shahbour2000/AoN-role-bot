@@ -124,6 +124,7 @@
       btn.addEventListener('click', () => toggle(menu.hidden));
       menu.addEventListener('click', () => toggle(false));
       box.replaceChildren(btn, menu);
+      const eb = document.querySelector('.page-head .eyebrow bdi'); if (eb) eb.textContent = guildName(g);   // names arrive after the first paint
     };
     draw();
     if (!state.guilds) { const r = await api('GET', '/api/guilds'); if (r.ok) { state.guilds = r.data.guilds; draw(); } }
@@ -168,7 +169,7 @@
     const snap = pendingSnap; pendingSnap = null;
     renderNav(g, tab); renderSwitcher(g, tab);
     const content = el('div', { id: 'tab-content' });
-    const head = el('div', { class: 'page-head' }, el('h2', {}, icon(tab), el('span', { text: t(`tab_${tab}`) })), el('p', { text: t(`pd_${tab}`) }));
+    const head = el('div', { class: 'page-head' }, el('div', { class: 'eyebrow' }, icon('server'), el('bdi', { text: guildName(g) })), el('h2', {}, icon(tab), el('span', { text: t(`tab_${tab}`) })), el('p', { text: t(`pd_${tab}`) }));
     queueMicrotask(async () => { if (token !== renderToken) return; let n; try { n = await PAGES[tab](g, content); } catch (e) { console.error('page render failed', e); n = [failPanel(t('error_generic'), route)]; } if (token === renderToken && n) { content.replaceChildren(...n.filter(keep)); paintIcons(content); restoreState(content, snap); } });
     content.replaceChildren(el('div', { class: 'skeleton' }), el('div', { class: 'skeleton' }));
     return [head, content];
@@ -608,6 +609,7 @@
       const r = await api('GET', `/api/guilds/${g}/verification/history?${p}`);
       if (my !== seq) return;
       if (!r.ok) { status.className = 'err'; status.textContent = r.data && r.data.error === 'validation' ? t('vh_bad_filter') : errText(r); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }
+      if (!Array.isArray(r.data.items)) { status.className = 'err'; status.textContent = t('error_generic'); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }       // a malformed 200 must not end in an unhandled rejection
       const names = r.data.names || {}; for (const [id, v] of Object.entries(names.users || {})) nameCache.set(nameKey(g, 'user', id), v);
       const rows = r.data.items.map((it) => el('tr', {}, el('td', { text: fmtDate(it.createdAt) }), el('td', {}, badge(t(`vh_k_${it.kind}`), it.kind === 'locked' ? 'bad' : it.kind === 'verified' ? 'ok' : '')),
         el('td', {}, userNode(it, names)), el('td', {}, playerNode(it)), el('td', {}, result(it)), el('td', {}, delivery(it.delivery)),

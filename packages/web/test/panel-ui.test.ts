@@ -55,9 +55,9 @@ describe('verification page: panel editor (jsdom, real shipped scripts, real API
     type(p, p.$('#pn-color'), '#00ff7f');
     expect(p.$('.ep-title')?.textContent).toBe('Nationality request'); expect(p.$('.ep-desc')?.textContent).toBe('Line 1\nLine 2'); expect(p.$('.ep-foot')?.textContent).toBe('EG');
     const btn = p.$('.dc-btn')!; expect(btn.textContent).toBe('🇪🇬Request'); expect(btn.classList.contains('success')).toBe(true);
-    expect(p.$('.embed-preview')?.getAttribute('style')).toContain('#00ff7f');
+    expect((p.$('.embed-preview') as HTMLElement | null)?.style.getPropertyValue('--ep-color')).toContain('#00ff7f');
     type(p, p.$('#pn-title'), '   '); expect(p.$('.ep-title')?.textContent).toBe('Account verification');
-    click(p, p.$('#pn-color-default')); expect(p.$('.embed-preview')?.getAttribute('style')).toContain('#6d5dfb');
+    click(p, p.$('#pn-color-default')); expect((p.$('.embed-preview') as HTMLElement | null)?.style.getPropertyValue('--ep-color')).toContain('#6d5dfb');
     expect(p.$('#pn-status')?.textContent).toContain('Unsaved changes');
   });
   it('the preview never loads external images (only a placeholder) and never injects markup from the text fields', async () => {

@@ -5,12 +5,14 @@
   const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } } };
   let lang = store.get('aon_lang') === 'en' ? 'en' : 'ar';
   const t = (key, params = {}) => String((dict[lang][key] ?? dict.en[key] ?? key)).replace(/\{(\w+)\}/g, (_, k) => (params[k] === undefined ? `{${k}}` : String(params[k])));
+  /** The production CSP (style-src 'self') blocks a style ATTRIBUTE, but allows the CSSOM. Declarations such as `background:#fff;--x:red` are applied property by property. */
+  const applyStyle = (n, decl) => { for (const part of decl.split(';')) { const i = part.indexOf(':'); if (i > 0) n.style.setProperty(part.slice(0, i).trim(), part.slice(i + 1).trim()); } };
   const el = (tag, props = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
       if (v === false || v === null || v === undefined) continue;
       if (k === 'class') n.className = v; else if (k === 'text') n.textContent = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
-      else if (k === 'value') n.value = v; else if (k === 'checked') n.checked = !!v; else n.setAttribute(k, v === true ? '' : String(v));
+      else if (k === 'value') n.value = v; else if (k === 'checked') n.checked = !!v; else if (k === 'style') applyStyle(n, String(v)); else n.setAttribute(k, v === true ? '' : String(v));
     }
     for (const kid of kids.flat(Infinity)) if (kid !== null && kid !== undefined && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;

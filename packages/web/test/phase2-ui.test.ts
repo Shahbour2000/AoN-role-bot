@@ -43,8 +43,8 @@ describe('role picker (replaces the native role <select>)', () => {
   it('shows each role with its real name and its real Discord colour; no colour = Discord grey; searchable; roles of other servers never appear', async () => {
     const { c, l } = await boot(); const p = await open(c, l, `#/g/${G1}/proxy`); await waitFor(() => p.$('#px-card'), 'page');
     const scope = p.$('#px-card')!; const sudan = roleOpt(scope, '900001');
-    expect(sudan.textContent).toContain('Sudan citizen'); expect(sudan.querySelector('.role-dot')!.getAttribute('style')).toContain('background:#1abc9c');
-    expect(roleOpt(scope, '900005').querySelector('.role-dot')!.getAttribute('style')).toContain('#99aab5');
+    expect(sudan.textContent).toContain('Sudan citizen'); expect(sudan.querySelector<HTMLElement>('.role-dot')!.style.getPropertyValue('background')).toBe('rgb(26, 188, 156)');
+    expect(roleOpt(scope, '900005').querySelector<HTMLElement>('.role-dot')!.style.getPropertyValue('background')).toBe('rgb(153, 170, 181)');
     const input = scope.querySelector('.rolepick .rp-search') as HTMLInputElement; typeIn(p, input, 'lib');
     expect([...scope.querySelectorAll('.rolepick li[role="option"]')].map((o) => o.getAttribute('data-role-id'))).toEqual(['900002']);
     typeIn(p, input, 'zzz'); expect(scope.querySelector('.rolepick li.empty')!.textContent).toContain('No matching roles');
@@ -63,7 +63,7 @@ describe('role picker (replaces the native role <select>)', () => {
     const { c, l } = await boot(); const p = await open(c, l, `#/g/${G1}/proxy`); await waitFor(() => p.$('#px-card'), 'page');
     const pick = p.$('.proxy-add .rolepick') as unknown as HTMLElement & { value: string }; let fired = 0; pick.addEventListener('change', () => fired++);
     down(p, roleOpt(pick, '900001')); expect(pick.value).toBe('900001'); expect(fired).toBe(1);
-    expect(pick.querySelector('.picker-selected .role-dot')!.getAttribute('style')).toContain('#1abc9c'); expect(pick.querySelector('.picker-selected')!.textContent).toContain('Sudan citizen');
+    expect(pick.querySelector<HTMLElement>('.picker-selected .role-dot')!.style.getPropertyValue('background')).toBe('rgb(26, 188, 156)'); expect(pick.querySelector('.picker-selected')!.textContent).toContain('Sudan citizen');
     click(p, pick.querySelector('.picker-selected button')); expect(pick.value).toBe(''); expect(fired).toBe(2);
   });
 });
@@ -128,7 +128,7 @@ describe('Bot administrators page', () => {
     expect(p.$('#ad-none')).not.toBeNull(); expect(p.$('#ad-info')!.textContent).toContain('Administrator'); expect(p.$('#ad-info')!.textContent).toContain('cannot change these trusted roles');
     const pick = p.$('#ad-addcard .rolepick') as unknown as HTMLElement; down(p, roleOpt(pick, G1)); down(p, roleOpt(pick, '900001')); click(p, p.$('#ad-add'));
     await waitFor(() => p.$('.proxy-row[data-role-id="900001"]'), 'row'); const row = p.$('.proxy-row[data-role-id="900001"]')!;
-    expect(row.textContent).toContain('Sudan citizen'); expect(row.querySelector('.role-dot')!.getAttribute('style')).toContain('#1abc9c');
+    expect(row.textContent).toContain('Sudan citizen'); expect(row.querySelector<HTMLElement>('.role-dot')!.style.getPropertyValue('background')).toBe('rgb(26, 188, 156)');
     click(p, row.querySelector('button.danger')); const dlg = await waitFor(() => p.$('.overlay .dialog'), 'dialog'); click(p, dlg.querySelector('button.danger')); await waitFor(() => p.$('#ad-none'), 'removed');
   });
   it('@everyone cannot even be selected; the server also refuses it if forced', async () => {

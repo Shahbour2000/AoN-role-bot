@@ -1,5 +1,25 @@
 # Changelog
 
+## M4 — dashboard redesign and scrollbar
+**Added**
+- Custom scrollbar: thin, dark, themed (standard `scrollbar-width` / `scrollbar-color`), hover colour on inner scrollers, `scrollbar-gutter: stable`, WebKit fallback where needed, forced-colours reset; shared by dashboard and landing page.
+- Page head with server eyebrow, gradient icon tile and divider on every dashboard page; the eyebrow is refreshed when server names arrive.
+- Toggle-switch styling for existing checkboxes, custom select chevron (mirrored in RTL), sticky table headers, row hover / zebra, stat-card icon tiles, active-nav edge indicator, username chip, styled diagnostics code blocks.
+- Tests: `test/m4-ui.test.ts` (stylesheet, scrollbar, CSP-safe styling, RTL rules, "every used class is styled"), `test/m4-pages.test.ts` (page head in AR / EN, language switch, malformed-history guard).
+- `docs/M4_DASHBOARD_REDESIGN.md`.
+
+**Changed**
+- `app.css`: additive M4 layer (sections 8–15); refined paddings / sizes for tablet and phone; phone top bar no longer wraps or clips.
+- `common.js` `el()`: `style` declarations are applied through the CSSOM instead of a `style` attribute.
+- Three older assertions (`panel-ui`, `phase2-ui`) read the CSSOM value instead of the `style` attribute.
+
+**Fixed**
+- Role colour dots and the panel embed-preview colour were blocked by the production CSP (`style-src 'self'`) and never rendered; invisible to jsdom, caught in a real browser.
+- Verification history: a malformed 200 response raised an unhandled rejection and left the status stuck; it now shows the localised error (this also removes the 4 unhandled rejections the M3 baseline suite reported).
+- Classes used by the scripts without any rule (`probe-pre`, `probe-part`, `role-chip`, `rp-search`, `picker-value`) are now styled.
+
+**Unchanged:** database (no migration), API, translations, M5b / M5c, `minister_foreign`, `government_role`.
+
 ## M3 — names instead of IDs; searchable verification history
 **Added**
 - Migration `0016` (additive): `verification_log_events.discord_username / discord_display_name / search_key` (length CHECKs), SQL function `aon_search_norm`, trigger `verification_log_search_key_bi`, indexes `verification_log_history_idx`, `_member_idx`, `_player_idx`.

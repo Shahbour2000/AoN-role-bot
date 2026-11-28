@@ -1,6 +1,6 @@
 # AoN Role Bot — project status
 
-Updated for **M3 (names instead of IDs, verification history search; section "M3 — this delivery")**, on top of **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; in production)**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
+Updated for **M4 (dashboard redesign + scrollbar; section "M4 — this delivery")**, on top of **M3 (names instead of IDs, verification history search; section "M3 — this delivery")**, on top of **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; in production)**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
 (no `.git` metadata in the upload, so no commit hash can be stated). Statuses: **COMPLETE** implemented and verified · **PARTIAL** implemented but
 incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evidence") · **BLOCKED** genuine external limitation · **NOT STARTED**.
 
@@ -20,7 +20,33 @@ incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evide
 | 6 | Guild-level lock (server type vs mappings); stale-response protection in pickers | **Delivery B: both fixed.** Lock proven on real PostgreSQL 16 (red/green); stale fix has a red/green test for one of two scenarios. |
 | – | Phase 3-6 items from the older plan (nickname sync, build roles formula, alliance, …) | unchanged, see the older phase tables below |
 
-## M3 — this delivery (names instead of IDs, verification history search)
+## M4 — this delivery (dashboard redesign + custom scrollbar)
+
+Reference: `docs/M4_DASHBOARD_REDESIGN.md`. No migration (baseline schema stays at `0016`), no API change, no new dependency. M5b, M5c, `minister_foreign` and `government_role` are untouched.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Custom dark scrollbar (page + all inner scrollers, hover, gutter, fallback, forced-colours) | COMPLETE | static tests + computed style in headless Chromium 158 |
+| Redesign applied to every dashboard page (head, cards, stats, forms, tables, shell, diagnostics) | COMPLETE | static tests + screenshots reviewed (AR + EN) |
+| Arabic RTL / English LTR | COMPLETE | logical-property test + Chromium (`dir` checked on every page) |
+| Responsive 1280 / 768 / 360 px | COMPLETE | Chromium: 0 horizontal-overflow offenders, 0 console / CSP errors over 78 page-states (before M4: CSP violations on every load) |
+| CSP-safe dynamic colours (role dots, embed preview) | COMPLETE (defect fix) | jsdom (no style attribute written) + Chromium (no CSP errors) |
+| Malformed history response guard | COMPLETE (defect fix) | jsdom, with a negative control |
+| M1.1 – M3 behaviour (verification, history, mappings, sync, audit, isolation) | unchanged | all earlier suites pass |
+| Firefox / Safari / real devices / production host | **UNVERIFIED** | not tested |
+
+### Test results of M4 (exact)
+
+Typecheck: all packages clean. PGlite only (no PostgreSQL server in this environment; M4 has no database change, so PG16 was not run): client 71, bot 150, core 126, db 184, sync 175 passed + 1 skipped, web 358 passed (341 baseline + 17 new; exit 0, no unhandled rejections). Baseline web before M4: 341 passed with 4 unhandled rejections (pre-existing, now removed).
+Real-browser checks used one temporary harness (headless Chromium 158 driven against the real app with seeded data); it is not part of the delivery.
+
+### Production-only checks for M4 (not performed here)
+
+1. Hard-refresh the dashboard; scrollbars are thin and dark on the page, sidebar, tables and server menu.
+2. Role picker and proxy rows show role colours; the ticket-panel preview follows the chosen colour.
+3. Switch Arabic / English on Verification and Role mappings; layout mirrors, nothing overflows on a phone.
+
+## M3 (previous delivery: names instead of IDs, verification history search)
 
 Reference: `docs/M3_NAMES_AND_HISTORY.md`. Migration `0016` (additive). M2b is the accepted production baseline; its log, outbox, sync-result embeds and Ministers role are unchanged. M5b and the two government role kinds are unchanged.
 

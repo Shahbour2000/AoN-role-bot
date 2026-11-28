@@ -1,4 +1,4 @@
-# Roadmap (v3, approved) — M1.1, M5a, M2a, M2b done (M2b in production); M3 delivered, awaiting production confirmation; M4, M5b, M5c not implemented yet
+# Roadmap (v3, approved) — M1.1, M5a, M2a, M2b, M3 done (in production); M4 delivered, awaiting production confirmation; M5b, M5c not implemented yet
 
 Status: **APPROVED with the default answers to Q1–Q9.** M1.1 + M5a are delivered. Written after M1 was deployed and confirmed in production. Every completed delivery stays as it is (Delivery A, Delivery B, M1). This document adds three requirements to the existing roadmap; it does not redesign the project.
 
@@ -13,7 +13,7 @@ Status: **APPROVED with the default answers to Q1–Q9.** M1.1 + M5a are deliver
 | **M2a** | optional Unverified-role removal (**new req. 2**) + a shared "verification outcome" result object | verification success path, verification settings card | M1 | 0013 (2 columns on `guilds`) | **DELIVERED** and deployed (live Discord behaviour NOT yet confirmed by the owner) |
 | **M2b** | verification log channel, durable outbox, "new link vs activated in another server" events (original M2) **+ the reusable localized sync-result embed formatter (owner request, section 9)** **+ small tasks bundled by the owner: general Ministers role, Dashboard "Discord unavailable" fix, scalability analysis** | the outcome object from M2a (roles granted / removed) | M2a | 0014 (log + outbox), 0015 (`ministers` role kind) | **DONE** (deployed; production behaviour confirmed by the owner; see `docs/INVESTIGATIONS_M2b.md`) |
 | M3 | names instead of IDs everywhere, verification history search / filters / pagination / detail (original M3) | M2b events table | M2b | **0016** (additive: 3 nullable columns, SQL normaliser, trigger, 3 indexes) | **DELIVERED** — awaiting the owner's deployment and production confirmation (see section 11) |
-| M4 | professional dashboard redesign on every page + custom scrollbar (original M4) | – | M3 (so the new tables are redesigned once) | none | PLANNED |
+| M4 | professional dashboard redesign on every page + custom scrollbar (original M4) | – | M3 (so the new tables are redesigned once) | none | **DELIVERED — awaiting production confirmation** (section 12) |
 | **M5a** | **evidence for skill data** (read-only API shape probe, run by the bot on a linked account) (**new req. 3, part 1**) | – | – | none | **DONE** — probe output received (section 5.6) |
 | **M5b** | **skill-point based War / Economy / Hybrid classification + role sync** (**new req. 3, part 2**) | M5a evidence **and** owner answers in section 7 | M5a | none planned (role kinds `build_war/eco/hybrid` exist since 0007) | PLANNED — **UNBLOCKED** (skill data confirmed, section 5.6); stays after M4 in the original order |
 | M5c | remaining original roadmap: nickname synchronisation, per-unit Owner mapping, other PARTIAL items in the phase tables of PROJECT_STATUS.md | – | M5b not required | later | PLANNED |
@@ -179,3 +179,19 @@ Acceptance criteria and where they are met:
 | Isolation | every query scoped by `guild_id`; detail of another server's event = 404; users who left the server are resolved only if this server has a record of them |
 
 Open points: (1) events recorded before M3 have no Discord name (shown as such); (2) Discord user name lookup is live and cached, so a very large first page may show "Name unavailable" for part of the rows until the next view; (3) the SQL normaliser's `lower()` follows the database locale (affects only the safety-net path for cased non-Latin scripts); (4) live Discord, live game API, real browser and production behaviour are not verified.
+
+## 12. M4 delivery notes (what was built, what is open)
+
+Full reference: `docs/M4_DASHBOARD_REDESIGN.md`. No migration, no API change, no new dependency. M5b, M5c, `minister_foreign` and `government_role` are untouched.
+
+| Criterion | Result |
+|---|---|
+| Professional redesign on every dashboard page | One additive layer in `app.css` (sections 8–15) inherited by every page: page head with server eyebrow, section cards, stat cards, toggle switches, selects, sticky-header tables, shell indicator, diagnostics code blocks |
+| Custom scrollbar | Thin dark themed scrollbar for the page and all inner scrollers, hover state, no layout shift, WebKit fallback, forced-colours reset; shared by the landing page |
+| Arabic + English, RTL | Logical properties only; the only physical values (the select chevron positions) are mirrored explicitly for RTL; checked in AR and EN |
+| Responsive | Checked at 1280, 768 and 360 px |
+| Existing functionality preserved | No page renderer rewritten; all M1.1–M3 suites unchanged and passing |
+
+Defects found and fixed while verifying (not new scope, disclosed): dynamic colours were blocked by the production CSP (`style` attributes); a malformed history response caused an unhandled rejection; five script-used classes had no style.
+
+Open points: (1) rendering was verified in one engine (headless Chromium 158) only — not Firefox, Safari, real phones or the production host; (2) the thumb hover colour applies to inner scrollers only (the standard properties cannot style the page scrollbar on hover); (3) on overlay-scrollbar platforms (mobile, macOS default) the scrollbar is the system overlay by design.
