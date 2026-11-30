@@ -17,6 +17,8 @@ export interface DiscordBotRest {
   /** null = could not be read (bot not in guild / missing access / API down). */
   listRoles(guildId: string): Promise<DiscordRole[] | null>;
   botTopRolePosition(guildId: string): Promise<number | null>;
+  /** M5c diagnostics: the permissions the bot really has in the server (roles OR-ed, Administrator = everything). null = could not be read. Optional. */
+  botPermissions?: ((guildId: string) => Promise<{ administrator: boolean; manageRoles: boolean; manageNicknames: boolean } | null>) | undefined;
   /** Text channels of the server (null = could not be read). Used to choose the verification channel. */
   listChannels(guildId: string): Promise<DiscordChannel[] | null>;
   /** Role ids of one member of the server, read by the bot (never supplied by the browser). null = unknown / not a member / API down: always treated as "no trusted role". */
@@ -134,6 +136,14 @@ export function createDiscordBotRest(o: { botToken: string; clientId: string; fe
     },
     async memberRoles(g, u) { const m = await get<{ roles?: unknown }>(`/guilds/${g}/members/${u}`); return m && Array.isArray(m.roles) ? m.roles.filter((x): x is string => typeof x === 'string') : null; },
     async listChannels(g) { const r = await get<{ id: string; name: string; type: number; position?: number }[]>(`/guilds/${g}/channels`); return r ? r.map((c) => ({ id: c.id, name: c.name, type: c.type, position: c.position ?? 0 })) : null; },
+    async botPermissions(g) {
+      const [roles, me] = await Promise.all([get<DiscordRole[]>(`/guilds/${g}/roles`), get<{ roles: string[] }>(`/guilds/${g}/members/${o.clientId}`)]);
+      if (!roles || !me) return null;
+      const mine = new Set([g, ...me.roles]);               // @everyone (its id equals the server id) plus the bot's roles
+      let bits = 0n; for (const r of roles) if (mine.has(r.id)) { try { bits |= BigInt(r.permissions); } catch { /* unreadable bitfield: ignore */ } }
+      const admin = (bits & 0x8n) !== 0n;
+      return { administrator: admin, manageRoles: admin || (bits & 0x10000000n) !== 0n, manageNicknames: admin || (bits & 0x8000000n) !== 0n };
+    },
     async botTopRolePosition(g) {
       const [roles, me] = await Promise.all([get<DiscordRole[]>(`/guilds/${g}/roles`), get<{ roles: string[] }>(`/guilds/${g}/members/${o.clientId}`)]);   // the roles request is shared with listRoles (single flight)
       if (!roles || !me) return null;

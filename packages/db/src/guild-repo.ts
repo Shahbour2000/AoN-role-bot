@@ -7,7 +7,7 @@ export const ROLE_KINDS = [
   'citizen', 'party_member', 'party_leader', 'party_role', 'unit_member', 'unit_leader', 'alliance_member', 'alliance_leader',
   'build_war', 'build_eco', 'build_hybrid',
   'proxy_citizen', 'country_party_member', 'country_party_president', 'country_unit_member', 'country_unit_leader', 'country_unit_owner',
-  'ministers',
+  'ministers', 'country_party_treasurer', 'country_party_council',
 ] as const;
 export type RoleKind = (typeof ROLE_KINDS)[number];
 
@@ -26,6 +26,8 @@ export interface GuildConfig {
   unverifiedRoleEnabled: boolean; unverifiedRoleId: string | null;
   /** Optional (M2b): channel that receives the verification log embeds. Always a different channel from the ticket panel's. */
   verificationLogEnabled: boolean; verificationLogChannelId: string | null;
+  /** M5c: when on, a linked member's Discord nickname is set to the exact in-game username. Off by default. */
+  nicknameSyncEnabled: boolean;
 }
 export interface RoleMapping { id: string; guildId: string; kind: RoleKind; gameRef: string; discordRoleId: string }
 
@@ -37,6 +39,7 @@ interface GuildRow {
   unit_leader_replaces_member: boolean; verification_channel_id: string | null;
   unverified_role_enabled: boolean; unverified_role_id: string | null;
   verification_log_enabled: boolean; verification_log_channel_id: string | null;
+  nickname_sync_enabled: boolean;
 }
 
 export async function ensureGuild(db: Db, guildId: string, name: string): Promise<void> {
@@ -50,7 +53,7 @@ export async function getGuildConfig(db: Db, guildId: string): Promise<GuildConf
   return {
     guildId: g.guild_id, name: g.name, communityType: g.community_type, language: g.language,
     countryId: g.country_id, partyId: g.party_id, unitId: g.unit_id, allianceId: g.alliance_id,
-    modules: g.modules, requireStaffApproval: g.require_staff_approval, linkMode: g.require_staff_approval ? 'staff_approval' : 'direct', unitLeaderReplacesMember: g.unit_leader_replaces_member, autoSyncEnabled: g.auto_sync_enabled, syncIntervalMinutes: g.sync_interval_minutes, nextSyncAt: g.next_sync_at, verificationChannelId: g.verification_channel_id, unverifiedRoleEnabled: g.unverified_role_enabled, unverifiedRoleId: g.unverified_role_id, verificationLogEnabled: g.verification_log_enabled, verificationLogChannelId: g.verification_log_channel_id,
+    modules: g.modules, requireStaffApproval: g.require_staff_approval, linkMode: g.require_staff_approval ? 'staff_approval' : 'direct', unitLeaderReplacesMember: g.unit_leader_replaces_member, autoSyncEnabled: g.auto_sync_enabled, syncIntervalMinutes: g.sync_interval_minutes, nextSyncAt: g.next_sync_at, verificationChannelId: g.verification_channel_id, unverifiedRoleEnabled: g.unverified_role_enabled, unverifiedRoleId: g.unverified_role_id, verificationLogEnabled: g.verification_log_enabled, verificationLogChannelId: g.verification_log_channel_id, nicknameSyncEnabled: g.nickname_sync_enabled,
     demotion: g.demotion_mode === 'grace' ? { mode: 'grace', graceDays: g.demotion_grace_days } : { mode: g.demotion_mode },
   };
 }
@@ -310,8 +313,8 @@ const MIN_RESCHEDULE_DELAY_MS = 5 * 60_000;
  *    max(last scheduled run + interval, now + 5 min)  (never a burst of immediate runs, never a lost schedule);
  *  - any other change leaves next_sync_at untouched.
  */
-export async function updateGuildSettings(db: Db, guildId: string, patch: Partial<Pick<GuildRow, 'country_id' | 'party_id' | 'unit_id' | 'alliance_id' | 'language' | 'community_type' | 'demotion_mode' | 'demotion_grace_days' | 'auto_sync_enabled' | 'sync_interval_minutes' | 'require_staff_approval' | 'unit_leader_replaces_member' | 'verification_channel_id'>> & { modules?: GuildConfig['modules'] }, actor: string | null, now: Date = new Date(), opts: { confirmRemoveIncompatible?: boolean } = {}): Promise<{ removedMappings: IncompatibleMapping[] }> {
-  const allowed = ['country_id', 'party_id', 'unit_id', 'alliance_id', 'language', 'community_type', 'demotion_mode', 'demotion_grace_days', 'auto_sync_enabled', 'sync_interval_minutes', 'require_staff_approval', 'unit_leader_replaces_member', 'verification_channel_id', 'modules'] as const; // whitelist: never interpolate caller keys
+export async function updateGuildSettings(db: Db, guildId: string, patch: Partial<Pick<GuildRow, 'country_id' | 'party_id' | 'unit_id' | 'alliance_id' | 'language' | 'community_type' | 'demotion_mode' | 'demotion_grace_days' | 'auto_sync_enabled' | 'sync_interval_minutes' | 'require_staff_approval' | 'unit_leader_replaces_member' | 'verification_channel_id' | 'nickname_sync_enabled'>> & { modules?: GuildConfig['modules'] }, actor: string | null, now: Date = new Date(), opts: { confirmRemoveIncompatible?: boolean } = {}): Promise<{ removedMappings: IncompatibleMapping[] }> {
+  const allowed = ['country_id', 'party_id', 'unit_id', 'alliance_id', 'language', 'community_type', 'demotion_mode', 'demotion_grace_days', 'auto_sync_enabled', 'sync_interval_minutes', 'require_staff_approval', 'unit_leader_replaces_member', 'verification_channel_id', 'nickname_sync_enabled', 'modules'] as const; // whitelist: never interpolate caller keys
   const sets: string[] = []; const vals: unknown[] = [guildId];
   for (const k of allowed) if (k in patch) { vals.push(k === 'modules' ? JSON.stringify(patch[k]) : patch[k]); sets.push(`${k}=$${vals.length}${k === 'modules' ? '::jsonb' : ''}`); }
   if (!sets.length) return { removedMappings: [] };
@@ -455,9 +458,12 @@ export async function findLinkForUser(db: Db, guildId: string, discordUserId: st
 
 // ---- dashboard read models ----------------------------------------------------------------------
 export interface LinkDetail { id: string; discordUserId: string; playerId: string; username: string | null; status: string; method: string; conflict: boolean; requestedAt: Date; reviewedBy: string | null; lastSyncedAt: Date | null; lastDamage: number | null; managedRoleIds: string[] }
-export async function listLinksDetailed(db: Db, guildId: string, o: { status?: string; limit?: number; offset?: number } = {}): Promise<LinkDetail[]> {
+export async function listLinksDetailed(db: Db, guildId: string, o: { status?: string; search?: string; limit?: number; offset?: number } = {}): Promise<LinkDetail[]> {
   const params: unknown[] = [guildId]; let where = 'guild_id=$1';
   if (o.status) { params.push(o.status); where += ` AND status=$${params.length}`; }
+  // M5c player search: a part of the game username, or an exact game id / Discord id. LIKE wildcards in the term are escaped, so the term is only ever literal text.
+  const term = o.search?.trim().slice(0, 60);
+  if (term) { params.push(`%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, term); where += ` AND (player_username ILIKE $${params.length - 1} ESCAPE '\\' OR player_id=$${params.length} OR discord_user_id=$${params.length})`; }
   params.push(Math.min(o.limit ?? 50, 200), o.offset ?? 0);
   const { rows } = await db.query<{ id: string; discord_user_id: string; player_id: string; player_username: string | null; status: string; method: string; conflict: boolean; requested_at: Date; reviewed_by: string | null; last_synced_at: Date | null; last_damage: string | null; managed_role_ids: string[] }>(
     `SELECT * FROM account_links WHERE ${where} ORDER BY requested_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);

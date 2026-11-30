@@ -96,14 +96,14 @@ export interface PlayerProfile {
 
 const jsonNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-function affiliation(root: Json, key: 'party' | 'unit' | 'militaryUnit'): Membership<Affiliation> {
+function affiliation(root: Json, key: 'party' | 'unit' | 'militaryUnit', roleFallback?: unknown): Membership<Affiliation> {
   if (!(key in root)) return { state: 'unknown' };          // key absent: cannot conclude anything
   const v = root[key];
   if (v === null) return { state: 'not_member' };            // explicit null: confirmed-by-owner field, null-case still to be sampled
   if (!isObj(v)) return { state: 'unknown' };
   const id = idString(v['id']);
   if (!id) return { state: 'unknown' };
-  return { state: 'member', value: { id, name: typeof v['name'] === 'string' ? v['name'] : null, role: typeof v['role'] === 'string' ? v['role'] : null } };
+  return { state: 'member', value: { id, name: typeof v['name'] === 'string' ? v['name'] : null, role: typeof v['role'] === 'string' ? v['role'] : typeof roleFallback === 'string' && roleFallback ? roleFallback : null } };
 }
 
 export function extractPlayerProfile(res: Fetched<unknown>): Fetched<PlayerProfile> {
@@ -123,7 +123,8 @@ export function extractPlayerProfile(res: Fetched<unknown>): Fetched<PlayerProfi
       username: typeof root['username'] === 'string' ? root['username'] : null,
       countryId: idString(root['countryId']),
       damageTotal: damageAt(root, 'damage.total'),
-      party: affiliation(root, 'party'),
+      // `party.role` is the primary source; the profile's own `roles.party` (same value, verified on a live profile) is used only when `party.role` is absent.
+      party: affiliation(root, 'party', isObj(root['roles']) ? (root['roles'] as Record<string, unknown>)['party'] : undefined),
       // The real profile uses `militaryUnit`; `unit` is accepted as an alias only if `militaryUnit` is absent.
       unit: 'militaryUnit' in root ? affiliation(root, 'militaryUnit') : affiliation(root, 'unit'),
       offices,

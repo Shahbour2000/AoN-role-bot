@@ -1,7 +1,7 @@
 import { clearRetiredRankRoles, getRetiredRankRoles, getLadder, getGuildConfig, finishSyncJob, isJobRunning, listActiveLinks, listRoleMappings, scheduleRetry, startSyncJob, updateJobProgress, audit, type Db } from '@aon/db';
 import type { Fetched } from '@aon/core';
 import type { CitizensIndex, GovernmentRoster, PartySummary, UnitSummary } from '@aon/client';
-import { syncMember, type SyncContext, type UserSyncResult } from './member-sync.js';
+import { syncMember, syncMemberExplain, type SyncContext, type UserSyncResult } from './member-sync.js';
 import type { DiscordGateway, GameData } from './ports.js';
 
 export interface GuildSyncDeps { db: Db; game: GameData; discord: DiscordGateway; now?: () => Date; sleep?: (ms: number) => Promise<void>; log?: (m: string) => void; batchSize?: number; maxConsecutiveRateLimited?: number }
@@ -13,6 +13,8 @@ export interface GuildSyncDetails {
   seenRoles: { party: Record<string, number>; unit: Record<string, number>; governmentUnknown: string[] };
   /** How many processed members fell into each build class this run (counts only; no player data). */
   builds: Record<string, number>;
+  /** M5c: nickname sync outcomes this run (`set`, `unchanged`, `skipped:<reason>`, `failed:<reason>`); absent when the feature is off. */
+  nicknames?: Record<string, number>;
 }
 export type GuildSyncResult =
   | { ok: false; code: 'ALREADY_RUNNING' | 'GUILD_NOT_CONFIGURED' }
@@ -49,6 +51,15 @@ export async function syncOneUser(deps: GuildSyncDeps, guildId: string, discordU
   if (userLocks.has(key)) return { error: 'BUSY' };
   userLocks.add(key);
   try { return await syncMember(ctx, link); } finally { userLocks.delete(key); }
+}
+
+/** M5c players view: what a real sync would do for this member and why. Read-only (no Discord write, no database write); the same decision code as the real run. */
+export async function previewOneUser(deps: GuildSyncDeps, guildId: string, discordUserId: string): Promise<UserSyncResult | { error: 'NOT_LINKED' | 'GUILD_NOT_CONFIGURED' }> {
+  const ctx = await loadContext(deps, guildId);
+  if (!ctx) return { error: 'GUILD_NOT_CONFIGURED' };
+  const link = (await listActiveLinks(deps.db, guildId)).find((l) => l.discordUserId === discordUserId);
+  if (!link) return { error: 'NOT_LINKED' };
+  return syncMemberExplain({ ...ctx, game: memoizeCountryData(deps.game) }, link);
 }
 
 async function loadContext(deps: GuildSyncDeps, guildId: string): Promise<SyncContext | null> {
@@ -93,6 +104,7 @@ export async function syncGuild(deps: GuildSyncDeps, a: { guildId: string; kind:
         if (r.seen?.partyRole) bump(details.seenRoles.party, r.seen.partyRole); if (r.seen?.unitRole) bump(details.seenRoles.unit, r.seen.unitRole);
         for (const g of r.seen?.unknownGovernmentRoles ?? []) if (!details.seenRoles.governmentUnknown.includes(g)) details.seenRoles.governmentUnknown.push(g);
         if (r.build) bump(details.builds, r.build);
+        if (r.nickname) bump((details.nicknames ??= {}), r.nickname.why ? `${r.nickname.action}:${r.nickname.why}` : r.nickname.action);
         for (const s of r.skipped) bump(details.skippedReasons, s.why);
         for (const b of r.blocked) bump(details.blockedReasons, b.why);
         for (const [src, st] of Object.entries(r.lookups)) if (st !== 'ok') bump(details.lookupFailures, `${src}:${st}`);

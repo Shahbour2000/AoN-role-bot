@@ -45,6 +45,8 @@ export class FakeBotRest implements DiscordBotRest {
   roles = new Map<string, DiscordRole[]>();
   top = new Map<string, number>();
   down = false;
+  /** M5c diagnostics: set a function to report the bot's permissions (absent = not available). */
+  botPermissions: ((guildId: string) => Promise<{ administrator: boolean; manageRoles: boolean; manageNicknames: boolean } | null>) | undefined = undefined;
   channels = new Map<string, { id: string; name: string; type: number; position: number }[]>();
   async listChannels(g: string) { return this.down ? null : this.channels.get(g) ?? []; }
   async listRoles(g: string) { return this.down ? null : this.roles.get(g) ?? null; }
@@ -86,7 +88,7 @@ export class FakeGameWeb {
   async entityName(t: string, id: string) { this.calls.push(`name:${t}:${id}`); return this.names[`${t}:${id}`] ?? ({ status: 'incomplete', missing: ['name'] } as never); }
 }
 
-export async function makeApp(over: { cfg?: Partial<WebConfig>; guilds?: string[]; publicDir?: string; noPanelPublisher?: boolean; verificationLog?: WebDeps['verificationLog'] } = {}): Promise<Ctx> {
+export async function makeApp(over: { cfg?: Partial<WebConfig>; guilds?: string[]; publicDir?: string; noPanelPublisher?: boolean; verificationLog?: WebDeps['verificationLog']; deps?: Partial<WebDeps> } = {}): Promise<Ctx> {
   const db = await freshDb();
   for (const g of over.guilds ?? ['100000001', '100000002']) await ensureGuild(db, g, `Guild ${g}`);
   const oauth = new FakeOAuth(); const bot = new FakeBotRest(); const game = new FakeGameWeb(); const panel = new FakePanelPublisher();
@@ -94,7 +96,7 @@ export async function makeApp(over: { cfg?: Partial<WebConfig>; guilds?: string[
   const syncCalls: [string, string][] = []; const logs: string[] = []; const unlinked: [string, string, string[]][] = [];
   const pub = mkdtempSync(join(tmpdir(), 'aonpub-'));
   writeFileSync(join(pub, 'landing.html'), '<h1>landing</h1>'); writeFileSync(join(pub, 'app.html'), '<h1>app</h1>'); writeFileSync(join(pub, 'x.css'), 'body{}'); writeFileSync(join(pub, 'x.exe'), 'nope');
-  const deps: WebDeps = { db, cfg: cfgOf(over.cfg), oauth, botRest: bot, ...(over.noPanelPublisher ? {} : { panelPublisher: panel }), ...(over.verificationLog ? { verificationLog: over.verificationLog } : {}), game: game as never, runSync: async (g, a) => { syncCalls.push([g, a]); }, onUnlinked: async (g, u, roles) => { unlinked.push([g, u, roles]); }, now: () => clock.now, log: (m) => logs.push(m), publicDir: over.publicDir ?? pub };
+  const deps: WebDeps = { db, cfg: cfgOf(over.cfg), oauth, botRest: bot, ...(over.noPanelPublisher ? {} : { panelPublisher: panel }), ...(over.verificationLog ? { verificationLog: over.verificationLog } : {}), game: game as never, runSync: async (g, a) => { syncCalls.push([g, a]); }, onUnlinked: async (g, u, roles) => { unlinked.push([g, u, roles]); }, now: () => clock.now, log: (m) => logs.push(m), publicDir: over.publicDir ?? pub, ...(over.deps ?? {}) };
   return { panel, app: await buildApp(deps), db, oauth, bot, clock, syncCalls, logs, pub, game, unlinked };
 }
 

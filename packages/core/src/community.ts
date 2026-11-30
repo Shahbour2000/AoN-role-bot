@@ -16,9 +16,15 @@ export const MODULE_KEYS = ['government', 'party', 'unit', 'ranks'] as const;
 export type ModuleKey = (typeof MODULE_KEYS)[number];
 
 /** Country-server identity roles: membership of ANY party / military unit that belongs to the server's country (not tied to one party or unit). */
-export const IDENTITY_KINDS = ['country_party_member', 'country_party_president', 'country_unit_member', 'country_unit_leader', 'country_unit_owner'] as const;
+export const IDENTITY_KINDS = ['country_party_member', 'country_party_president', 'country_party_treasurer', 'country_party_council', 'country_unit_member', 'country_unit_leader', 'country_unit_owner'] as const;
 /** Country-wide roles shared by EVERY party / unit of the country: one Discord role per kind (Party President, Unit Leader, Unit Owner). */
-export const SHARED_IDENTITY_KINDS = ['country_party_president', 'country_unit_leader', 'country_unit_owner'] as const;
+export const SHARED_IDENTITY_KINDS = ['country_party_president', 'country_party_treasurer', 'country_party_council', 'country_unit_leader', 'country_unit_owner'] as const;
+/**
+ * The game's own party-member role value each shared party role means (verified on the live party API: `members[].role` is exactly one of
+ * leader | treasurer | council | officer | member, and the player profile carries it as `party.role`). A member has ONE role, so these are
+ * mutually exclusive: a leader is never also a council member unless the game itself reports `council`. `officer` is deliberately NOT mapped.
+ */
+export const SHARED_PARTY_ROLE_VALUE: Readonly<Record<string, string>> = { country_party_president: 'leader', country_party_treasurer: 'treasurer', country_party_council: 'council' };
 /** Membership roles that belong to ONE party / unit of the country each (game_ref = that party's / unit's id; one row per entity). */
 export const ENTITY_MEMBER_KINDS = ['country_party_member', 'country_unit_member'] as const;
 /**

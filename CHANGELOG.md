@@ -1,5 +1,20 @@
 # Changelog
 
+## M5c — party roles, nickname sync, players / diagnostics / review queue, profile card, Arabic review
+Migrations **0017** (country-wide Party Treasurer / Council role kinds), **0018** (`guilds.nickname_sync_enabled`, default false), **0019** (`verification_attempts.review_dismissed_at`, `guilds.profile_card_settings`, table `profile_card_messages`). All additive.
+**Added**
+- Country-wide **Party Treasurer** and **Party Council Member** roles from the player's `party.role` (fallback `roles.party`); the leader gets only the President role; no Officer role.
+- **Nickname sync** (opt-in, off by default): exact in-game username, never truncated (> 32 characters skipped and reported), skips members the bot cannot edit, idempotent, unlink leaves the nickname; sync results report `nicknames` per kind.
+- **Players**: search by name / game id / Discord id; per-player explanation (read-only dry run of the real sync code) and per-player re-sync. **Diagnostics**: last sync, role problems (deleted / unmanageable), bot permissions, nickname outcomes. **Admin review queue** (pending approvals and locked verification attempts; approve through the existing force-link safeguards, dismiss).
+- **Profile card** customisation (hidden sections, accent colour, footer) and admin-written player messages; new "Profile card" dashboard tab.
+**Changed**
+- Profile card shows the party role with a label (Treasurer / Council member / Officer) and a label for the Foreign Affairs minister.
+- Arabic: Latin digits in the verification ticket, Discord-role terminology, translated job status, card labels aligned with the bot; regression test added.
+- Sync: `member-sync` can run explain-only (`dryRun`), the gateway gained `setNickname`, member reads carry the nickname and the bot's edit access.
+**Verified against the live API:** party member roles, government role codes (incl. `ministerForeignAffairs`), profile `party.role`.
+**Not included (owner decision):** staff-visible ticket threads, linking on member join.
+**Unchanged:** M5b build classification, existing role mappings and sync behaviour, Unit Owner (country-specific), government roles.
+
 ## M5b — skill-point War / Economy / Hybrid classification
 **Changed**
 - `@aon/core` `classifyBuild` now classifies from skill POINTS: war / economic points from the wiki cost schedule (1,1,2,3,4,5,6,8,9,10 per level) against the budget `4 × (level − 1)`, 70 % inclusive, integer arithmetic only. Groups: economic = energy, companies, entrepreneurship, production, management; war = health, hunger, attack, criticalChance, criticalDamages, armor, precision, dodge, lootChance; `stamina` counts for neither. Result: `war` | `eco` | `hybrid` | `insufficient` (with a machine-readable `reason`). The old level-progress formula and the `unclassified` class are removed.

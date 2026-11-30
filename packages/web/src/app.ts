@@ -4,7 +4,7 @@ import fastifyCookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, disallowedEnabledModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
-import { SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch } from '@aon/core';
+import { SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
@@ -12,6 +12,7 @@ import {
   ROLE_KINDS, BUILD_ROLE_KEYS, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
   getSyncStatus, listAudit, listLinksDetailed, listRoleMappings, listSyncJobs, removeRoleMapping, reviewLink, saveLadder, updateGuildSettings, DEFAULT_LADDER_SEED, type Db,
   verificationStats, getPanel, savePanelSettings,
+  closeLockedAttempt, getOpenLockedAttempt, listReviewQueue, getProfileCardSettings, setProfileCardSettings, listProfileMessages, setProfileMessage, deleteProfileMessage,
   setProxyCountry, removeProxyCountry, setIdentityRole, listAdminRoles, addAdminRole, removeAdminRole, guildsWithAdminRoles, MAX_ADMIN_ROLES,
 } from '@aon/db';
 import { publishVerificationPanel, sendVerificationLogTest, type PanelPublisher, type VerificationLogSink } from '@aon/sync';
@@ -35,6 +36,10 @@ export interface WebDeps {
   db: Db; cfg: WebConfig; oauth: DiscordOAuth; botRest: DiscordBotRest; game: WebGame;
   /** Starts a full sync (same code path as /sync all). */
   runSync(guildId: string, actorId: string): Promise<unknown>;
+  /** M5c players view: really sync ONE linked member now (same code path as /sync user). Absent => `resync_unavailable`. */
+  syncUser?(guildId: string, discordUserId: string): Promise<unknown>;
+  /** M5c players view: what a sync would do for ONE linked member and why (read-only). Absent => `explain_unavailable`. */
+  explainUser?(guildId: string, discordUserId: string): Promise<unknown>;
   /** Called after a member was unlinked from the dashboard: take the roles the bot had granted off them (best effort). */
   onUnlinked?(guildId: string, discordUserId: string, roleIds: string[]): Promise<void>;
   /** Posts / edits the verification panel in Discord (same adapter the `/admin verify-panel` command uses). Absent => publishing answers `publisher_unavailable`. */
@@ -248,7 +253,20 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.get('/api/guilds/:guildId/diagnostics', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const h = deps.health ? await deps.health() : null;
-    return { database: h?.database ?? true, discord: h?.discord ?? null, gameApi: h?.gameApi ?? null };     // no secrets, no tokens
+    const [cfg, mappings, ladder, jobs, roles, perms] = await Promise.all([getGuildConfig(db, a.guildId), listRoleMappings(db, a.guildId), getLadder(db, a.guildId), listSyncJobs(db, a.guildId, 5), rolesFor(a.guildId), deps.botRest.botPermissions ? deps.botRest.botPermissions(a.guildId) : Promise.resolve(null)]);
+    // M5c: every Discord role this server's configuration uses, checked live: deleted ones and ones the bot cannot manage (above its top role, integration roles, dangerous permissions).
+    const used = new Map<string, Set<string>>(); const use = (id: string | null | undefined, what: string) => { if (id) { if (!used.has(id)) used.set(id, new Set()); used.get(id)!.add(what); } };
+    for (const m of mappings) use(m.discordRoleId, m.kind); for (const r of ladder) if (r.enabled) use(r.discordRoleId, 'rank'); if (cfg?.unverifiedRoleEnabled) use(cfg.unverifiedRoleId, 'unverified');
+    const byId = new Map((roles ?? []).map((r) => [r.id, r]));
+    const problems = roles ? [...used].flatMap(([id, what]) => { const r = byId.get(id); return !r ? [{ roleId: id, used: [...what], status: 'missing_in_discord', reason: null }] : r.manageable ? [] : [{ roleId: id, used: [...what], status: 'unmanageable', reason: r.reason ?? null }]; }) : [];
+    const last = jobs[0] ?? null; const lastNick = (last?.details?.['nicknames'] ?? null) as Record<string, number> | null;
+    return {
+      database: h?.database ?? true, discord: h?.discord ?? null, gameApi: h?.gameApi ?? null,          // no secrets, no tokens
+      lastSync: last ? { id: last.id, kind: last.kind, status: last.status, startedAt: last.createdAt, finishedAt: last.finishedAt, counts: last.counts, error: last.error, lookupFailures: last.details?.['lookupFailures'] ?? {}, blockedReasons: last.details?.['blockedReasons'] ?? {} } : null,
+      roles: { discordAvailable: roles !== null, checked: used.size, problems },
+      botPermissions: perms,
+      nickname: { enabled: cfg?.nicknameSyncEnabled === true, botCanManageNicknames: perms ? perms.manageNicknames : null, lastRun: lastNick },
+    };
   });
 
   /**
@@ -289,6 +307,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     confirmRemoveIncompatible: z.boolean(),
     /** Discord channel id where the verification panel is posted; must be a text channel of THIS server (checked against Discord). */
     verificationChannelId: z.string().regex(SNOWFLAKE).nullable(),
+    nicknameSyncEnabled: z.boolean(),
     autoSyncEnabled: z.boolean(), syncIntervalHours: z.union([z.literal(3), z.literal(6), z.literal(12), z.literal(24)]),
   }).partial().strict();
 
@@ -317,6 +336,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (b.modules !== undefined) patch.modules = b.modules;
     if (b.demotionMode !== undefined) patch.demotion_mode = b.demotionMode;
     if (b.demotionGraceDays !== undefined) patch.demotion_grace_days = b.demotionGraceDays;
+    if (b.nicknameSyncEnabled !== undefined) patch.nickname_sync_enabled = b.nicknameSyncEnabled;
     if (b.autoSyncEnabled !== undefined) patch.auto_sync_enabled = b.autoSyncEnabled;
     if (b.syncIntervalHours !== undefined) patch.sync_interval_minutes = b.syncIntervalHours * 60;
     if (b.linkMode !== undefined) patch.require_staff_approval = b.linkMode === 'staff_approval';
@@ -628,9 +648,10 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   // ------------------------------------------------------------------ player accounts
   app.get('/api/guilds/:guildId/links', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
-    const q = req.query as { status?: string; limit?: string; offset?: string };
+    const q = req.query as { status?: string; q?: string; limit?: string; offset?: string };
+    if (q.q !== undefined && (typeof q.q !== 'string' || q.q.length > 60)) return fail(reply, 400, 'invalid_search');
     if (q.status !== undefined && !['pending', 'verified', 'admin_linked', 'rejected', 'unlinked'].includes(q.status)) return fail(reply, 400, 'invalid_status');
-    return { links: await listLinksDetailed(db, a.guildId, { ...(q.status ? { status: q.status } : {}), limit: Math.min(Number(q.limit) || 50, 200), offset: Math.max(Number(q.offset) || 0, 0) }) };
+    return { links: await listLinksDetailed(db, a.guildId, { ...(q.status ? { status: q.status } : {}), ...(q.q?.trim() ? { search: q.q } : {}), limit: Math.min(Number(q.limit) || 50, 200), offset: Math.max(Number(q.offset) || 0, 0) }) };
   });
   const LinkId = z.string().regex(/^[0-9a-f-]{36}$/);
   for (const action of ['approve', 'reject'] as const) {
@@ -654,17 +675,95 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (granted.length && deps.onUnlinked) await deps.onUnlinked(a.guildId, b.data.discordUserId, granted).catch((e) => log(`unlink cleanup failed: ${e instanceof Error ? e.message.slice(0, 80) : 'error'}`));
     return { ok: true, rolesToRemove: granted.length };
   });
+  type ForceBody = { discordUserId: string; playerName: string; reason?: string | undefined; replace?: boolean | undefined };
+  /** The ONE force-link path (dashboard "link a member" and the review queue's "approve"): same lookups, same conflict safeguards, same role cleanup. */
+  const runForce = async (guildId: string, adminId: string, b: ForceBody) => {
+    const player = await deps.game.playerByName(b.playerName);
+    if (player.status === 'not_found') return { code: 404, error: 'player_not_found' } as const;
+    if (player.status !== 'ok') return { code: 503, error: 'game_api_unavailable' } as const;
+    const res = await forceLink(db, { guildId, adminId, discordUserId: b.discordUserId, playerId: player.data.id, username: player.data.username, ...(b.reason ? { reason: b.reason } : {}), ...(b.replace ? { replace: true } : {}) });
+    if (!res.ok) return { code: 409, error: res.code === 'GLOBAL_CONFLICT' ? 'global_conflict' : 'conflict_requires_replace' } as const;   // a proven (company-verified) link can only be recovered by the bot operator
+    if (deps.onUnlinked) for (const d of res.displaced) for (const g of d.guilds) if (g.managedRoleIds.length) await deps.onUnlinked(g.guildId, d.discordUserId, g.managedRoleIds).catch((e) => log(`unlink cleanup failed: ${e instanceof Error ? e.message.slice(0, 80) : 'error'}`));
+    return { ok: true, player: player.data, replaced: res.replaced } as const;
+  };
   app.post('/api/guilds/:guildId/links/force', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;
     const b = z.object({ discordUserId: z.string().regex(SNOWFLAKE), playerName: z.string().min(1).max(40), reason: z.string().max(200).optional(), replace: z.boolean().optional() }).strict().safeParse(req.body);
     if (!b.success) return fail(reply, 422, 'validation');
+    const r = await runForce(a.guildId, a.session.discordUserId, b.data);
+    return 'ok' in r ? { ok: true, player: r.player, replaced: r.replaced } : fail(reply, r.code, r.error);
+  });
+
+  // ------------------------------------------------------------------ players: explain + re-sync one member (M5c)
+  const playerLimit = limiter(30, 60_000, () => clock().getTime());
+  const linkedMember = async (guildId: string, discordUserId: string) => (await listLinksDetailed(db, guildId, { limit: 200, search: discordUserId })).find((l) => l.discordUserId === discordUserId && (l.status === 'verified' || l.status === 'admin_linked')) ?? null;
+  const memberView = (r: Record<string, unknown>) => ({ outcome: r['outcome'], note: r['note'] ?? null, added: r['added'], removed: r['removed'], blocked: r['blocked'], skipped: r['skipped'], lookups: r['lookups'], build: r['build'] ?? null, nickname: r['nickname'] ?? null, preview: r['preview'] ?? null });
+  app.get('/api/guilds/:guildId/players/:discordUserId/explain', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const id = z.string().regex(SNOWFLAKE).safeParse((req.params as { discordUserId: string }).discordUserId); if (!id.success) return fail(reply, 400, 'invalid_id');
+    if (!deps.explainUser) return fail(reply, 503, 'explain_unavailable');
+    if (!playerLimit(`explain:${a.session.discordUserId}`)) return fail(reply, 429, 'rate_limited');
+    const link = await linkedMember(a.guildId, id.data); if (!link) return fail(reply, 404, 'not_linked');
+    const r = await deps.explainUser(a.guildId, id.data) as Record<string, unknown>;
+    if (typeof r['error'] === 'string') return fail(reply, r['error'] === 'NOT_LINKED' ? 404 : 409, String(r['error']).toLowerCase());
+    return { link: { playerId: link.playerId, username: link.username, status: link.status, lastSyncedAt: link.lastSyncedAt }, ...memberView(r) };
+  });
+  app.post('/api/guilds/:guildId/players/:discordUserId/resync', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const id = z.string().regex(SNOWFLAKE).safeParse((req.params as { discordUserId: string }).discordUserId); if (!id.success) return fail(reply, 400, 'invalid_id');
+    if (!deps.syncUser) return fail(reply, 503, 'resync_unavailable');
+    if (!playerLimit(`resync:${a.session.discordUserId}`)) return fail(reply, 429, 'rate_limited');
+    if (!(await linkedMember(a.guildId, id.data))) return fail(reply, 404, 'not_linked');
+    const r = await deps.syncUser(a.guildId, id.data) as Record<string, unknown>;
+    if (typeof r['error'] === 'string') return fail(reply, r['error'] === 'BUSY' ? 409 : 404, String(r['error']).toLowerCase());
+    await audit(db, { guildId: a.guildId, actor: a.session.discordUserId, action: 'players.resync', target: id.data, details: { outcome: r['outcome'] } });
+    return memberView(r);
+  });
+
+  // ------------------------------------------------------------------ admin review queue (M5c)
+  // Pending approvals use the existing approve / reject routes; a locked verification attempt is approved through the SAME force-link path (all its safeguards)
+  // or dismissed. Nothing here links anyone by itself, and a case of another server can never be touched.
+  app.get('/api/guilds/:guildId/review-queue', async (req, reply) => { const a = await guard(req, reply); if (!a) return; return { items: await listReviewQueue(db, a.guildId) }; });
+  app.post('/api/guilds/:guildId/review-queue/attempts/:attemptId/approve', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const att = await getOpenLockedAttempt(db, a.guildId, (req.params as { attemptId: string }).attemptId); if (!att) return fail(reply, 404, 'not_found');
+    if (!att.username) return fail(reply, 409, 'attempt_has_no_name');
+    // The case is about ONE specific game player (by id). If that name now belongs to someone else (renamed / name reused), linking would attach the member to the wrong person.
+    const now = await deps.game.playerByName(att.username);
+    if (now.status === 'not_found') return fail(reply, 404, 'player_not_found'); if (now.status !== 'ok') return fail(reply, 503, 'game_api_unavailable');
+    if (now.data.id !== att.playerId) return fail(reply, 409, 'attempt_player_changed');
+    const r = await runForce(a.guildId, a.session.discordUserId, { discordUserId: att.discordUserId, playerName: att.username, reason: 'review queue: locked verification approved' });
+    if (!('ok' in r)) return fail(reply, r.code, r.error);
+    await closeLockedAttempt(db, { guildId: a.guildId, attemptId: att.id, actorId: a.session.discordUserId, outcome: 'approved' });
+    return { ok: true, player: r.player };
+  });
+  app.post('/api/guilds/:guildId/review-queue/attempts/:attemptId/dismiss', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    return (await closeLockedAttempt(db, { guildId: a.guildId, attemptId: (req.params as { attemptId: string }).attemptId, actorId: a.session.discordUserId, outcome: 'dismissed' })) ? { ok: true } : fail(reply, 404, 'not_found');
+  });
+
+  // ------------------------------------------------------------------ profile card customisation (M5c)
+  app.get('/api/guilds/:guildId/profile-card', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    return { settings: await getProfileCardSettings(db, a.guildId), messages: await listProfileMessages(db, a.guildId) };
+  });
+  app.put('/api/guilds/:guildId/profile-card', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const v = validateProfileCardSettings(req.body); if (!v.ok) return fail(reply, 422, 'validation', { issues: v.issues });
+    return (await setProfileCardSettings(db, { guildId: a.guildId, settings: v.value, actor: a.session.discordUserId })) ? { settings: v.value } : fail(reply, 404, 'not_found');
+  });
+  app.put('/api/guilds/:guildId/profile-card/messages', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const b = z.object({ playerName: z.string().min(1).max(40), message: z.string().max(400) }).strict().safeParse(req.body); if (!b.success) return fail(reply, 422, 'validation');
     const player = await deps.game.playerByName(b.data.playerName);
-    if (player.status === 'not_found') return fail(reply, 404, 'player_not_found');
-    if (player.status !== 'ok') return fail(reply, 503, 'game_api_unavailable');
-    const res = await forceLink(db, { guildId: a.guildId, adminId: a.session.discordUserId, discordUserId: b.data.discordUserId, playerId: player.data.id, username: player.data.username, ...(b.data.reason ? { reason: b.data.reason } : {}), ...(b.data.replace ? { replace: true } : {}) });
-    if (!res.ok) return fail(reply, 409, res.code === 'GLOBAL_CONFLICT' ? 'global_conflict' : 'conflict_requires_replace');   // a proven (company-verified) link can only be recovered by the bot operator
-    if (deps.onUnlinked) for (const d of res.displaced) for (const g of d.guilds) if (g.managedRoleIds.length) await deps.onUnlinked(g.guildId, d.discordUserId, g.managedRoleIds).catch((e) => log(`unlink cleanup failed: ${e instanceof Error ? e.message.slice(0, 80) : 'error'}`));
-    return { ok: true, player: player.data, replaced: res.replaced };
+    if (player.status === 'not_found') return fail(reply, 404, 'player_not_found'); if (player.status !== 'ok') return fail(reply, 503, 'game_api_unavailable');
+    const res = await setProfileMessage(db, { guildId: a.guildId, playerId: player.data.id, username: player.data.username, message: b.data.message, actor: a.session.discordUserId });
+    return res.ok ? { ok: true, playerId: player.data.id, username: player.data.username } : fail(reply, res.code === 'GUILD_NOT_FOUND' ? 404 : res.code === 'LIMIT_REACHED' ? 409 : 422, res.code.toLowerCase());
+  });
+  app.delete('/api/guilds/:guildId/profile-card/messages/:playerId', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const pid = GAME_ID.safeParse((req.params as { playerId: string }).playerId); if (!pid.success) return fail(reply, 400, 'invalid_id');
+    return (await deleteProfileMessage(db, { guildId: a.guildId, playerId: pid.data, actor: a.session.discordUserId })) ? { ok: true } : fail(reply, 404, 'not_found');
   });
 
   // ------------------------------------------------------------------ player build roles (War / Eco / Hybrid)

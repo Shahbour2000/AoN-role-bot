@@ -1,4 +1,4 @@
-import { budgetShare, classifyBuild, computeRank, type RankDefinition } from '@aon/core';
+import { budgetShare, classifyBuild, computeRank, type ProfileCardField, type ProfileCardSettings, type RankDefinition } from '@aon/core';
 import type { ProfileCard, StatsCard } from '@aon/client';
 import type { Lang } from './messages.js';
 
@@ -48,7 +48,8 @@ const L = {
     today: 'Today', week: 'Week', month: 'Month', offices: 'Government', party: 'Party', unit: 'Military unit', activity: 'Activity', work: 'Work', trade: 'Trade', companies: 'Companies',
     next: 'Next', remaining: 'remaining', topRank: 'Highest rank reached', noRank: 'No rank yet', needs: 'needs', leader: 'Leader', commander: 'Commander', unavailable: 'Not available',
     footer: 'AoN Role Bot · data from Age of Nations', noData: 'No further data is available for this player right now.',
-    office_president: 'President', office_vicePresident: 'Vice President', office_ministerDefense: 'Minister of Defense', office_ministerEconomy: 'Minister of Economy', office_congress: 'Congress member',
+    office_president: 'President', office_vicePresident: 'Vice President', office_ministerDefense: 'Minister of Defense', office_ministerEconomy: 'Minister of Economy', office_ministerForeignAffairs: 'Minister of Foreign Affairs', office_congress: 'Congress member',
+    partyRole_leader: 'Leader', partyRole_treasurer: 'Treasurer', partyRole_council: 'Council member', partyRole_officer: 'Officer',
   },
   ar: {
     build: 'البناء', buildWar: 'حرب', buildEco: 'اقتصاد', buildHybrid: 'هجين', scoreWar: 'حرب', scoreEco: 'اقتصاد',
@@ -56,7 +57,8 @@ const L = {
     today: 'اليوم', week: 'الأسبوع', month: 'الشهر', offices: 'الحكومة', party: 'الحزب', unit: 'الوحدة العسكرية', activity: 'النشاط', work: 'العمل', trade: 'التجارة', companies: 'الشركات',
     next: 'التالية', remaining: 'متبقٍّ', topRank: 'أعلى رتبة', noRank: 'بلا رتبة بعد', needs: 'تتطلب', leader: 'رئيس الحزب', commander: 'قائد الوحدة', unavailable: 'غير متوفر',
     footer: 'AoN Role Bot · بيانات من Age of Nations', noData: 'لا توجد بيانات إضافية لهذا اللاعب حالياً.',
-    office_president: 'رئيس الدولة', office_vicePresident: 'نائب الرئيس', office_ministerDefense: 'وزير الدفاع', office_ministerEconomy: 'وزير الاقتصاد', office_congress: 'عضو كونغرس',
+    office_president: 'رئيس الدولة', office_vicePresident: 'نائب الرئيس', office_ministerDefense: 'وزير الدفاع', office_ministerEconomy: 'وزير الاقتصاد', office_ministerForeignAffairs: 'وزير الخارجية', office_congress: 'عضو كونغرس',
+    partyRole_leader: 'رئيس الحزب', partyRole_treasurer: 'أمين الصندوق', partyRole_council: 'عضو المجلس', partyRole_officer: 'ضابط',
   },
 } as const;
 export const PROFILE_LABEL_KEYS = { ar: Object.keys(L.ar), en: Object.keys(L.en) };
@@ -73,6 +75,10 @@ export interface ProfileCardInput {
   /** Resolved country display name. When null/undefined the country row is OMITTED: a raw country ID is never shown. */
   countryName?: string | null | undefined;
   now?: Date;
+  /** M5c: the server's card customisation (hidden sections, accent colour, footer). Absent = the built-in card. */
+  settings?: ProfileCardSettings | undefined;
+  /** M5c: an administrator-written message for THIS player (plain text, shown at the top of the card). */
+  message?: string | null | undefined;
 }
 
 export function avatarUrl(raw: string | null, base: string): string | null {
@@ -94,21 +100,23 @@ function bar(done: number, total: number, width = 10): string {
 export function buildProfileEmbed(i: ProfileCardInput): EmbedJson {
   const t = L[i.lang]; const n = nf(i.lang); const p = i.profile; const st = i.stats;
   const fields: EmbedField[] = [];
+  const hide = new Set<ProfileCardField>(i.settings?.hidden ?? []);
+  const show = (f: ProfileCardField) => !hide.has(f);
   const add = (name: string, value: string, inline = true) => { if (value.trim()) fields.push({ name: clip(name, EMBED_LIMITS.fieldName), value: clip(value, EMBED_LIMITS.fieldValue), inline }); };
 
-  if (i.countryName) add(`🌍 ${t.country}`, esc(clip(i.countryName, 60)));
-  if (p.level !== null) add(`⭐ ${t.level}`, `${n.format(p.level)}${p.xp !== null ? ` · ${t.xp} ${n.format(p.xp)}` : ''}${p.prestige ? ` · ✨ ${t.prestige} ${n.format(p.prestige)}` : ''}`);
+  if (show('country') && i.countryName) add(`🌍 ${t.country}`, esc(clip(i.countryName, 60)));
+  if (show('level') && p.level !== null) add(`⭐ ${t.level}`, `${n.format(p.level)}${p.xp !== null ? ` · ${t.xp} ${n.format(p.xp)}` : ''}${p.prestige ? ` · ✨ ${t.prestige} ${n.format(p.prestige)}` : ''}`);
 
   // Skill-point build (shared classifier, M5b). Only a definite War / Eco / Hybrid is shown; insufficient data shows nothing.
   // The shares are whole percentages of the player's skill-point budget (unspent points included), display only.
   const build = classifyBuild({ skills: p.skills, level: p.level, prestige: p.prestige });
-  if (build.kind !== 'insufficient' && build.budget !== null && build.warPoints !== null && build.ecoPoints !== null) {
+  if (show('build') && build.kind !== 'insufficient' && build.budget !== null && build.warPoints !== null && build.ecoPoints !== null) {
     const nm = build.kind === 'war' ? t.buildWar : build.kind === 'eco' ? t.buildEco : t.buildHybrid;
     add(`🧬 ${t.build}`, `**${nm}**\n${t.scoreWar} ${n.format(budgetShare(build.warPoints, build.budget))}% · ${t.scoreEco} ${n.format(budgetShare(build.ecoPoints, build.budget))}%`);
   }
 
   const total = st?.damage.all ?? p.damage.total;                          // all-time damage: stats first, profile as the documented alternative
-  if (i.ranksEnabled && total !== null) {
+  if (show('rank') && i.ranksEnabled && total !== null) {
     const active = i.ladder.filter((r) => r.enabled).sort((a, b) => a.order - b.order);
     if (active.length) {
       const cur = computeRank(total, active);
@@ -121,25 +129,27 @@ export function buildProfileEmbed(i: ProfileCardInput): EmbedJson {
       add(`🏅 ${t.rank}`, head + tail, false);
     }
   }
-  if (total !== null) add(`⚔️ ${t.damage}`, n.format(total));
+  if (show('damage') && total !== null) add(`⚔️ ${t.damage}`, n.format(total));
   const periods = [[t.today, p.damage.day ?? st?.damage.day ?? null], [t.week, p.damage.week ?? st?.damage.week ?? null], [t.month, p.damage.month ?? st?.damage.month ?? null]] as const;
   const have = periods.filter(([, v]) => v !== null) as [string, number][];
-  if (have.length) add(`📅 ${t.damagePeriods}`, have.map(([k, v]) => `${k}: ${n.format(v)}`).join('\n'));
+  if (show('damagePeriods') && have.length) add(`📅 ${t.damagePeriods}`, have.map(([k, v]) => `${k}: ${n.format(v)}`).join('\n'));
 
-  if (p.offices?.length) add(`🏛️ ${t.offices}`, p.offices.map((o) => esc((t as Record<string, string>)[`office_${o}`] ?? o)).join(' · '));
-  if (p.party.state === 'member') add(`🎖️ ${t.party}`, `${esc(p.party.value.name ?? p.party.value.id)}${p.party.value.role ? ` — ${esc(p.party.value.role === 'leader' ? t.leader : p.party.value.role)}` : ''}`);
-  if (p.unit.state === 'member') add(`🛡️ ${t.unit}`, `${esc(p.unit.value.name ?? p.unit.value.id)}${p.unit.value.role ? ` — ${esc(p.unit.value.role === 'commander' ? t.commander : p.unit.value.role)}` : ''}`);
+  if (show('offices') && p.offices?.length) add(`🏛️ ${t.offices}`, p.offices.map((o) => esc((t as Record<string, string>)[`office_${o}`] ?? o)).join(' · '));
+  const roleText = (raw: string) => esc((t as Record<string, string>)[`partyRole_${raw}`] ?? raw);
+  if (show('party') && p.party.state === 'member') add(`🎖️ ${t.party}`, `${esc(p.party.value.name ?? p.party.value.id)}${p.party.value.role ? ` — ${roleText(p.party.value.role)}` : ''}`);
+  if (show('unit') && p.unit.state === 'member') add(`🛡️ ${t.unit}`, `${esc(p.unit.value.name ?? p.unit.value.id)}${p.unit.value.role ? ` — ${esc(p.unit.value.role === 'commander' ? t.commander : p.unit.value.role)}` : ''}`);
 
   const act: string[] = [];
   if (st?.work.all != null) act.push(`💼 ${t.work}: ${n.format(st.work.all)}`);
   if (st?.trade.all != null) act.push(`🛒 ${t.trade}: ${n.format(st.trade.all)}`);
   if (st?.companies != null) act.push(`🏢 ${t.companies}: ${n.format(st.companies)}`);
-  if (act.length) add(`📊 ${t.activity}`, act.join('\n'));
+  if (show('activity') && act.length) add(`📊 ${t.activity}`, act.join('\n'));
 
+  const note = i.message ? clip(esc(i.message), 400) : '';            // administrator text: plain, escaped, never able to ping
   const embed: EmbedJson = {
-    title: `🪪 ${clip(esc(p.username ?? p.id), EMBED_LIMITS.title - 4)}`, color: BRAND_GOLD,
-    ...(fields.length ? { fields } : { description: t.noData }),
-    footer: { text: t.footer }, timestamp: (i.now ?? new Date()).toISOString(),
+    title: `🪪 ${clip(esc(p.username ?? p.id), EMBED_LIMITS.title - 4)}`, color: i.settings?.accent ?? BRAND_GOLD,
+    ...(fields.length ? { ...(note ? { description: `📌 ${note}` } : {}), fields } : { description: note ? `📌 ${note}\n\n${t.noData}` : t.noData }),
+    footer: { text: clip(i.settings?.footer ?? t.footer, 200) }, timestamp: (i.now ?? new Date()).toISOString(),
   };
   const thumb = avatarUrl(p.avatarUrl, i.mediaBaseUrl); if (thumb) embed.thumbnail = { url: thumb };
   while (validateEmbed(embed).length && embed.fields && embed.fields.length > 1) embed.fields.pop();         // lowest priority first

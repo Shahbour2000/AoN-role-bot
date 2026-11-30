@@ -431,3 +431,7 @@ details > summary { list-style-position: inside; }
 }
 .topbar .btn { white-space: nowrap; }
 @media (max-width: 480px) { .topbar .who { display: none; } .topbar { gap: var(--sp-2); } }
+
+/* M5c: profile card customisation */
+.checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .4rem .9rem; margin-block: .5rem; }
+.checks label { display: flex; align-items: center; gap: .4rem; }

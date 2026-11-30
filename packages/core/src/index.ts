@@ -7,3 +7,5 @@ export * from './panel.js';
 export * from './shape.js';
 export * from './search.js';
 export * from './names.js';
+export * from './nickname.js';
+export * from './profile-card-settings.js';

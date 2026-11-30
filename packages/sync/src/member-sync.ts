@@ -1,6 +1,6 @@
 import {
-  MINISTRY_KIND_OFFICE, isMinisterialOffice,
-  classifyBuild, computeRank, evaluateRankRules, membershipFamilyOf, planRoleChanges, validateLadder,
+  MINISTRY_KIND_OFFICE, SHARED_PARTY_ROLE_VALUE, isMinisterialOffice,
+  classifyBuild, computeRank, planNickname, evaluateRankRules, membershipFamilyOf, planRoleChanges, validateLadder,
   type BuildClass, type Fetched, type RankDefinition, type RuleEvaluation,
 } from '@aon/core';
 import { citizenshipOf, rolesByPlayer, type CitizensIndex, type GovernmentRoster, type PartySummary, type PlayerProfile, type UnitSummary } from '@aon/client';
@@ -12,6 +12,8 @@ export interface SyncContext {
   cfg: GuildConfig; mappings: readonly RoleMapping[]; ladder: readonly RankDefinition[];
   /** Rank roles removed from the ladder: stripped from members until a complete sync has run. */
   retiredRoles?: readonly string[];
+  /** M5c: explain-only run. Reads everything the real run reads, changes NOTHING (no Discord call, no database write, no audit) and returns `preview`. */
+  dryRun?: boolean;
 }
 
 export type Outcome = 'updated' | 'unchanged' | 'partial' | 'failed' | 'skipped';
@@ -24,6 +26,10 @@ export interface UserSyncResult {
   seen?: { partyRole?: string; unitRole?: string; unknownGovernmentRoles?: string[] };
   /** The member's skill-based build as classified in this pass (undefined when no build role is configured or no profile was available). */
   build?: BuildClass;
+  /** Dry run only (M5c players view): what a real run would do and why, per managed role. */
+  preview?: { add: string[]; remove: string[]; evaluations: { roleId: string; evidence: string; why: string }[]; nickname?: { action: 'set' | 'none' | 'skip'; nick?: string; why?: string } };
+  /** M5c nickname sync: only present when the server has it enabled. `skipped` carries the reason (e.g. nickname_too_long, nickname_hierarchy). */
+  nickname?: { action: 'set' | 'unchanged' | 'skipped' | 'failed'; why?: string };
   note?: string;
   /** Diagnostics: e.g. `membership_conflict:party` (two different roles of one membership family qualified; none was granted, nothing removed). */
   notes?: string[];
@@ -39,7 +45,7 @@ const RAW_ROLE: Partial<Record<RoleKind, string>> = {
 type ModuleKey = 'government' | 'party' | 'unit' | 'alliance';
 const moduleOf = (k: RoleKind): ModuleKey =>
   k.startsWith('party_') || k.startsWith('country_party_') ? 'party' : k.startsWith('unit_') || k.startsWith('country_unit_') ? 'unit' : k.startsWith('alliance_') ? 'alliance' : 'government';
-const IDENTITY_PARTY: readonly string[] = ['country_party_member', 'country_party_president'];
+const IDENTITY_PARTY: readonly string[] = ['country_party_member', 'country_party_president', 'country_party_treasurer', 'country_party_council'];
 const IDENTITY_UNIT: readonly string[] = ['country_unit_member', 'country_unit_leader', 'country_unit_owner'];
 
 /**
@@ -168,6 +174,21 @@ function evalMapping(m: RoleMapping, cfg: GuildConfig, playerId: string, roster:
       if (!P.ids.has(ms.value.id)) return !P.complete ? unknown(id, 'party_leaders_incomplete') : nq('foreign_party');       // a party of ANOTHER country never qualifies
       return ms.value.role === 'leader' ? q('party_president') : nq('not_party_president');
     }
+    case 'country_party_treasurer': case 'country_party_council': {
+      // M5c: the game's own party role (`party.role` of the player profile: treasurer | council). Same country isolation as Party President (the party must
+      // be one of the server's country's parties). A member whose role cannot be read keeps what they have (unknown), they are never stripped on a gap.
+      if (!cfg.countryId) return unknown(id, 'country_not_configured');
+      const want = SHARED_PARTY_ROLE_VALUE[m.kind]!; const tag = m.kind === 'country_party_treasurer' ? 'party_treasurer' : 'party_council';
+      if (!profile || profile.status !== 'ok') return unknown(id, `profile_${profile?.status ?? 'missing'}`);
+      const ms = profile.data.party;
+      if (ms.state === 'unknown') return unknown(id, 'party_membership_unknown');
+      if (ms.state === 'not_member') return nq('no_party');
+      const P = countryParties(parties);
+      if (!P.ok) return unknown(id, P.why);
+      if (!P.ids.has(ms.value.id)) return !P.complete ? unknown(id, 'party_list_incomplete') : nq('foreign_party');       // a party of ANOTHER country never qualifies
+      if (ms.value.role === null) return unknown(id, 'party_role_unreadable');
+      return ms.value.role === want ? q(tag) : nq(`not_${tag}`);
+    }
     case 'country_unit_leader': case 'country_unit_owner': {
       if (!cfg.countryId) return unknown(id, 'country_not_configured');
       const U = countryUnits(units, cfg.countryId);
@@ -281,6 +302,9 @@ export function syncMember(ctx: SyncContext, link: ActiveLink): Promise<UserSync
   return withMemberLock(`${ctx.cfg.guildId}:${link.discordUserId}`, () => syncMemberUnlocked(ctx, link));
 }
 
+/** Explain-only variant (no lock needed: it writes nothing). */
+export const syncMemberExplain = (ctx: SyncContext, link: ActiveLink): Promise<UserSyncResult> => syncMemberUnlocked({ ...ctx, dryRun: true }, link);
+
 async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<UserSyncResult> {
   const { cfg, db, game, discord } = ctx;
   const base: UserSyncResult = { discordUserId: link.discordUserId, playerId: link.playerId, outcome: 'unchanged', added: [], removed: [], blocked: [], skipped: [], lookups: {} };
@@ -295,7 +319,8 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
   const rankRoles = activeLadder.filter((r) => r.discordRoleId);
   const managed = new Set<string>([...enabled.map((m) => m.discordRoleId), ...rankRoles.map((r) => r.discordRoleId!)]);
   const retired = (ctx.retiredRoles ?? []).filter((r) => !managed.has(r));
-  if (managed.size === 0 && retired.length === 0) return { ...base, outcome: 'unchanged', note: 'nothing_configured' };
+  const nickOn = cfg.nicknameSyncEnabled === true;
+  if (managed.size === 0 && retired.length === 0 && !nickOn) return { ...base, outcome: 'unchanged', note: 'nothing_configured' };
   for (const r of retired) managed.add(r);
 
   const member = await discord.getMemberRoles(cfg.guildId, link.discordUserId);
@@ -305,7 +330,7 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
   // Fetch only what the enabled rules need.
   const needRoster = enabled.some((m) => moduleOf(m.kind) === 'government' && m.kind !== 'citizen' && m.kind !== 'proxy_citizen' && !m.kind.startsWith('build_')) && !!cfg.countryId;   // builds need the profile only
   const needCitizens = enabled.some((m) => m.kind === 'citizen' && !m.gameRef) && !!cfg.countryId;
-  const needProfile = buildMaps.length > 0 || enabled.some((m) => ['party_member', 'party_role', 'unit_member', 'party_leader', 'unit_leader', 'proxy_citizen', ...IDENTITY_PARTY, ...IDENTITY_UNIT].includes(m.kind) || (m.kind === 'citizen' && !!m.gameRef));
+  const needProfile = buildMaps.length > 0 || nickOn || enabled.some((m) => ['party_member', 'party_role', 'unit_member', 'party_leader', 'unit_leader', 'proxy_citizen', ...IDENTITY_PARTY, ...IDENTITY_UNIT].includes(m.kind) || (m.kind === 'citizen' && !!m.gameRef));
   const needParties = enabled.some((m) => IDENTITY_PARTY.includes(m.kind)) && !!cfg.countryId;
   const needUnits = enabled.some((m) => IDENTITY_UNIT.includes(m.kind)) && !!cfg.countryId;
   const needDamage = rankRoles.length > 0;
@@ -334,6 +359,7 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
   let belowSince: Date | null = link.rankBelowSince;
   const assignable = await discord.assignableRoles(cfg.guildId);
   /** Everything that turns the CURRENT lookups into a plan. Re-runnable (the profile is re-read once when a membership change is about to be written). */
+  let lastEvaluations: RuleEvaluation[] = [];
   const computePlan = () => {
   const evaluations: RuleEvaluation[] = evalMaps.map((m) => evalMapping(m, cfg, link.playerId, roster, profile, citizens, parties, units, evalMaps));
   enforceOneMembershipRole(evalMaps, evaluations, base);
@@ -361,6 +387,7 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
     evaluations.push(...evaluateRankRules({ ladder: activeLadder, damage, currentOrder, policy: cfg.demotion, belowSince, now: ctx.now() }));
   }
 
+  lastEvaluations = evaluations;
   return planRoleChanges({ evaluations, managedRoleIds: managed, currentRoleIds: member.roleIds, assignableRoleIds: assignable });
   };
   let plan = computePlan();
@@ -376,6 +403,12 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
   base.blocked.push(...plan.blocked); base.skipped.push(...plan.skipped);
 
   const left = (why = 'member_left_during_sync'): UserSyncResult => ({ ...base, outcome: 'skipped', note: why });
+
+  if (ctx.dryRun) {          // explain only: the decisions of a real run, nothing written anywhere
+    const np = nickOn ? planNickname({ enabled: true, username: profile?.status === 'ok' ? profile.data.username : null, currentNick: member.nick, access: member.nickAccess }) : null;
+    return { ...base, outcome: 'unchanged', preview: { add: [...plan.add], remove: [...plan.remove], evaluations: lastEvaluations.map((e) => ({ roleId: e.roleId, evidence: e.evidence, why: e.why })),
+      ...(np && np.action !== 'none' ? { nickname: np.action === 'set' ? { action: 'set' as const, nick: np.nick } : { action: 'skip' as const, why: np.why } } : np ? { nickname: { action: 'none' as const } } : {}) } };
+  }
   for (const [roleIds, op, done] of [[plan.remove, (r: string) => discord.removeRole(cfg.guildId, link.discordUserId, r, 'AoN role sync'), (r: string) => { base.removed.push(r); held.delete(r); }],
                                      [plan.add, (r: string) => discord.addRole(cfg.guildId, link.discordUserId, r, 'AoN role sync'), (r: string) => { base.added.push(r); held.add(r); }]] as const) {
     for (const roleId of roleIds) {
@@ -386,11 +419,29 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
     }
   }
 
+  // M5c nickname sync (opt-in): the nickname becomes the exact in-game username from the profile read in THIS pass. Independent of the role plan; a failure never
+  // blocks roles. Idempotent (no call when it already matches); never truncates; never touches members the bot cannot edit; unlinked players are never asked about.
+  let nickChanged = false;
+  if (nickOn) {
+    const np = planNickname({ enabled: true, username: profile?.status === 'ok' ? profile.data.username : null, currentNick: member.nick, access: member.nickAccess });
+    if (np.action === 'none') base.nickname = { action: 'unchanged' };
+    else if (np.action === 'skip') base.nickname = { action: 'skipped', why: np.why };
+    else if (!discord.setNickname) base.nickname = { action: 'skipped', why: 'nickname_not_supported' };
+    else {
+      const res = await runRoleOp(ctx, () => discord.setNickname!(cfg.guildId, link.discordUserId, np.nick, 'AoN nickname sync'));
+      if (res.ok) { nickChanged = true; base.nickname = { action: 'set' }; }
+      else if (res.failure.kind === 'member_left') return left();
+      else base.nickname = { action: 'failed', why: `nickname_${whyOf(res.failure)}` };
+    }
+  }
+
   if (allFailed) return { ...base, outcome: 'failed', note: 'all_lookups_failed' }; // nothing trustworthy; no state recorded
   await recordLinkSync(db, { linkId: link.id, guildId: cfg.guildId, damage: damage?.status === 'ok' ? damage.data : null, managedRoleIds: [...held].filter((r) => managed.has(r)), rankBelowSince: belowSince, ...(profile?.status === 'ok' ? { username: profile.data.username } : {}) });
+  if (nickChanged) await audit(db, { guildId: cfg.guildId, actor: null, action: 'sync.nickname_changed', target: link.discordUserId, details: { playerId: link.playerId } });
   if (base.added.length || base.removed.length) {
     await audit(db, { guildId: cfg.guildId, actor: null, action: 'sync.roles_changed', target: link.discordUserId, details: { playerId: link.playerId, added: base.added, removed: base.removed } });
     return { ...base, outcome: 'updated' };
   }
+  if (nickChanged) return { ...base, outcome: 'updated' };
   return { ...base, outcome: base.skipped.length > 0 || statuses.some((s) => s !== 'ok') ? 'partial' : 'unchanged' };
 }

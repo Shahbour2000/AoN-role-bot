@@ -7,7 +7,7 @@ const R = { a: '900001', b: '900002', c: '900003', d: '900004' };             //
 const P = (g = G1) => `/api/guilds/${g}`;
 async function ctx(perm: string = ADMIN, type: 'country' | 'party' = 'country') {
   const c = await makeApp({ guilds: [G1, G2] }); const l = await login(c, USER, [guildInfo(G1, perm), guildInfo(G2, SEND_ONLY)]);
-  for (const g of [G1, G2]) { c.bot.roles.set(g, [role(g, 0), role(R.a, 5, { color: 0x1abc9c, name: 'Sudan' }), role(R.b, 6, { color: 0xe74c3c, name: 'Libya' }), role(R.c, 60), role(R.d, 2, { managed: true }), role('900005', 7), role('900006', 8), role('900007', 9)]); c.bot.top.set(g, 50); }
+  for (const g of [G1, G2]) { c.bot.roles.set(g, [role(g, 0), role(R.a, 5, { color: 0x1abc9c, name: 'Sudan' }), role(R.b, 6, { color: 0xe74c3c, name: 'Libya' }), role(R.c, 60), role(R.d, 2, { managed: true }), role('900005', 7), role('900006', 8), role('900007', 9), role('900008', 10), role('900009', 11)]); c.bot.top.set(g, 50); }
   await updateGuildSettings(c.db, G1, type === 'country' ? { community_type: 'country', country_id: 'eg', modules: { government: true, party: true, unit: true, alliance: false, ranks: false } } : { community_type: 'party', party_id: 'p1' }, null);
   c.game.countriesRes = { status: 'ok', data: [{ id: 'eg', name: 'Egypt' }, { id: 'sd', name: 'Sudan' }, { id: 'ly', name: 'Libya' }, { id: 'pl', name: 'Poland' }] };
   return { c, l };
@@ -70,11 +70,11 @@ describe('proxy countries API', () => {
 });
 
 describe('country identity roles API', () => {
-  const kinds = ['country_party_president', 'country_unit_leader', 'country_unit_owner'];            // the SHARED roles; membership roles are per party / unit (entity-roles API)
-  it('shows the three shared kinds, sets/replaces/clears each role, validated against Discord', async () => {
+  const kinds = ['country_party_president', 'country_party_treasurer', 'country_party_council', 'country_unit_leader', 'country_unit_owner'];            // the SHARED roles; membership roles are per party / unit (entity-roles API)
+  it('shows the five shared kinds (M5c added Treasurer and Council), sets/replaces/clears each role, validated against Discord', async () => {
     const x = await ctx(); const j = (await get(x.c, x.l, `${P()}/identity-roles`)).json();
-    expect(j).toMatchObject({ enabled: true, countryId: 'eg', kinds }); expect(Object.values(j.roles)).toEqual([null, null, null]);
-    for (const [i, k] of kinds.entries()) expect((await put(x, `${P()}/identity-roles`, { kind: k, roleId: ['900001', '900006', '900007'][i] })).statusCode).toBe(200);
+    expect(j).toMatchObject({ enabled: true, countryId: 'eg', kinds }); expect(Object.values(j.roles)).toEqual([null, null, null, null, null]);
+    for (const [i, k] of kinds.entries()) expect((await put(x, `${P()}/identity-roles`, { kind: k, roleId: ['900001', '900008', '900009', '900006', '900007'][i] })).statusCode).toBe(200);
     expect((await get(x.c, x.l, `${P()}/identity-roles`)).json().roles.country_unit_owner).toBe('900007');
     expect((await put(x, `${P()}/identity-roles`, { kind: 'country_unit_owner', roleId: R.a })).json().error).toBe('role_in_use');           // never shared
     expect((await put(x, `${P()}/identity-roles`, { kind: 'country_unit_owner', roleId: null })).statusCode).toBe(200); expect((await get(x.c, x.l, `${P()}/identity-roles`)).json().roles.country_unit_owner).toBeNull();

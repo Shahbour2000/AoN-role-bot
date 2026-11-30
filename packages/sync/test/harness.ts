@@ -17,6 +17,8 @@ export class FakeDiscord implements DiscordGateway {
   delayMs = 0;
   attempts = new Map<string, number>();
   calls: string[] = [];
+  /** M5c: server nicknames (`${guild}:${user}` -> nickname) and the bot's access per member (default 'ok'). */
+  nicks = new Map<string, string | null>(); nickAccess = new Map<string, 'ok' | 'no_permission' | 'hierarchy' | 'owner'>();
   memberStatus = new Map<string, MemberRoles['status']>();
   key = (g: string, u: string) => `${g}:${u}`;
   give(g: string, u: string, ...roles: string[]) { this.members.set(this.key(g, u), new Set(roles)); }
@@ -26,8 +28,9 @@ export class FakeDiscord implements DiscordGateway {
     if (st === 'absent') return { status: 'absent' };
     if (st === 'error') return { status: 'error', message: 'boom' };
     const m = this.members.get(this.key(g, u));
-    return m ? { status: 'ok', roleIds: new Set(m) } : { status: 'absent' };
+    return m ? { status: 'ok', roleIds: new Set(m), nick: this.nicks.get(this.key(g, u)) ?? null, nickAccess: this.nickAccess.get(this.key(g, u)) ?? 'ok' } : { status: 'absent' };
   }
+  async setNickname(g: string, u: string, nick: string) { await this.lag(); this.inject('nick'); this.calls.push(`nick:${u}:${nick}`); this.nicks.set(this.key(g, u), nick); }
   async assignableRoles(): Promise<ReadonlySet<string>> { return this.assignable === 'all' ? new AllSet() : this.assignable; }
   private async lag() { if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs)); }
   private inject(key: string) { this.attempts.set(key, (this.attempts.get(key) ?? 0) + 1); const q = this.errors.get(key); if (q?.length) throw q.shift(); }

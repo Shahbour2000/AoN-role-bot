@@ -136,7 +136,7 @@ describe('entity-roles API: per-party / per-unit membership roles', () => {
   });
   it('the shared roles are untouched by all of this: president / leader / owner still use the identity-roles endpoint', async () => {
     const x = await ctx(); expect((await setIdentityRole(x.c.db, { guildId: G1, kind: 'country_unit_owner', discordRoleId: R.e, actor: null })).ok).toBe(true);
-    expect((await get(x.c, x.l, `${P()}/identity-roles`)).json().roles).toEqual({ country_party_president: null, country_unit_leader: null, country_unit_owner: R.e });
+    expect((await get(x.c, x.l, `${P()}/identity-roles`)).json().roles).toEqual({ country_party_president: null, country_party_treasurer: null, country_party_council: null, country_unit_leader: null, country_unit_owner: R.e });
   });
 });
 

@@ -1,4 +1,4 @@
-import type { Fetched } from '@aon/core';
+import type { Fetched, NicknameAccess } from '@aon/core';
 import type { CitizensIndex, GovernmentRoster, PartySummary, PlayerProfile, UnitSummary } from '@aon/client';
 
 /** What the sync engine needs from the game API (AonClient satisfies this). */
@@ -13,7 +13,8 @@ export interface GameData {
   countryUnits?(countryId: string): Promise<Fetched<UnitSummary[]>>;
 }
 
-export type MemberRoles = { status: 'ok'; roleIds: ReadonlySet<string> } | { status: 'absent' } | { status: 'error'; message: string };
+/** `nick` = the member's current server nickname (null = none); `nickAccess` = whether the bot may edit it (permission / hierarchy / server owner). Both optional: absent => nickname sync reports it cannot tell. */
+export type MemberRoles = { status: 'ok'; roleIds: ReadonlySet<string>; nick?: string | null; nickAccess?: NicknameAccess } | { status: 'absent' } | { status: 'error'; message: string };
 
 /** What the sync engine needs from Discord. The discord.js adapter implements this. */
 export interface DiscordGateway {
@@ -22,4 +23,6 @@ export interface DiscordGateway {
   assignableRoles(guildId: string): Promise<ReadonlySet<string>>;
   addRole(guildId: string, userId: string, roleId: string, reason: string): Promise<void>;
   removeRole(guildId: string, userId: string, roleId: string, reason: string): Promise<void>;
+  /** M5c nickname sync (optional: absent => nickname sync reports `nickname_not_supported`, nothing else changes). */
+  setNickname?(guildId: string, userId: string, nickname: string, reason: string): Promise<void>;
 }

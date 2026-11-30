@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Fetched } from '@aon/core';
 import type { HttpStats, PlayerIdentity, ProfileCard, StatsCard } from '@aon/client';
-import {
+import { getProfileCardSettings, getProfileMessage,
   claimLink, ensureGuild, ensureGuildLink, findLinkForUser, forceLink, getGlobalLinkForUser, unlinkGlobalSelf, getGuildConfig, getLadder, listActiveLinks, listPendingLinks, listRoleMappings, reviewLink, unlinkWithRoles,
   getPendingAttemptForUser, audit, type Db, hasAdminRole } from '@aon/db';
 import { publishVerificationPanel, syncGuild, syncOneUser, type DiscordGateway, type PanelPublisher, type GameData, type GuildSyncDeps, type UserSyncResult } from '@aon/sync';
@@ -148,7 +148,8 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       if (card.profile.status !== 'ok') return inv.reply({ content: t(lang, 'api_down') });
       const ranksEnabled = cfg.modules.ranks;
       const countryName = card.profile.data.countryId && deps.game.countryName ? await deps.game.countryName(card.profile.data.countryId).catch(() => null) : null;
-      const embed = buildProfileEmbed({ lang, countryName, profile: card.profile.data, stats: card.stats.status === 'ok' ? card.stats.data : null, ladder: ranksEnabled ? await getLadder(deps.db, inv.guildId) : [], ranksEnabled, mediaBaseUrl: deps.mediaBaseUrl ?? 'https://app.ageofnations.world', now: (deps.now ?? (() => new Date()))() });
+      const embed = buildProfileEmbed({ lang, countryName, profile: card.profile.data, stats: card.stats.status === 'ok' ? card.stats.data : null, ladder: ranksEnabled ? await getLadder(deps.db, inv.guildId) : [], ranksEnabled, mediaBaseUrl: deps.mediaBaseUrl ?? 'https://app.ageofnations.world', now: (deps.now ?? (() => new Date()))(),
+        settings: await getProfileCardSettings(deps.db, inv.guildId), message: await getProfileMessage(deps.db, inv.guildId, link.playerId) });
       return inv.reply({ content: '', embed });
     }
     case 'link-status/link-status': {

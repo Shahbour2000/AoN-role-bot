@@ -1,4 +1,5 @@
 import { DiscordAPIError, PermissionFlagsBits, type Client } from 'discord.js';
+import type { NicknameAccess } from '@aon/core';
 import type { DiscordGateway, MemberRoles } from '@aon/sync';
 
 /** Roles carrying these permissions are never handed out or removed by the bot, even if an admin maps them. */
@@ -11,7 +12,10 @@ export class DiscordJsGateway implements DiscordGateway {
     try {
       const guild = this.client.guilds.cache.get(guildId) ?? (await this.client.guilds.fetch(guildId));
       const m = await guild.members.fetch({ user: userId, force: true });
-      return { status: 'ok', roleIds: new Set(m.roles.cache.keys()) };
+      // M5c: can the bot edit this member's nickname? (server owner, Manage Nicknames, role hierarchy)
+      const me = guild.members.me ?? (await guild.members.fetchMe());
+      const nickAccess: NicknameAccess = m.id === guild.ownerId ? 'owner' : !me.permissions.has(PermissionFlagsBits.ManageNicknames) ? 'no_permission' : !m.manageable ? 'hierarchy' : 'ok';
+      return { status: 'ok', roleIds: new Set(m.roles.cache.keys()), nick: m.nickname, nickAccess };
     } catch (e) {
       if (e instanceof DiscordAPIError && e.code === 10007) return { status: 'absent' }; // Unknown Member
       return { status: 'error', message: e instanceof Error ? e.message.slice(0, 80) : 'unknown' };
@@ -40,5 +44,9 @@ export class DiscordJsGateway implements DiscordGateway {
   async removeRole(guildId: string, userId: string, roleId: string, reason: string): Promise<void> {
     const m = await (await this.client.guilds.fetch(guildId)).members.fetch(userId);
     await m.roles.remove(roleId, reason);
+  }
+  async setNickname(guildId: string, userId: string, nickname: string, reason: string): Promise<void> {
+    const m = await (await this.client.guilds.fetch(guildId)).members.fetch(userId);
+    await m.setNickname(nickname, reason);
   }
 }

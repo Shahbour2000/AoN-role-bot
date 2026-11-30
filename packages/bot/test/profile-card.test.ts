@@ -59,9 +59,9 @@ describe('content', () => {
     expect(field(e, 'Government')!.value).toBe('President · Minister of Defense · ministerForeign\\_x');
     expect(field(build({ lang: 'ar', profile: card({ offices: ['vicePresident'] }) }), 'الحكومة')!.value).toBe('نائب الرئيس');
   });
-  it('party leader / unit commander are labelled; other roles are shown as reported', () => {
+  it('party leader / unit commander are labelled; unknown roles are shown as reported (treasurer / council / officer have labels since M5c)', () => {
     expect(field(build(), 'Party')!.value).toContain('Leader'); expect(field(build(), 'Military unit')!.value).toContain('Commander');
-    expect(field(build({ profile: card({ party: { id: 'p', name: 'P', role: 'treasurer' } }) }), 'Party')!.value).toContain('treasurer');
+    expect(field(build({ profile: card({ party: { id: 'p', name: 'P', role: 'someNewRole' } }) }), 'Party')!.value).toContain('someNewRole');
   });
   it('uses latin digits in Arabic and Arabic labels', () => {
     const e = build({ lang: 'ar', countryName: 'مصر' });
@@ -135,5 +135,41 @@ describe('skill-point build on the card (M5b)', () => {
   });
   it('shows nothing for insufficient data: Prestige above 0, no skills, level 1, unknown skill', () => {
     for (const p of [withSkills({ attack: 10 }, { prestige: 1 }), card({ skills: undefined }), withSkills({ attack: 10 }, { level: 1 }), card({ level: 29, prestige: 0, skills: [...skills({}), { code: 'luck', level: 1, maxLevel: 10 }] })]) expect(field(build({ profile: p }), 'Build')).toBeUndefined();
+  });
+});
+
+describe('card customisation and player messages (M5c)', () => {
+  const names = (e: EmbedJson) => (e.fields ?? []).map((f) => f.name);
+  it('the default (no settings) card is exactly the built-in card: nothing hidden, brand colour, built-in footer', () => {
+    const plain = build({ ranksEnabled: true, countryName: 'Egypt' }); const dflt = build({ ranksEnabled: true, countryName: 'Egypt', settings: { hidden: [], accent: null, footer: null }, message: null });
+    expect(dflt).toEqual(plain);
+  });
+  it('hidden sections disappear and nothing else changes; hiding everything leaves the "no data" note', () => {
+    const all = build({ ranksEnabled: true, countryName: 'Egypt' }); const some = build({ ranksEnabled: true, countryName: 'Egypt', settings: { hidden: ['damagePeriods', 'activity', 'country'], accent: null, footer: null } });
+    expect(names(all).length - names(some).length).toBe(3); expect(some.fields!.every((f) => !/Recent damage|Activity|Country/.test(f.name))).toBe(true);
+    expect(some.fields!.map((f) => f.name)).toEqual(all.fields!.filter((f) => !/Recent damage|Activity|Country/.test(f.name)).map((f) => f.name));
+    const none = build({ ranksEnabled: true, countryName: 'Egypt', settings: { hidden: ['country', 'level', 'build', 'rank', 'damage', 'damagePeriods', 'offices', 'party', 'unit', 'activity'], accent: null, footer: null } });
+    expect(none.fields).toBeUndefined(); expect(none.description).toContain('No further data'); expect(validateEmbed(none)).toEqual([]);
+  });
+  it('accent colour and footer replace the built-ins; an over-long footer is clipped, never invalid', () => {
+    const e = build({ settings: { hidden: [], accent: 0x1abc9c, footer: 'Egypt · Ummah Caliphate' } }); expect(e.color).toBe(0x1abc9c); expect(e.footer!.text).toBe('Egypt · Ummah Caliphate');
+    const long = build({ settings: { hidden: [], accent: 0, footer: 'f'.repeat(500) } }); expect(validateEmbed(long)).toEqual([]); expect(long.color).toBe(0);
+  });
+  it('a player message is shown first, as escaped plain text (no pings, no markdown tricks), above the fields', () => {
+    const e = build({ message: 'Welcome @everyone **commander** [x](http://evil)' });
+    expect(e.description!.startsWith('📌 ')).toBe(true); expect(e.description).not.toContain('@everyone'); expect(e.description).toContain('@\u200beveryone'); expect(e.description).toContain('\\*\\*commander\\*\\*'); expect(e.description).toContain('\\[x\\]\\(http://evil\\)');
+    expect(validateEmbed(e)).toEqual([]); expect(build({ message: null }).description).toBeUndefined(); expect(build({ message: '' }).description).toBeUndefined();
+  });
+  it('a message together with hidden-everything keeps both the message and the "no data" note', () => {
+    const e = build({ message: 'Hi', settings: { hidden: ['country', 'level', 'build', 'rank', 'damage', 'damagePeriods', 'offices', 'party', 'unit', 'activity'], accent: null, footer: null } });
+    expect(e.description).toContain('📌 Hi'); expect(e.description).toContain('No further data');
+  });
+  it('the party role is shown with its real game value: treasurer / council / officer have labels (Arabic too); the foreign-affairs minister has a label', () => {
+    expect(field(build({ profile: card({ party: { id: 'p', name: 'Ummah', role: 'treasurer' } }) }), 'Party')!.value).toContain('Treasurer');
+    expect(field(build({ lang: 'ar', profile: card({ party: { id: 'p', name: 'x', role: 'council' } }) }), 'الحزب')!.value).toContain('عضو المجلس');
+    expect(field(build({ profile: card({ party: { id: 'p', name: 'x', role: 'leader' } }) }), 'Party')!.value).toContain('Leader');
+    expect(field(build({ profile: card({ party: { id: 'p', name: 'x', role: 'weirdRole' } }) }), 'Party')!.value).toContain('weirdRole');
+    expect(field(build({ profile: card({ offices: ['ministerForeignAffairs'] }) }), 'Government')!.value).toBe('Minister of Foreign Affairs');
+    expect(field(build({ lang: 'ar', profile: card({ offices: ['ministerForeignAffairs'] }) }), 'الحكومة')!.value).toBe('وزير الخارجية');
   });
 });

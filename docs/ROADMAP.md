@@ -1,4 +1,4 @@
-# Roadmap (v3, approved) — M1.1, M5a, M2a, M2b, M3, M4 done (in production); M5b delivered, awaiting production confirmation; M5c not implemented yet
+# Roadmap (v3, approved) — M1.1, M5a, M2a, M2b, M3, M4 done (in production); M5b delivered, awaiting production confirmation; M5c delivered, awaiting production confirmation
 
 Status: **APPROVED with the default answers to Q1–Q9.** M1.1 + M5a are delivered. Written after M1 was deployed and confirmed in production. Every completed delivery stays as it is (Delivery A, Delivery B, M1). This document adds three requirements to the existing roadmap; it does not redesign the project.
 
@@ -16,7 +16,7 @@ Status: **APPROVED with the default answers to Q1–Q9.** M1.1 + M5a are deliver
 | M4 | professional dashboard redesign on every page + custom scrollbar (original M4) | – | M3 (so the new tables are redesigned once) | none | **DONE** (deployed; production behaviour confirmed by the owner; section 12) |
 | **M5a** | **evidence for skill data** (read-only API shape probe, run by the bot on a linked account) (**new req. 3, part 1**) | – | – | none | **DONE** — probe output received (section 5.6) |
 | **M5b** | **skill-point based War / Economy / Hybrid classification + role sync** (**new req. 3, part 2**) | M5a evidence **and** owner answers in section 7 | M5a | none (role kinds `build_war/eco/hybrid` exist since 0007) | **DELIVERED** — awaiting the owner's deployment and production confirmation (section 13, `docs/M5B_BUILD_CLASSIFICATION.md`). Prestige is **not supported** (owner decision 2026-11-28): such players are `insufficient`, roles untouched |
-| M5c | remaining original roadmap: nickname synchronisation, per-unit Owner mapping, other PARTIAL items in the phase tables of PROJECT_STATUS.md | – | M5b not required | later | PLANNED |
+| M5c | remaining original roadmap: nickname synchronisation, party Treasurer / Council roles, one general Unit Owner role, government roles, players management, diagnostics, admin review queue, profile card customisation, Arabic review | M5b not required | M5a / M2b | **0017, 0018, 0019** (additive) | **DELIVERED** — awaiting the owner's deployment and production confirmation (`docs/M5C_FINAL.md`). Staff-visible ticket threads and linking on member join are explicitly NOT included (owner decision) |
 
 Order is unchanged for the original items (M2 → M3 → M4 → M5). The new items are inserted as sub-milestones: M1.1 first because it hardens what M1 just shipped; M2a before M2b because the log embed must list roles granted **and** removed by the same operation; M5 is split because its data does not exist yet (section 5).
 
@@ -212,3 +212,7 @@ Full reference: `docs/M5B_BUILD_CLASSIFICATION.md`. No migration, no new depende
 | Real-data check | `scripts/preview-builds.mts` (read-only, operator-run) — **not run by the developer**, see the doc |
 
 Open points: (1) the owner must run the preview on real players before deploying (the classification of the Egypt server will change at the next sync); (2) Prestige; (3) nothing was verified against live Discord, the live game API, a real browser or production.
+
+## 14. M5c delivery notes
+
+One integrated delivery; scope, acceptance criteria, verified API facts, deployment notes and limitations are in `docs/M5C_FINAL.md`. Owner decisions of 2026-11-28 are recorded there (Unit Owner stays country-specific; leader gets the President role only; `party.role` is the source; nickname sync opt-in, never truncated, unlink leaves the nickname; ticket threads and join-linking excluded).

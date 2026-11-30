@@ -1,6 +1,6 @@
 # AoN Role Bot — project status
 
-Updated for **M5b (skill-point War / Economy / Hybrid classification; section "M5b — this delivery")**, on top of **M4 (dashboard redesign + scrollbar; section "M4 — this delivery")**, on top of **M3 (names instead of IDs, verification history search; section "M3 — this delivery")**, on top of **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; in production)**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
+Updated for **M5c (see "M5c — this delivery")** on top of **M5b (skill-point War / Economy / Hybrid classification; section "M5b — this delivery")**, on top of **M4 (dashboard redesign + scrollbar; section "M4 — this delivery")**, on top of **M3 (names instead of IDs, verification history search; section "M3 — this delivery")**, on top of **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; in production)**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
 (no `.git` metadata in the upload, so no commit hash can be stated). Statuses: **COMPLETE** implemented and verified · **PARTIAL** implemented but
 incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evidence") · **BLOCKED** genuine external limitation · **NOT STARTED**.
 
@@ -8,6 +8,19 @@ incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evide
 *jsdom* = simulated browser. **Nothing has been verified against real Discord, the live game API, a real browser, or the production host.**
 
 > **ROADMAP v3 (approved):** three requirements were added after M1 (strict one-party / one-unit membership, optional Unverified-role removal, skill-point War / Eco / Hybrid). M1.1 and the probe M5a are in production; M2a is delivered; M2b, M3, M4, M5b, M5c are not implemented. The probe output UNBLOCKED M5b (skill data confirmed; the Prestige budget is the one open point): see `docs/ROADMAP.md` section 5.6. The owner's sync-result-embed request is placed in M2b (section 9). The complete updated roadmap, design, test plan, acceptance criteria and open questions are in **`docs/ROADMAP.md`**. New order: M1.1 → M2a → M2b → M3 → M4 → M5a → M5b → M5c. The skill-based classification (M5b) is **BLOCKED on data**: the API reference and the real profile samples contain no skill information.
+
+## M5c — this delivery (one integrated implementation)
+
+Full reference: `docs/M5C_FINAL.md`. Migrations **0017, 0018, 0019** (additive). Staff-visible ticket threads and linking on member join are **not** part of it and were not touched.
+
+| Item | Status |
+|---|---|
+| Party Treasurer / Council roles, Unit Owner (country-specific), government roles (real roster shape verified) | COMPLETE (mock + PGlite) |
+| Nickname sync (opt-in, off by default) | COMPLETE (mock + PGlite); needs Manage Nicknames when enabled |
+| Players management, Diagnostics, Admin review queue | COMPLETE (mock + PGlite) |
+| Profile card customisation + player messages | COMPLETE (mock) |
+| Arabic review (terminology, digits, status labels, RTL, regression test) | COMPLETE |
+| Real Discord, live sync, browser, PostgreSQL 16, production | **NOT VERIFIED** |
 
 ## M5b — this delivery (skill-point build classification)
 
@@ -252,7 +265,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 | API down / expired / wrong code / incomplete data / already linked handled | UNVERIFIED | mock tests |
 | Ticket UI (open, instructions + code, check, new code, close, panel, modal) AR/EN | UNVERIFIED | mock tests; discord.js adapters (`interactions.ts`, `main.ts`) **never run against real Discord** |
 | Dashboard: ticket channel setting + statistics + attempt history | UNVERIFIED | API tests (PGlite) + jsdom UI tests. Panel editor/publish: see Delivery A. |
-| Admin review of exceptional cases | PARTIAL | history table, `/force link` (never overrides a proven link), `/admin unlink` (server-level), operator script `scripts/recover-link.ts`. No interactive review queue. |
+| Admin review of exceptional cases | COMPLETE (mock + PGlite; awaiting owner deployment) | M5c: review queue (pending approvals + locked verification attempts) on the Players page; actions reuse approve / reject and the force-link path with all its safeguards; dismiss marker (migration 0019). See `docs/M5C_FINAL.md` |
 | Audit trail for attempts and admin actions | COMPLETE (code) | `verification.*`, `link.*` events |
 | Staff-visible ticket threads | NOT STARTED | decision: ephemeral tickets (docs/VERIFICATION.md) |
 | Linking on member join (privileged intent) | NOT STARTED | needs `GuildMembers` intent — your decision |
@@ -281,21 +294,21 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 | Item | Status | Notes |
 |---|---|---|
 | Trusted bot-administrator roles (bot + dashboard) | see Delivery B | implemented in Delivery B |
-| Nickname synchronisation | NOT STARTED | needs Manage Nicknames + hierarchy rules |
+| Nickname synchronisation | COMPLETE (mock + PGlite; awaiting owner deployment) | M5c: exact in-game username, opt-in (off by default), never truncated, skips members the bot cannot edit; migration 0018; needs Manage Nicknames when enabled |
 | Role reconciliation, manual (`/sync`) and scheduled sync, history | UNVERIFIED | durable scheduler + tests (mock/PGlite/PG16); never run on real Discord |
 | War / Economy / Hybrid build roles | COMPLETE (mock + PGlite; awaiting owner deployment) | M5b: skill-point 70 % rule (`core/src/builds.ts`), integer arithmetic, wiki cost schedule, budget `4 × (level − 1)`. **Prestige above 0 is unsupported by owner decision: `insufficient`, roles untouched.** Not verified against live data: run `scripts/preview-builds.mts` first. See `docs/M5B_BUILD_CLASSIFICATION.md` |
 | Military rank roles | UNVERIFIED | strong tests, never on real Discord |
-| Government office roles | UNVERIFIED | foreign-minister raw value unknown |
-| Party-specific roles (leader, member, Treasurer, Council) | PARTIAL | Treasurer/Council need the game's role value (admin enters it) |
-| Unit-specific roles (Member, Leader, **Owner**) | PARTIAL | per-unit Member/Leader exist; country-wide Owner exists (Delivery B); a per-unit Owner mapping does not |
+| Government office roles | COMPLETE | roster shape and `ministerForeignAffairs` verified live (2026-11-28); Congress separate; tests with the real shape (M5c) |
+| Party-specific roles (leader, member, Treasurer, Council) | COMPLETE (mock + PGlite) | M5c: country-wide Party Treasurer and Party Council Member from `party.role` (migration 0017); leader = President only; no Officer role |
+| Unit-specific roles (Member, Leader, **Owner**) | COMPLETE | owner decision: ONE general country-specific Unit Owner role (`country_unit_owner`), no per-unit owner roles; behaviour unchanged, tests added in M5c |
 
 ## Phase 5 — dashboard and management
 | Item | Status | Notes |
 |---|---|---|
-| Players management | PARTIAL | list, approve, force, unlink |
+| Players management | COMPLETE (mock + PGlite) | M5c: search, per-player "what the bot would do and why" (dry run), per-player re-sync |
 | Audit log UI | UNVERIFIED | |
-| Diagnostics | PARTIAL | basic |
-| Profile card improvements / designer / per-player messages | PARTIAL / NOT STARTED / NOT STARTED | embed exists; flag blocked; designer and messages not started |
+| Diagnostics | COMPLETE (mock + PGlite) | M5c: last sync, game API stats, missing / unmanageable roles, bot permissions, nickname outcomes |
+| Profile card improvements / customisation / per-player messages | COMPLETE (mock) | M5c: hidden sections, accent colour, footer, admin-written player messages (migration 0019), "Profile card" tab |
 
 ## Phase 6 — polish, security, deployment
 | Item | Status | Notes |

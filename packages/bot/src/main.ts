@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { Client, Events, GatewayIntentBits, REST, Routes } from 'discord.js';
 import { AonClient } from '@aon/client';
 import { createPgDb, migrate, recoverStaleJobs } from '@aon/db';
-import { syncGuild } from '@aon/sync';
+import { previewOneUser, syncGuild, syncOneUser } from '@aon/sync';
 import { buildApp, createDiscordBotRest, createDiscordOAuth, loadWebConfig } from '@aon/web';
 import { purgeExpiredSessions } from '@aon/db';
 import { buildCommands } from './commands.js';
@@ -67,6 +67,8 @@ async function main() {
       db, cfg: web, oauth: createDiscordOAuth({ clientId: web.clientId, clientSecret: web.clientSecret, redirectUri: web.redirectUri }),
       botRest: createDiscordBotRest({ botToken: web.botToken, clientId: web.clientId, log }), game,
       runSync: (guildId, actorId) => syncGuild({ db, game, discord, log }, { guildId, kind: 'all', requestedBy: actorId }),
+      syncUser: (guildId, userId) => syncOneUser({ db, game, discord, log }, guildId, userId),
+      explainUser: (guildId, userId) => previewOneUser({ db, game, discord, log }, guildId, userId),
       onUnlinked: async (guildId, userId, roleIds) => { const ok = await discord.assignableRoles(guildId); for (const r of roleIds) if (ok.has(r)) await discord.removeRole(guildId, userId, r, 'AoN role bot: account unlinked').catch(() => undefined); },
       panelPublisher, verificationLog: { sink: logSink, kick: vlog.kick }, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
     });

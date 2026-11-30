@@ -98,9 +98,9 @@
   }
 
   // ---------------------------------------------------------------- guild shell (sidebar nav, server switcher, page header)
-  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'admins', 'sync', 'audit', 'diag'];
-  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, admins: adminsPage, sync: syncPage, audit, diag };
-  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'admins']], ['nav_ops', ['sync', 'audit', 'diag']]];
+  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'card', 'admins', 'sync', 'audit', 'diag'];
+  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, card: cardPage, admins: adminsPage, sync: syncPage, audit, diag };
+  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'card', 'admins']], ['nav_ops', ['sync', 'audit', 'diag']]];
   const guildName = (g) => (state.guilds || []).find((x) => x.id === g)?.name || t('sw_unknown');
 
   function closeDrawer() {
@@ -466,36 +466,139 @@
 
   // ---------------------------------------------------------------- players
   async function players(g) {
-    const filter = el('select', {}, el('option', { value: '', text: t('filter_all') }), ['pending', 'verified', 'admin_linked', 'rejected', 'unlinked'].map((s) => el('option', { value: s, text: t(`st_${s}`) })));
-    const holder = el('div');
+    const filter = el('select', { 'aria-label': t('status') }, el('option', { value: '', text: t('filter_all') }), ['pending', 'verified', 'admin_linked', 'rejected', 'unlinked'].map((s) => el('option', { value: s, text: t(`st_${s}`) })));
+    const search = el('input', { type: 'search', maxlength: 60, placeholder: t('pl_search'), 'aria-label': t('pl_search'), id: 'pl-search' });
+    const holder = el('div'); const queueHolder = el('div', { id: 'review-queue' });
+    let seq = 0;
     async function load() {
-      const r = await api('GET', `/api/guilds/${g}/links${filter.value ? `?status=${filter.value}` : ''}`);
+      const my = ++seq; const q = search.value.trim();
+      const r = await api('GET', `/api/guilds/${g}/links?${[filter.value ? `status=${filter.value}` : '', q ? `q=${encodeURIComponent(q)}` : ''].filter(Boolean).join('&')}`);
+      if (my !== seq) return;                                  // a newer search is already running: drop this answer
       if (!r.ok) return holder.replaceChildren(el('p', { class: 'err', text: errText(r) }));
-      const act = async (path, label) => { const res = await api('POST', `/api/guilds/${g}/links/${path}`, {}); if (res.ok) { toast(label); load(); } else toast(errText(res), true); };
+      const act = async (path, label) => { const res = await api('POST', `/api/guilds/${g}/links/${path}`, {}); if (res.ok) { toast(label); load(); loadQueue(); } else toast(errText(res), true); };
       await loadNames(g, { user: r.data.links.map((l) => l.discordUserId), player: r.data.links.filter((l) => !l.username).map((l) => l.playerId) });
+      if (my !== seq) return;
       holder.replaceChildren(r.data.links.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('status'), t('pl_damage'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
         el('tbody', {}, r.data.links.map((l) => el('tr', {}, el('td', {}, nameNode(g, 'user', l.discordUserId)), el('td', {}, nameNode(g, 'player', l.playerId, l.username)),
           el('td', {}, badge(t(`st_${l.status}`), l.status === 'pending' ? 'warn' : l.status === 'rejected' || l.status === 'unlinked' ? 'bad' : 'ok'), ' ', badge(t(`pm_${l.method}`), l.method === 'self_direct' ? 'warn' : ''), l.conflict ? badge(t('conflict'), 'bad') : null),
           el('td', { text: fmtNum(l.lastDamage) }), el('td', { text: fmtDate(l.lastSyncedAt) }),
           el('td', {}, l.status === 'pending' ? [el('button', { class: 'btn primary', type: 'button', text: t('approve'), onclick: () => act(`${l.id}/approve`, t('approve')) }), el('button', { class: 'btn danger', type: 'button', text: t('reject'), onclick: () => act(`${l.id}/reject`, t('reject')) })]
-            : ['verified', 'admin_linked'].includes(l.status) ? el('button', { class: 'btn danger', type: 'button', text: t('unlink'), onclick: async () => { if (await confirmDialog(t('unlink'), `${l.username || l.playerId}`, true)) { const res = await api('POST', `/api/guilds/${g}/links/unlink`, { discordUserId: l.discordUserId }); if (res.ok) load(); else toast(errText(res), true); } } }) : null)))))) : el('div', { class: 'empty', text: t('pl_none') }));
+            : ['verified', 'admin_linked'].includes(l.status) ? [el('button', { class: 'btn', type: 'button', text: t('pl_details'), onclick: () => memberDialog(g, l, load) }), el('button', { class: 'btn danger', type: 'button', text: t('unlink'), onclick: async () => { if (await confirmDialog(t('unlink'), `${l.username || l.playerId}`, true)) { const res = await api('POST', `/api/guilds/${g}/links/unlink`, { discordUserId: l.discordUserId }); if (res.ok) load(); else toast(errText(res), true); } } })] : null)))))) : el('div', { class: 'empty', text: t('pl_none') }));
     }
+    let timer = null; search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 300); });
     filter.addEventListener('change', load); load();
+
+    /** Admin review queue: pending approvals and locked verification attempts. Hidden while there is nothing to review. */
+    async function loadQueue() {
+      const r = await api('GET', `/api/guilds/${g}/review-queue`);
+      if (!r.ok || !r.data.items.length) { queueHolder.replaceChildren(); return; }
+      await loadNames(g, { user: r.data.items.map((i) => i.discordUserId), player: r.data.items.filter((i) => !i.username).map((i) => i.playerId) });
+      const done = async (res, label) => { if (res.ok) { toast(label); loadQueue(); load(); } else toast(errText(res), true); };
+      queueHolder.replaceChildren(el('div', { class: 'card' }, el('h3', { text: t('rq_title', { n: fmtNum(r.data.items.length) }) }), el('p', { class: 'muted', text: t('rq_intro') }),
+        el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('rq_case'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
+          el('tbody', {}, r.data.items.map((i) => el('tr', {}, el('td', {}, nameNode(g, 'user', i.discordUserId)), el('td', {}, nameNode(g, 'player', i.playerId, i.username)),
+            el('td', {}, i.kind === 'pending_link' ? [badge(t('rq_pending'), 'warn'), i.conflict ? badge(t('conflict'), 'bad') : null] : [badge(t('rq_locked'), 'bad'), ' ', el('span', { class: 'muted', text: t('rq_checks', { n: fmtNum(i.checks ?? 0) }) })]),
+            el('td', { text: fmtDate(i.at) }),
+            el('td', {}, i.kind === 'pending_link'
+              ? [el('button', { class: 'btn primary', type: 'button', text: t('approve'), onclick: async () => done(await api('POST', `/api/guilds/${g}/links/${i.id}/approve`, {}), t('approve')) }), el('button', { class: 'btn danger', type: 'button', text: t('reject'), onclick: async () => done(await api('POST', `/api/guilds/${g}/links/${i.id}/reject`, {}), t('reject')) })]
+              : [el('button', { class: 'btn primary', type: 'button', text: t('rq_link'), onclick: async () => { if (await confirmDialog(t('rq_link'), t('rq_link_confirm', { name: i.username || i.playerId }))) done(await api('POST', `/api/guilds/${g}/review-queue/attempts/${i.id}/approve`, {}), t('saved')); } }),
+                el('button', { class: 'btn', type: 'button', text: t('rq_dismiss'), onclick: async () => done(await api('POST', `/api/guilds/${g}/review-queue/attempts/${i.id}/dismiss`, {}), t('rq_dismiss')) })])))))))); 
+    }
+    loadQueue();
+
     const fu = el('input', { class: 'wide', inputmode: 'numeric', maxlength: 25 }), fp = el('input', { class: 'wide', maxlength: 40 }), fr = el('input', { class: 'wide', maxlength: 200 }), fx = el('input', { type: 'checkbox' });
     const fb = el('button', { class: 'btn primary', type: 'button', text: t('force_btn'), onclick: async () => {
       const res = await api('POST', `/api/guilds/${g}/links/force`, { discordUserId: fu.value.trim(), playerName: fp.value.trim(), ...(fr.value.trim() ? { reason: fr.value.trim() } : {}), replace: fx.checked });
-      if (res.ok) { toast(t('saved')); load(); } else toast(errText(res), true);
+      if (res.ok) { toast(t('saved')); load(); loadQueue(); } else toast(errText(res), true);
     } });
-    return [el('div', { class: 'row' }, field(t('status'), filter)), holder,
+    return [queueHolder, el('div', { class: 'row' }, field(t('pl_search'), search), field(t('status'), filter)), holder,
       el('div', { class: 'card' }, el('h3', { text: t('force_t') }), el('div', { class: 'row' }, field(t('force_user'), fu), field(t('force_player'), fp), field(t('force_reason'), fr), el('label', {}, fx, ' ', t('force_replace')), fb))];
+  }
+
+  /** What the bot would do for ONE member and why (read-only), with a "Re-sync now" button (the real sync for this member only). */
+  async function memberDialog(g, l, reload) {
+    const body = el('div', {}, el('p', { class: 'muted', text: t('loading') }));
+    let close = () => {};
+    const ov = el('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('pl_explain_t') }, el('div', { class: 'dialog wide' }, el('h3', {}, t('pl_explain_t'), ' · ', el('bdi', { text: l.username || l.playerId })), body,
+      el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', text: t('close'), onclick: () => close() }))));
+    close = openModal(ov, () => {});
+    const roleLine = (id) => el('li', {}, nameNode(g, 'role', id));
+    const evidenceText = (e) => (e === 'qualifies' ? t('ev_qualifies') : e === 'not_qualifies' ? t('ev_not_qualifies') : t('ev_unknown'));
+    async function paint() {
+      const r = await api('GET', `/api/guilds/${g}/players/${l.discordUserId}/explain`);
+      if (!r.ok) { body.replaceChildren(el('p', { class: 'err', text: errText(r) })); return; }
+      const d = r.data; const pv = d.preview;
+      const ids = pv ? [...pv.add, ...pv.remove, ...pv.evaluations.map((e) => e.roleId)] : [];
+      await loadNames(g, { role: ids });
+      const resync = el('button', { class: 'btn primary', type: 'button', text: t('pl_resync'), onclick: async () => {
+        resync.disabled = true; const res = await api('POST', `/api/guilds/${g}/players/${l.discordUserId}/resync`, {}); resync.disabled = false;
+        if (!res.ok) { toast(errText(res), true); return; }
+        toast(t('pl_resynced', { added: fmtNum(res.data.added.length), removed: fmtNum(res.data.removed.length) })); await paint(); reload();
+      } });
+      const nick = pv && pv.nickname ? (pv.nickname.action === 'set' ? t('pl_nick_set', { nick: pv.nickname.nick }) : pv.nickname.action === 'skip' ? `${t('nk_skipped')}: ${reasonText(pv.nickname.why)}` : t('nk_unchanged')) : null;
+      const notes = [...(d.skipped || []).map((s) => ['skipped', s]), ...(d.blocked || []).map((s) => ['blocked', s])];
+      body.replaceChildren(
+        d.note ? el('p', { class: 'warn', text: reasonText(d.note) }) : null,
+        el('div', { class: 'row' }, el('div', {}, el('h4', { text: t('pl_will_add') }), pv && pv.add.length ? el('ul', {}, pv.add.map(roleLine)) : el('p', { class: 'muted', text: t('pl_nothing') })),
+          el('div', {}, el('h4', { text: t('pl_will_remove') }), pv && pv.remove.length ? el('ul', {}, pv.remove.map(roleLine)) : el('p', { class: 'muted', text: t('pl_nothing') }))),
+        nick ? el('p', {}, el('strong', { text: `${t('pl_nick')}: ` }), el('bdi', { text: nick })) : null,
+        pv && pv.evaluations.length ? el('div', { class: 'scroll' }, el('h4', { text: t('pl_why') }), el('table', {}, el('thead', {}, el('tr', {}, [t('pl_role'), t('pl_verdict'), t('pl_reason')].map((h) => el('th', { text: h })))),
+          el('tbody', {}, pv.evaluations.map((e) => el('tr', {}, el('td', {}, nameNode(g, 'role', e.roleId)), el('td', {}, badge(evidenceText(e.evidence), e.evidence === 'qualifies' ? 'ok' : e.evidence === 'unknown' ? 'warn' : '')), el('td', { text: reasonText(e.why) })))))) : null,
+        notes.length ? el('ul', {}, notes.map(([k, s]) => el('li', {}, el('span', { class: 'muted', text: `${k}: ` }), nameNode(g, 'role', s.roleId), ` — ${reasonText(s.why)}`))) : null,
+        el('div', { class: 'row' }, resync));
+    }
+    await paint();
+  }
+
+  // ---------------------------------------------------------------- profile card (visible sections, accent colour, footer, player messages)
+  const CARD_FIELDS = ['country', 'level', 'build', 'rank', 'damage', 'damagePeriods', 'offices', 'party', 'unit', 'activity'];
+  async function cardPage(g) {
+    const r = await api('GET', `/api/guilds/${g}/profile-card`);
+    if (!r.ok) return [el('p', { class: 'err', text: errText(r) })];
+    const s = r.data.settings;
+    const boxes = CARD_FIELDS.map((f) => { const cb = el('input', { type: 'checkbox', id: `cf-${f}`, checked: !s.hidden.includes(f) }); return [f, cb]; });
+    const useDefault = el('input', { type: 'checkbox', id: 'cd-accent-default', checked: s.accent === null });
+    const color = el('input', { type: 'color', id: 'cd-accent', value: `#${(s.accent ?? 0xe9b949).toString(16).padStart(6, '0')}`, 'aria-label': t('cd_accent') });
+    const footer = el('input', { class: 'wide', maxlength: 100, id: 'cd-footer', value: s.footer || '', placeholder: t('cd_footer_ph') });
+    const syncColor = () => { color.disabled = useDefault.checked; }; useDefault.addEventListener('change', syncColor); syncColor();
+    const save = el('button', { class: 'btn primary', type: 'button', text: t('save'), onclick: async () => {
+      const res = await api('PUT', `/api/guilds/${g}/profile-card`, { hidden: boxes.filter(([, cb]) => !cb.checked).map(([f]) => f), accent: useDefault.checked ? null : parseInt(color.value.slice(1), 16), footer: footer.value.trim() || null });
+      toast(res.ok ? t('cd_saved') : errText(res), !res.ok);
+    } });
+    const msgHolder = el('div', { id: 'cd-messages' });
+    const mp = el('input', { class: 'wide', maxlength: 40, id: 'cd-msg-player', 'aria-label': t('cd_msg_player') }), mt = el('input', { class: 'wide', maxlength: 200, id: 'cd-msg-text', 'aria-label': t('cd_msg_text') });
+    async function loadMessages() {
+      const m = await api('GET', `/api/guilds/${g}/profile-card`);
+      if (!m.ok) return msgHolder.replaceChildren(el('p', { class: 'err', text: errText(m) }));
+      const list = m.data.messages;
+      msgHolder.replaceChildren(list.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_player'), t('cd_msg_text'), t('pl_sync'), ''].map((h) => el('th', { text: h })))),
+        el('tbody', {}, list.map((x) => el('tr', {}, el('td', {}, el('bdi', { text: x.username || x.playerId })), el('td', {}, el('bdi', { text: x.message })), el('td', { text: fmtDate(x.updatedAt) }),
+          el('td', {}, el('button', { class: 'btn danger', type: 'button', text: t('cd_msg_remove'), onclick: async () => { const d = await api('DELETE', `/api/guilds/${g}/profile-card/messages/${encodeURIComponent(x.playerId)}`); if (d.ok) loadMessages(); else toast(errText(d), true); } }))))))) : el('div', { class: 'empty', text: t('cd_msg_none') }));
+    }
+    loadMessages();
+    const add = el('button', { class: 'btn primary', type: 'button', text: t('cd_msg_add'), onclick: async () => {
+      const res = await api('PUT', `/api/guilds/${g}/profile-card/messages`, { playerName: mp.value.trim(), message: mt.value });
+      if (res.ok) { mp.value = ''; mt.value = ''; toast(t('saved')); loadMessages(); } else toast(errText(res), true);
+    } });
+    return [el('div', { class: 'card' }, el('h3', { text: t('cd_title') }), el('p', { class: 'muted', text: t('cd_intro') }),
+        el('h4', { text: t('cd_fields_t') }), el('div', { class: 'checks' }, boxes.map(([f, cb]) => el('label', {}, cb, ' ', t(`cf_${f}`)))),
+        el('div', { class: 'row' }, field(t('cd_accent'), el('div', { class: 'row' }, color, el('label', {}, useDefault, ' ', t('cd_accent_default')))), field(t('cd_footer'), footer)),
+        el('p', { class: 'muted hint', text: t('cd_footer_hint') }), save),
+      el('div', { class: 'card' }, el('h3', { text: t('cd_msgs_t') }), el('p', { class: 'muted', text: t('cd_msgs_intro') }), msgHolder,
+        el('div', { class: 'row' }, field(t('cd_msg_player'), mp), field(t('cd_msg_text'), mt), add))];
   }
 
   // ---------------------------------------------------------------- sync (schedule + status + Sync now)
   const reasonText = (code) => {
     const m = /^(roster|citizens|profile|lookup)_(error|rate_limited|not_found|incomplete|missing)$/.exec(code);
     if (m) return `${t(`src_${m[1]}`)}: ${t(`rs_api_${m[2]}`)}`;
+    const bi = /^build_insufficient:(.+)$/.exec(code); if (bi) { const kk = `rs_b_${bi[1]}`; const vv = t(kk); return `${t('rs_build_insufficient')}: ${vv === kk ? bi[1] : vv}`; }
     const k = `rs_${String(code).replace(/^discord_error:.*/, 'x')}`; const v = t(k); return v === k ? String(code) : v;
   };
+  const nicknameList = (map) => el('div', {}, el('h4', { text: t('nk_t') }), el('ul', {}, Object.entries(map).sort((x, y) => y[1] - x[1]).map(([c, n]) => {
+    const [act, ...rest] = c.split(':'); const why = rest.join(':');
+    return el('li', { text: `${act === 'set' ? t('nk_set') : act === 'unchanged' ? t('nk_unchanged') : act === 'failed' ? t('nk_failed') : t('nk_skipped')}${why ? `: ${reasonText(why)}` : ''} × ${fmtNum(n)}` });
+  })));
   const reasonList = (title, map) => {
     const rows = Object.entries(map || {}).sort((x, y) => y[1] - x[1]);
     return el('div', {}, el('h4', { text: title }), rows.length ? el('ul', {}, rows.map(([c, n]) => el('li', { text: `${reasonText(c)} × ${fmtNum(n)}` }))) : el('p', { class: 'muted', text: t('sy_nothing') }));
@@ -521,9 +624,9 @@
         el('span', { text: t('sy_last_success') }), el('span', { text: ok ? fmtDate(ok.finishedAt || ok.createdAt) : t('sy_never') }),
         el('span', { text: t('sy_next') }), el('span', { text: d.enabled && d.nextSyncAt ? fmtDate(d.nextSyncAt) : t('sy_next_off') }),
         el('span', { text: t('sy_state') }), el('span', {}, badge(d.running ? t('sy_state_running') : t('sy_state_idle'), d.running ? 'warn' : 'ok')),
-        el('span', { text: t('sy_last_result') }), el('span', {}, last ? [badge(last.status, last.status === 'succeeded' ? 'ok' : last.status === 'failed' ? 'bad' : 'warn'), ' ', t('sy_roles_summary', { added: fmtNum(c.rolesAdded ?? 0), removed: fmtNum(c.rolesRemoved ?? 0), processed: fmtNum(c.processed ?? 0), total: fmtNum(c.total ?? 0), skipped: fmtNum(c.skipped ?? 0), failed: fmtNum(c.failed ?? 0) })] : t('sy_never')),
+        el('span', { text: t('sy_last_result') }), el('span', {}, last ? [badge(jobStatus(last.status), last.status === 'succeeded' ? 'ok' : last.status === 'failed' ? 'bad' : 'warn'), ' ', t('sy_roles_summary', { added: fmtNum(c.rolesAdded ?? 0), removed: fmtNum(c.rolesRemoved ?? 0), processed: fmtNum(c.processed ?? 0), total: fmtNum(c.total ?? 0), skipped: fmtNum(c.skipped ?? 0), failed: fmtNum(c.failed ?? 0) })] : t('sy_never')),
         last && last.error ? [el('span', { text: t('sy_errors_t') }), el('span', { class: 'err', text: last.error })] : null),
-        last ? el('div', { class: 'card', id: 'sync-details' }, el('p', { class: 'muted', text: t('sy_keep_note') }), reasonList(t('sy_skipped_t'), det.skippedReasons), reasonList(t('sy_blocked_t'), det.blockedReasons), reasonList(t('sy_lookups_t'), det.lookupFailures),
+        last ? el('div', { class: 'card', id: 'sync-details' }, el('p', { class: 'muted', text: t('sy_keep_note') }), reasonList(t('sy_skipped_t'), det.skippedReasons), reasonList(t('sy_blocked_t'), det.blockedReasons), reasonList(t('sy_lookups_t'), det.lookupFailures), det.nicknames ? nicknameList(det.nicknames) : null,
           (det.errors && det.errors.length) ? el('div', {}, el('h4', { text: t('sy_errors_t') }), el('ul', {}, det.errors.map((e) => el('li', {}, nameNode(g, 'user', e.discordUserId), `: ${reasonText(e.note)}`)))) : null) : null);
       if (jobs.ok) jobsHolder.replaceChildren(jobs.data.jobs.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('status'), '', ''].map((h) => el('th', { text: h })))),
         el('tbody', {}, jobs.data.jobs.map((j) => el('tr', {}, el('td', { text: fmtDate(j.createdAt) }), el('td', {}, badge(j.status === 'running' ? t('sy_running') : j.status, j.status === 'succeeded' ? 'ok' : j.status === 'failed' ? 'bad' : 'warn'), ' ', badge(j.kind)),
@@ -534,7 +637,23 @@
     cancelBtn.addEventListener('click', async () => { const res = await api('POST', `/api/guilds/${g}/sync/cancel`, {}); if (!res.ok) toast(errText(res), true); load(); });
     load();
     return [el('div', { class: 'card' }, el('h3', { text: t('sy_schedule_t') }), el('div', { class: 'row' }, el('label', {}, auto, ' ', t('sy_auto')), field(t('sy_interval'), interval), saveSchedule)),
+      nicknameCard(g),
       el('div', { class: 'row' }, startBtn, cancelBtn), holder, jobsHolder];
+  }
+
+  /** Opt-in nickname sync (off by default): the Discord nickname becomes the exact in-game username. */
+  function nicknameCard(g) {
+    const cb = el('input', { type: 'checkbox', id: 'nick-sync' }); const note = el('p', { class: 'muted hint', id: 'nick-note' });
+    const save = el('button', { class: 'btn primary', type: 'button', text: t('save'), onclick: async () => {
+      const res = await api('PUT', `/api/guilds/${g}/settings`, { nicknameSyncEnabled: cb.checked });
+      toast(res.ok ? t('nk_saved') : errText(res), !res.ok);
+    } });
+    (async () => {
+      const [s, d] = await Promise.all([api('GET', `/api/guilds/${g}/settings`), api('GET', `/api/guilds/${g}/diagnostics`)]);
+      if (s.ok) cb.checked = s.data.settings.nicknameSyncEnabled === true;
+      if (d.ok && d.data.nickname && d.data.nickname.botCanManageNicknames === false) note.textContent = t('nk_need_perm');
+    })();
+    return el('div', { class: 'card', id: 'nickname-card' }, el('h3', { text: t('nk_t') }), el('p', { class: 'muted', text: t('nk_intro') }), el('div', { class: 'row' }, el('label', {}, cb, ' ', t('nk_enable')), save), note);
   }
 
   // ---------------------------------------------------------------- audit
@@ -826,7 +945,7 @@
 
 
   // ---------------------------------------------------------------- country roles: proxy countries + country-wide party/unit identity roles
-  const IDENTITY_UI = [['id_parties', ['country_party_president']], ['id_units', ['country_unit_leader', 'country_unit_owner']]];   // shared roles only; membership roles are per party / unit
+  const IDENTITY_UI = [['id_parties', ['country_party_president', 'country_party_treasurer', 'country_party_council']], ['id_units', ['country_unit_leader', 'country_unit_owner']]];   // shared roles only; membership roles are per party / unit
   async function proxyPage(g) {
     const [px, idr, rl, st, er] = await Promise.all([api('GET', `/api/guilds/${g}/proxy-countries`), api('GET', `/api/guilds/${g}/identity-roles`), api('GET', `/api/guilds/${g}/roles`), api('GET', `/api/guilds/${g}/settings`), api('GET', `/api/guilds/${g}/entity-roles`)]);
     if (!px.ok) return [el('p', { class: 'err', role: 'alert', text: errText(px) })];
@@ -936,7 +1055,27 @@
     if (!r.ok) return [el('p', { class: 'err', text: errText(r) })];
     const st = (v) => (v === null || v === undefined ? badge(t('dg_unknown')) : v ? badge(t('dg_ok'), 'ok') : badge(t('dg_down'), 'bad'));
     return [el('div', { class: 'card kv' }, el('span', { text: t('dg_db') }), st(r.data.database), el('span', { text: t('dg_discord') }), st(r.data.discord), el('span', { text: t('dg_api') }),
-      r.data.gameApi ? el('span', { text: Object.entries(r.data.gameApi).map(([k, v]) => `${k}: ${v ?? '—'}`).join(' · ') }) : badge(t('dg_unknown'))), shapeProbeCard(g)];
+      r.data.gameApi ? el('span', { text: Object.entries(r.data.gameApi).map(([k, v]) => `${k}: ${v ?? '—'}`).join(' · ') }) : badge(t('dg_unknown'))), await diagExtra(g, r.data), shapeProbeCard(g)];
+  }
+
+  /** M5c diagnostics: last sync, role problems, bot permissions and the nickname state. */
+  async function diagExtra(g, d) {
+    const ls = d.lastSync; const probs = d.roles.problems; const perms = d.botPermissions;
+    await loadNames(g, { role: probs.map((p) => p.roleId) });
+    const yn = (v) => (v === null || v === undefined ? badge(t('dg_unknown')) : v ? badge(t('dg_ok'), 'ok') : badge(t('dg_down'), 'bad'));
+    return el('div', { id: 'diag-extra' },
+      el('div', { class: 'card kv', id: 'diag-lastsync' }, el('h3', { text: t('dg_lastsync') }),
+        ls ? [el('span', { text: t('status') }), el('span', {}, badge(jobStatus(ls.status), ls.status === 'succeeded' ? 'ok' : ls.status === 'failed' ? 'bad' : 'warn')), el('span', { text: t('au_when') }), el('span', { text: fmtDate(ls.finishedAt || ls.startedAt) }),
+          el('span', { text: t('sy_roles_summary', { added: fmtNum(ls.counts.rolesAdded ?? 0), removed: fmtNum(ls.counts.rolesRemoved ?? 0), processed: fmtNum(ls.counts.processed ?? 0), total: fmtNum(ls.counts.total ?? 0), skipped: fmtNum(ls.counts.skipped ?? 0), failed: fmtNum(ls.counts.failed ?? 0) }) }),
+          ls.error ? el('span', { class: 'err', text: ls.error }) : null] : el('span', { class: 'muted', text: t('sy_never') })),
+      el('div', { class: 'card', id: 'diag-roles' }, el('h3', { text: t('dg_roles_t') }),
+        !d.roles.discordAvailable ? el('p', { class: 'warn', text: t('dg_roles_unavailable') })
+          : probs.length ? el('ul', {}, probs.map((p) => el('li', {}, nameNode(g, 'role', p.roleId), ' — ', badge(t(p.status === 'missing_in_discord' ? 'bs_missing_in_discord' : 'bs_unmanageable'), 'bad'), p.reason ? ` (${t(`r_${p.reason}`) === `r_${p.reason}` ? p.reason : t(`r_${p.reason}`)})` : '')))
+          : el('p', { class: 'ok', text: t('dg_roles_ok', { n: fmtNum(d.roles.checked) }) })),
+      el('div', { class: 'card kv', id: 'diag-perms' }, el('h3', { text: t('dg_perms_t') }), el('span', { text: t('dg_perm_roles') }), yn(perms ? perms.manageRoles : null), el('span', { text: t('dg_perm_nick') }), yn(perms ? perms.manageNicknames : null),
+        el('span', { text: t('nk_t') }), el('span', { text: d.nickname.enabled ? t('dg_nick_on') : t('dg_nick_off') }),
+        d.nickname.enabled && d.nickname.botCanManageNicknames === false ? el('p', { class: 'warn', text: t('nk_need_perm') }) : null,
+        d.nickname.lastRun ? nicknameList(d.nickname.lastRun) : null));
   }
 
   /** Read-only API data probe: which fields does the game expose for my linked account? Shape only, no personal values. */
