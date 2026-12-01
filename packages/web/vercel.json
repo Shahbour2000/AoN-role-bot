@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "outputDirectory": "public",
+  "installCommand": "echo \"Static frontend: no dependency installation required\"",
   "rewrites": [
     {
       "source": "/api/:path*",
