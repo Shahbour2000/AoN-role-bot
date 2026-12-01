@@ -156,7 +156,7 @@ describe('dashboard UI against the real backend (jsdom)', () => {
     p.win.location.hash = `#/g/${G1}/players`;
     await waitFor(() => p.$$('tbody tr').some((r) => r.textContent!.includes('<script>')), 'player row');
     expect(p.$$('script').filter((x) => !x.hasAttribute('src'))).toHaveLength(0);   // no inline script was ever created
-    expect(p.$$('script[src]')).toHaveLength(4);                                  // only the page's own four files (i18n, common, picker, app)
+    expect(p.$$('script[src]').map((s) => s.getAttribute('src'))).toEqual(['/static/i18n.js', '/static/common.js', '/static/picker.js', '/static/app.js', '/static/vendor/gsap.min.js', '/static/motion.js']);   // the page's four own files + the two deferred, self-hosted motion files
   });
   it('mappings: add through the form, appears in the table; delete removes it', async () => {
     const { c, l } = await setup(); const p = await openApp(c, l, `#/g/${G1}/roles`);

@@ -137,5 +137,9 @@ describe('names instead of ids on the other pages', () => {
     const { c, l } = await boot(); await updateGuildSettings(c.db, G1, { verification_channel_id: '699999' } as never, null);
     const p = await open(c, l, `#/g/${G1}/verify`); await waitFor(() => p.$('#vf-channel'), 'select'); const o = [...(p.$('#vf-channel') as HTMLSelectElement).options].find((x) => x.value === '699999')!; expect(o.textContent).toBe('Deleted channel (699999)');
   });
-  it('the dashboard still loads exactly the four shipped scripts', () => { expect((read('app.html').match(/<script /g) ?? []).length).toBe(4); });
+  it('the dashboard loads exactly the four page scripts plus the two deferred motion scripts (GSAP, motion.js), all self-hosted', () => {
+    const srcs = [...read('app.html').matchAll(/<script src="([^"]+)"([^>]*)>/g)].map((m) => m[1]);
+    expect(srcs).toEqual(['/static/i18n.js', '/static/common.js', '/static/picker.js', '/static/app.js', '/static/vendor/gsap.min.js', '/static/motion.js']);
+    expect((read('app.html').match(/<script /g) ?? []).length).toBe(6);
+  });
 });

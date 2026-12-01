@@ -1,5 +1,21 @@
 # Changelog
 
+## Redesign v2 — complete dashboard + landing redesign (frontend only)
+No migration, no API change, no backend behaviour change. The only server-side edit is two entries in the static MIME map (`.woff2`, `.txt`) so the self-hosted fonts and their licence are served correctly.
+**Added**
+- New design system (`app.css` rewritten): tokens, components, shell, page patterns, landing, responsive, scrollbar. One dark theme, logical properties only (Arabic RTL and English LTR from the same rules), no inline styles, no remote assets.
+- Self-hosted **IBM Plex Sans Arabic** (Arabic + Latin, 4 weights, OFL licence included) and **GSAP 3.15.1 + ScrollTrigger** (`public/vendor`, no-charge standard licence).
+- `motion.js`: optional GSAP layer (page entrance, dialog / toast / menu entrances, landing scroll reveal). Absent GSAP or `prefers-reduced-motion` ⇒ no animation, nothing breaks; transform + opacity only; no inline styles left behind.
+- Data presentation helpers in `common.js`: unified `fmtDate`, `fmtRel`, `fmtCompact`, `timeNode`, `numNode`, copyable technical-ID chips (`idChip`), automatic table labelling for the phone card layout.
+- Topbar breadcrumb (server › page) and per-page document title.
+**Changed**
+- Sidebar, topbar, page heads, stat tiles, cards, tables, forms, switches, dialogs (bottom sheets on phones), toasts, pickers, verification panel editor, landing page.
+- Tables become labelled cards below 641 px. Job status / kind show localized labels; game-API counters on Diagnostics are labelled rows; the API data probe is collapsed under Diagnostics; raw IDs appear only as a discreet copy chip (or in full when a name cannot be resolved).
+- Landing: asymmetric hero, anchor navigation, scroll reveal; the duplicate "Dashboard" button is hidden when signed in.
+**Tests**
+- New `test/redesign-ui.test.ts` (11). Updated: `m3-ui` and `ui` (script list now includes the two deferred motion scripts), `m4-ui` (CSS layer markers).
+**Unchanged:** backend, database, authentication, Discord / game integration, sync and role logic, M5b / M5c behaviour.
+
 ## M5c — party roles, nickname sync, players / diagnostics / review queue, profile card, Arabic review
 Migrations **0017** (country-wide Party Treasurer / Council role kinds), **0018** (`guilds.nickname_sync_enabled`, default false), **0019** (`verification_attempts.review_dismissed_at`, `guilds.profile_card_settings`, table `profile_card_messages`). All additive.
 **Added**

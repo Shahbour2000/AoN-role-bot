@@ -56,7 +56,7 @@ const SESSION_COOKIE = 'aon_session';
 const OAUTH_COOKIE = 'aon_oauth';
 const SNOWFLAKE = /^\d{5,25}$/;
 const GAME_ID = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
-const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json' };
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 function limiter(max: number, windowMs: number, now: () => number) {
   const hits = new Map<string, { n: number; reset: number }>();

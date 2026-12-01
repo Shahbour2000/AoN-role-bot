@@ -1,5 +1,6 @@
 (() => {
-  const { t, el, icon, paintIcons, getLang, fmtNum, fmtDate } = window.AON;
+  const { t, el, icon, paintIcons, getLang, fmtNum, fmtDate, fmtCompact, timeNode, numNode, idChip } = window.AON;
+  const motion = () => window.AON.motion || null;           // GSAP enhancement (motion.js): optional, every call site works without it
   const root = document.getElementById('root');
   const state = { csrf: '', user: null, guilds: null };
   let renderToken = 0;
@@ -25,7 +26,7 @@
   };
   function toast(msg, bad = false) {
     document.querySelectorAll('.toast').forEach((n) => n.remove());
-    const n = el('div', { class: `toast${bad ? ' bad' : ''}`, role: 'status', text: msg }); document.body.append(n); setTimeout(() => n.remove(), 4000);
+    const n = el('div', { class: `toast${bad ? ' bad' : ''}`, role: 'status' }, icon(bad ? 'alert' : 'check'), el('span', { text: msg })); document.body.append(n); setTimeout(() => n.remove(), bad ? 6000 : 4000);
   }
   // Modal helper: keeps Tab inside the dialog, Escape cancels, focus returns to where it was.
   function openModal(ov, onCancel, focusEl) {
@@ -46,7 +47,7 @@
       let close = () => {}; const done = (v) => { close(); resolve(v); };
       const ov = el('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
         el('div', { class: 'dialog' }, el('h3', { text: title }), el('p', { class: 'muted', text }),
-          el('div', { class: 'row' }, el('button', { class: `btn ${danger ? 'danger' : 'primary'}`, type: 'button', text: t('confirm'), onclick: () => done(true) }), el('button', { class: 'btn', type: 'button', text: t('cancel'), onclick: () => done(false) }))));
+          el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', text: t('cancel'), onclick: () => done(false) }), el('button', { class: `btn ${danger ? 'danger' : 'primary'}`, type: 'button', text: t('confirm'), onclick: () => done(true) }))));
       close = openModal(ov, () => resolve(false));
     });
   }
@@ -78,11 +79,11 @@
   async function route() {
     const token = ++renderToken; const r = parseRoute();
     closeDrawer(); loading();
-    if (!r.guild) { renderNav(null); renderSwitcher(null); }
+    if (!r.guild) { renderNav(null); renderSwitcher(null); renderCrumbs(null); }
     let view;
     try { view = r.guild ? await guildShell(r.guild, r.tab, token) : await guildList(token); }
     catch (e) { console.error('dashboard render failed', e); view = [failPanel(t('error_generic'), route)]; }
-    if (token === renderToken && view) root.replaceChildren(...view.filter(keep));
+    if (token === renderToken && view) { root.replaceChildren(...view.filter(keep)); if (!r.guild) motion()?.pageIn(root, { quiet: false }); }
   }
 
   // ---------------------------------------------------------------- guild list
@@ -93,7 +94,8 @@
     const gs = res.data.guilds; state.guilds = gs;
     return [el('div', { class: 'page-head' }, el('h2', { text: t('pick_server') }), el('p', { text: t('pd_pick') })),
       gs.length ? el('div', { class: 'grid' }, gs.map((g) => el('div', { class: 'card' },
-        el('h3', {}, icon('server'), ' ', el('bdi', { text: g.name })), g.installed ? badge(t('manage'), 'ok') : badge(t('not_installed'), 'warn'), g.access === 'trusted' ? badge(t('ad_level_trusted')) : null,
+        el('div', { class: 'srv-card' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, icon('server')), el('h3', {}, el('bdi', { text: g.name }))),
+        el('div', { class: 'srv-meta' }, g.installed ? badge(t('manage'), 'ok') : badge(t('not_installed'), 'warn'), g.access === 'trusted' ? badge(t('ad_level_trusted')) : null),
         el('div', { class: 'row' }, g.installed ? el('a', { class: 'btn primary', href: `#/g/${g.id}/overview`, text: t('manage') }) : el('a', { class: 'btn', href: g.inviteUrl, text: t('install') }))))) : el('div', { class: 'empty', text: t('no_servers') })];
   }
 
@@ -103,6 +105,13 @@
   const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'card', 'admins']], ['nav_ops', ['sync', 'audit', 'diag']]];
   const guildName = (g) => (state.guilds || []).find((x) => x.id === g)?.name || t('sw_unknown');
 
+  /** Topbar breadcrumb: server › page. On phones only the page title stays (see CSS). */
+  function renderCrumbs(g, tab) {
+    const box = document.getElementById('crumbs'); if (!box) return;
+    if (!g) { box.replaceChildren(el('strong', { text: t('pick_server') })); document.title = `${t('pick_server')} · ${t('app_name')}`; return; }
+    box.replaceChildren(el('a', { href: `#/g/${g}/overview` }, el('bdi', { text: guildName(g) })), icon('back'), el('strong', { text: t(`tab_${tab}`) }));
+    document.title = `${t(`tab_${tab}`)} · ${t('app_name')}`;
+  }
   function closeDrawer() {
     document.getElementById('sidebar').classList.remove('open'); document.getElementById('scrim').classList.remove('show');
     const mt = document.getElementById('menu-toggle'); mt.setAttribute('aria-expanded', 'false'); mt.setAttribute('aria-label', t('menu_open'));
@@ -125,6 +134,7 @@
       menu.addEventListener('click', () => toggle(false));
       box.replaceChildren(btn, menu);
       const eb = document.querySelector('.page-head .eyebrow bdi'); if (eb) eb.textContent = guildName(g);   // names arrive after the first paint
+      const cb = document.querySelector('#crumbs a bdi'); if (cb) cb.textContent = guildName(g);
     };
     draw();
     if (!state.guilds) { const r = await api('GET', '/api/guilds'); if (r.ok) { state.guilds = r.data.guilds; draw(); } }
@@ -167,16 +177,17 @@
   async function guildShell(g, tab, token) {
     if (!PAGES[tab]) tab = 'overview';
     const snap = pendingSnap; pendingSnap = null;
-    renderNav(g, tab); renderSwitcher(g, tab);
+    renderNav(g, tab); renderSwitcher(g, tab); renderCrumbs(g, tab);
     const content = el('div', { id: 'tab-content' });
     const head = el('div', { class: 'page-head' }, el('div', { class: 'eyebrow' }, icon('server'), el('bdi', { text: guildName(g) })), el('h2', {}, icon(tab), el('span', { text: t(`tab_${tab}`) })), el('p', { text: t(`pd_${tab}`) }));
-    queueMicrotask(async () => { if (token !== renderToken) return; let n; try { n = await PAGES[tab](g, content); } catch (e) { console.error('page render failed', e); n = [failPanel(t('error_generic'), route)]; } if (token === renderToken && n) { content.replaceChildren(...n.filter(keep)); paintIcons(content); restoreState(content, snap); } });
+    queueMicrotask(async () => { if (token !== renderToken) return; let n; try { n = await PAGES[tab](g, content); } catch (e) { console.error('page render failed', e); n = [failPanel(t('error_generic'), route)]; } if (token === renderToken && n) { content.replaceChildren(...n.filter(keep)); paintIcons(content); restoreState(content, snap); motion()?.pageIn(content, { quiet: !!snap }); } });
     content.replaceChildren(el('div', { class: 'skeleton' }), el('div', { class: 'skeleton' }));
     return [head, content];
   }
 
   // ---------------------------------------------------------------- overview
   const jobStatus = (st) => { const k = `js_${st}`; const v = t(k); return v === k ? String(st) : v; };
+  const jobKind = (k) => { const key = `jk_${k}`; const v = t(key); return v === key ? String(k) : v; };
   // ---------------------------------------------------------------- names instead of ids (M3)
   // A person reads names. Identifiers stay in the data and in tooltips; when a name cannot be resolved the page says so (deleted / unknown / unavailable) and shows the id.
   const NAME_CAT = { user: 'users', player: 'players', role: 'roles', channel: 'channels', country: 'countries', party: 'parties', unit: 'units' };
@@ -200,7 +211,7 @@
   function nameNodeOf(kind, id, r) {
     if (!id) return el('span', { class: 'muted', text: '—' });
     if (r && r.state === 'ok' && r.name) return el('span', { class: 'nm', title: id }, el('bdi', { text: r.name }), r.sub ? el('small', { class: 'nm-sub', dir: 'ltr', text: ` @${r.sub}` }) : null);
-    return el('span', { class: 'nm nm-fallback', title: id }, el('bdi', { text: r && r.state === 'missing' ? t(NAME_FALLBACK[kind]) : t('nm_unavailable') }), ' ', el('code', { class: 'nm-id', dir: 'ltr', text: id }));
+    return el('span', { class: 'nm nm-fallback' }, el('bdi', { text: r && r.state === 'missing' ? t(NAME_FALLBACK[kind]) : t('nm_unavailable') }), idChip(id, { full: true }));
   }
   const nameNode = (g, kind, id, known) => nameNodeOf(kind, id, known ? { state: 'ok', name: known } : nameCache.get(nameKey(g, kind, id)));
   /** A role from the list the page already loaded: absent from a successfully loaded list = deleted. */
@@ -219,10 +230,10 @@
     return [el('div', { class: 'stats' },
       stat('link', t('ov_active'), fmtNum(d.links.active)),
       stat('players', t('ov_pending'), fmtNum(d.links.pending)),
-      stat('sync', t('ov_lastjob'), job ? `${jobStatus(job.status)} · ${fmtDate(job.finishedAt || job.createdAt)}` : t('ov_none'), true),
-      stat('clock', t('sy_next'), d.settings && d.settings.autoSyncEnabled ? `${fmtDate(d.settings.nextSyncAt)} · ${t(`sy_every_${d.settings.syncIntervalHours}`)}` : t('sy_next_off'), true)),
-      d.warnings.length ? el('div', { class: 'card' }, el('h3', { text: t('ov_warnings') }), el('ul', {}, d.warnings.map((w) => el('li', { text: t(`w_${w}`) })))) : null,
-      el('div', { class: 'card' }, el('h3', { text: t('ov_recent') }), d.recentAudit.length ? el('ul', {}, d.recentAudit.map((e) => el('li', { text: `${fmtDate(e.createdAt)} · ${actionLabel(e.action)}` }))) : el('p', { class: 'muted', text: t('ov_none') }))];
+      el('div', { class: 'card stat' }, el('h3', {}, icon('sync'), ' ', t('ov_lastjob')), job ? el('p', { class: 'small' }, badge(jobStatus(job.status), job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'bad' : 'warn'), ' ', timeNode(job.finishedAt || job.createdAt)) : el('p', { class: 'small', text: t('ov_none') })),
+      el('div', { class: 'card stat' }, el('h3', {}, icon('clock'), ' ', t('sy_next')), el('p', { class: 'small' }, d.settings && d.settings.autoSyncEnabled ? [timeNode(d.settings.nextSyncAt, { absolute: true }), el('span', { class: 'muted', text: ` · ${t(`sy_every_${d.settings.syncIntervalHours}`)}` })] : t('sy_next_off')))),
+      el('div', { class: 'card' }, el('h3', {}, icon('alert'), ' ', t('ov_warnings')), d.warnings.length ? el('ul', { class: 'signals' }, d.warnings.map((w) => el('li', {}, icon('alert'), el('span', { text: t(`w_${w}`) })))) : el('p', { class: 'all-good' }, icon('check'), el('span', { text: t('ov_all_good') }))),
+      el('div', { class: 'card' }, el('h3', {}, icon('audit'), ' ', t('ov_recent')), d.recentAudit.length ? el('ul', { class: 'timeline' }, d.recentAudit.map((e) => el('li', {}, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: actionLabel(e.action) }), timeNode(e.createdAt)))) : el('p', { class: 'muted', text: t('ov_none') }))];
   }
 
   // ---------------------------------------------------------------- setup (settings)
@@ -336,7 +347,7 @@
     await loadNames(g, { party: m.data.mappings.filter((x) => refKind(x) === 'party').map((x) => x.gameRef), unit: m.data.mappings.filter((x) => refKind(x) === 'unit').map((x) => x.gameRef), country: m.data.mappings.filter((x) => refKind(x) === 'country').map((x) => x.gameRef) });
     const rankRoles = new Set(rk.ok ? rk.data.ranks.map((r) => r.discordRoleId).filter(Boolean) : []);
     const job = st.ok ? (st.data.lastSuccess || st.data.lastJob) : null; const seen = (job && job.details && job.details.seenRoles) || { party: {}, unit: {}, governmentUnknown: [] };
-    const body = el('tbody', {}, m.data.mappings.map((x) => el('tr', {}, el('td', { text: t(`k_${x.kind}`) }), el('td', {}, refKind(x) ? nameNode(g, refKind(x), x.gameRef) : x.gameRef ? el('span', { text: x.gameRef }) : el('span', { class: 'muted', text: '—' })), el('td', {}, roleNode(names, x.discordRoleId)),
+    const body = el('tbody', {}, m.data.mappings.map((x) => el('tr', {}, el('td', { text: t(`k_${x.kind}`) }), el('td', {}, refKind(x) ? nameNode(g, refKind(x), x.gameRef) : x.gameRef ? el('code', { class: 'val-chip', text: x.gameRef }) : el('span', { class: 'muted', text: '—' })), el('td', {}, roleNode(names, x.discordRoleId)),
       el('td', {}, el('button', { class: 'btn danger', type: 'button', text: t('remove'), onclick: async () => { const res = await api('DELETE', `/api/guilds/${g}/mappings/${x.id}`); if (res.ok) route(); else toast(errText(res), true); } })))));
     const kind = el('select', { id: 'map-kind' }, KIND_GROUPS.map(([gl, ks]) => [gl, allowed ? ks.filter((k) => allowed.has(k)) : ks]).filter(([, ks]) => ks.length).map(([gl, ks]) => el('optgroup', { label: t(gl) }, ks.map((k) => el('option', { value: k, text: t(`k_${k}`) })))));
     const ref = el('input', { class: 'wide', maxlength: 80, id: 'map-ref' }); const role = roleSelect(roles, '', false, rankRoles);
@@ -432,9 +443,9 @@
         const on = el('input', { type: 'checkbox', checked: r.enabled, 'aria-label': t('rk_on'), onchange: (e) => { r.enabled = e.target.checked; refresh(); } });
         // Moving a rank swaps positions but the damage thresholds stay in their slots, so the ladder is always consistent.
         const swap = (j) => { const o = list[j]; [r.order, o.order] = [o.order, r.order]; [r.minDamage, o.minDamage] = [o.minDamage, r.minDamage]; build(); };
-        return el('tr', { 'data-key': r.key }, el('td', { text: String(i + 1) }), el('td', {}, nameAr), el('td', {}, nameEn), el('td', {}, dmg, el('div', { class: 'muted', text: fmtNum(r.minDamage) })), el('td', {}, role, el('div', { class: 'muted hint' })), el('td', {}, on),
-          el('td', {}, el('button', { class: 'btn', type: 'button', text: '↑', title: t('rk_up'), 'aria-label': t('rk_up'), disabled: i === 0, onclick: () => swap(i - 1) }), el('button', { class: 'btn', type: 'button', text: '↓', title: t('rk_down'), 'aria-label': t('rk_down'), disabled: i === list.length - 1, onclick: () => swap(i + 1) }),
-            el('button', { class: 'btn danger', type: 'button', text: '✕', title: t('remove'), 'aria-label': t('remove'), onclick: async () => { if (!(await confirmDialog(t('rk_delete_t'), t('rk_delete_d'), true))) return; ranks = ranks.filter((x) => x.key !== r.key); build(); } })),
+        return el('tr', { 'data-key': r.key }, el('td', { class: 'idx', text: String(i + 1) }), el('td', {}, nameAr), el('td', {}, nameEn), el('td', {}, dmg, el('div', { class: 'muted', text: fmtNum(r.minDamage) })), el('td', {}, role, el('div', { class: 'muted hint' })), el('td', {}, on),
+          el('td', {}, el('button', { class: 'btn icon-only sm', type: 'button', title: t('rk_up'), 'aria-label': t('rk_up'), disabled: i === 0, onclick: () => swap(i - 1) }, icon('up')), el('button', { class: 'btn icon-only sm', type: 'button', title: t('rk_down'), 'aria-label': t('rk_down'), disabled: i === list.length - 1, onclick: () => swap(i + 1) }, icon('down')),
+            el('button', { class: 'btn danger icon-only sm', type: 'button', title: t('remove'), 'aria-label': t('remove'), onclick: async () => { if (!(await confirmDialog(t('rk_delete_t'), t('rk_delete_d'), true))) return; ranks = ranks.filter((x) => x.key !== r.key); build(); } }, icon('close'))),
           el('td', { class: 'errs' }));
       }));
       refresh();
@@ -479,9 +490,9 @@
       await loadNames(g, { user: r.data.links.map((l) => l.discordUserId), player: r.data.links.filter((l) => !l.username).map((l) => l.playerId) });
       if (my !== seq) return;
       holder.replaceChildren(r.data.links.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('status'), t('pl_damage'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
-        el('tbody', {}, r.data.links.map((l) => el('tr', {}, el('td', {}, nameNode(g, 'user', l.discordUserId)), el('td', {}, nameNode(g, 'player', l.playerId, l.username)),
+        el('tbody', {}, r.data.links.map((l) => el('tr', {}, el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'user', l.discordUserId), idChip(l.discordUserId, { compact: true }))), el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'player', l.playerId, l.username), idChip(l.playerId, { compact: true }))),
           el('td', {}, badge(t(`st_${l.status}`), l.status === 'pending' ? 'warn' : l.status === 'rejected' || l.status === 'unlinked' ? 'bad' : 'ok'), ' ', badge(t(`pm_${l.method}`), l.method === 'self_direct' ? 'warn' : ''), l.conflict ? badge(t('conflict'), 'bad') : null),
-          el('td', { text: fmtNum(l.lastDamage) }), el('td', { text: fmtDate(l.lastSyncedAt) }),
+          el('td', {}, l.lastDamage === null || l.lastDamage === undefined ? el('span', { class: 'muted', text: '—' }) : numNode(l.lastDamage)), el('td', {}, timeNode(l.lastSyncedAt)),
           el('td', {}, l.status === 'pending' ? [el('button', { class: 'btn primary', type: 'button', text: t('approve'), onclick: () => act(`${l.id}/approve`, t('approve')) }), el('button', { class: 'btn danger', type: 'button', text: t('reject'), onclick: () => act(`${l.id}/reject`, t('reject')) })]
             : ['verified', 'admin_linked'].includes(l.status) ? [el('button', { class: 'btn', type: 'button', text: t('pl_details'), onclick: () => memberDialog(g, l, load) }), el('button', { class: 'btn danger', type: 'button', text: t('unlink'), onclick: async () => { if (await confirmDialog(t('unlink'), `${l.username || l.playerId}`, true)) { const res = await api('POST', `/api/guilds/${g}/links/unlink`, { discordUserId: l.discordUserId }); if (res.ok) load(); else toast(errText(res), true); } } })] : null)))))) : el('div', { class: 'empty', text: t('pl_none') }));
     }
@@ -498,7 +509,7 @@
         el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('rq_case'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
           el('tbody', {}, r.data.items.map((i) => el('tr', {}, el('td', {}, nameNode(g, 'user', i.discordUserId)), el('td', {}, nameNode(g, 'player', i.playerId, i.username)),
             el('td', {}, i.kind === 'pending_link' ? [badge(t('rq_pending'), 'warn'), i.conflict ? badge(t('conflict'), 'bad') : null] : [badge(t('rq_locked'), 'bad'), ' ', el('span', { class: 'muted', text: t('rq_checks', { n: fmtNum(i.checks ?? 0) }) })]),
-            el('td', { text: fmtDate(i.at) }),
+            el('td', {}, timeNode(i.at)),
             el('td', {}, i.kind === 'pending_link'
               ? [el('button', { class: 'btn primary', type: 'button', text: t('approve'), onclick: async () => done(await api('POST', `/api/guilds/${g}/links/${i.id}/approve`, {}), t('approve')) }), el('button', { class: 'btn danger', type: 'button', text: t('reject'), onclick: async () => done(await api('POST', `/api/guilds/${g}/links/${i.id}/reject`, {}), t('reject')) })]
               : [el('button', { class: 'btn primary', type: 'button', text: t('rq_link'), onclick: async () => { if (await confirmDialog(t('rq_link'), t('rq_link_confirm', { name: i.username || i.playerId }))) done(await api('POST', `/api/guilds/${g}/review-queue/attempts/${i.id}/approve`, {}), t('saved')); } }),
@@ -629,14 +640,14 @@
         last ? el('div', { class: 'card', id: 'sync-details' }, el('p', { class: 'muted', text: t('sy_keep_note') }), reasonList(t('sy_skipped_t'), det.skippedReasons), reasonList(t('sy_blocked_t'), det.blockedReasons), reasonList(t('sy_lookups_t'), det.lookupFailures), det.nicknames ? nicknameList(det.nicknames) : null,
           (det.errors && det.errors.length) ? el('div', {}, el('h4', { text: t('sy_errors_t') }), el('ul', {}, det.errors.map((e) => el('li', {}, nameNode(g, 'user', e.discordUserId), `: ${reasonText(e.note)}`)))) : null) : null);
       if (jobs.ok) jobsHolder.replaceChildren(jobs.data.jobs.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('status'), '', ''].map((h) => el('th', { text: h })))),
-        el('tbody', {}, jobs.data.jobs.map((j) => el('tr', {}, el('td', { text: fmtDate(j.createdAt) }), el('td', {}, badge(j.status === 'running' ? t('sy_running') : j.status, j.status === 'succeeded' ? 'ok' : j.status === 'failed' ? 'bad' : 'warn'), ' ', badge(j.kind)),
+        el('tbody', {}, jobs.data.jobs.map((j) => el('tr', {}, el('td', {}, timeNode(j.createdAt, { absolute: true })), el('td', {}, badge(j.status === 'running' ? t('sy_running') : jobStatus(j.status), j.status === 'succeeded' ? 'ok' : j.status === 'failed' ? 'bad' : 'warn'), ' ', el('span', { class: 'muted', text: jobKind(j.kind) })),
           el('td', { text: j.counts && j.counts.total !== undefined ? t('sy_counts', { processed: j.counts.processed ?? 0, total: j.counts.total, updated: j.counts.updated ?? 0, failed: j.counts.failed ?? 0 }) : '' }), el('td', { class: 'muted', text: j.error || '' })))))) : el('div', { class: 'empty', text: t('sy_none') }));
       clearTimeout(timer); if (d.running && container.isConnected) timer = setTimeout(load, 3000);
     }
     startBtn.addEventListener('click', async () => { const res = await api('POST', `/api/guilds/${g}/sync`, {}); toast(res.ok ? t('sy_started') : res.data.error === 'already_running' ? t('sy_already') : errText(res), !res.ok); setTimeout(load, 500); });
     cancelBtn.addEventListener('click', async () => { const res = await api('POST', `/api/guilds/${g}/sync/cancel`, {}); if (!res.ok) toast(errText(res), true); load(); });
     load();
-    return [el('div', { class: 'card' }, el('h3', { text: t('sy_schedule_t') }), el('div', { class: 'row' }, el('label', {}, auto, ' ', t('sy_auto')), field(t('sy_interval'), interval), saveSchedule)),
+    return [el('div', { class: 'card' }, el('h3', { text: t('sy_schedule_t') }), el('div', { class: 'row' }, el('label', { class: 'check' }, auto, ' ', t('sy_auto')), field(t('sy_interval'), interval), saveSchedule)),
       nicknameCard(g),
       el('div', { class: 'row' }, startBtn, cancelBtn), holder, jobsHolder];
   }
@@ -653,7 +664,7 @@
       if (s.ok) cb.checked = s.data.settings.nicknameSyncEnabled === true;
       if (d.ok && d.data.nickname && d.data.nickname.botCanManageNicknames === false) note.textContent = t('nk_need_perm');
     })();
-    return el('div', { class: 'card', id: 'nickname-card' }, el('h3', { text: t('nk_t') }), el('p', { class: 'muted', text: t('nk_intro') }), el('div', { class: 'row' }, el('label', {}, cb, ' ', t('nk_enable')), save), note);
+    return el('div', { class: 'card', id: 'nickname-card' }, el('h3', { text: t('nk_t') }), el('p', { class: 'muted', text: t('nk_intro') }), el('div', { class: 'row' }, el('label', { class: 'check' }, cb, ' ', t('nk_enable')), save), note);
   }
 
   // ---------------------------------------------------------------- audit
@@ -665,8 +676,8 @@
       const want = { user: r.data.events.map((e) => e.actor).filter(Boolean) };
       for (const e of r.data.events) { const k = AUDIT_NAME_KIND[e.targetKind]; if (k && e.target) (want[k] = want[k] || []).push(e.target); }
       await loadNames(g, want);
-      tbody.append(...r.data.events.map((e) => el('tr', {}, el('td', { text: fmtDate(e.createdAt) }), el('td', {}, e.actor ? nameNode(g, 'user', e.actor) : el('span', { text: t('au_system') })),
-        el('td', { title: e.action, text: actionLabel(e.action) }), el('td', {}, AUDIT_NAME_KIND[e.targetKind] && e.target ? nameNode(g, AUDIT_NAME_KIND[e.targetKind], e.target) : el('span', { text: e.target || '' })))));
+      tbody.append(...r.data.events.map((e) => el('tr', {}, el('td', {}, timeNode(e.createdAt)), el('td', {}, e.actor ? nameNode(g, 'user', e.actor) : el('span', { text: t('au_system') })),
+        el('td', { title: e.action, text: actionLabel(e.action) }), el('td', {}, AUDIT_NAME_KIND[e.targetKind] && e.target ? nameNode(g, AUDIT_NAME_KIND[e.targetKind], e.target) : e.target ? idChip(e.target) : el('span', { class: 'muted', text: '—' })))));
       cursor = r.data.nextBefore; more.hidden = r.data.events.length < 50;
     }
     more.addEventListener('click', load); await load();
@@ -730,7 +741,7 @@
       if (!r.ok) { status.className = 'err'; status.textContent = r.data && r.data.error === 'validation' ? t('vh_bad_filter') : errText(r); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }
       if (!Array.isArray(r.data.items)) { status.className = 'err'; status.textContent = t('error_generic'); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }       // a malformed 200 must not end in an unhandled rejection
       const names = r.data.names || {}; for (const [id, v] of Object.entries(names.users || {})) nameCache.set(nameKey(g, 'user', id), v);
-      const rows = r.data.items.map((it) => el('tr', {}, el('td', { text: fmtDate(it.createdAt) }), el('td', {}, badge(t(`vh_k_${it.kind}`), it.kind === 'locked' ? 'bad' : it.kind === 'verified' ? 'ok' : '')),
+      const rows = r.data.items.map((it) => el('tr', {}, el('td', {}, timeNode(it.createdAt)), el('td', {}, badge(t(`vh_k_${it.kind}`), it.kind === 'locked' ? 'bad' : it.kind === 'verified' ? 'ok' : '')),
         el('td', {}, userNode(it, names)), el('td', {}, playerNode(it)), el('td', {}, result(it)), el('td', {}, delivery(it.delivery)),
         el('td', {}, el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', text: t('vh_details'), onclick: () => openDetail(it) }),
           it.discordUserId ? el('button', { class: 'btn', type: 'button', text: t('vh_member_history'), onclick: () => { const nm = it.discordDisplayName || it.discordUsername || (names.users && names.users[it.discordUserId] && names.users[it.discordUserId].name); setMember(it.discordUserId, nm); run(); } }) : null))));
@@ -768,7 +779,7 @@
     } });
     const legacy = d.linkedMembers.byMethod.legacy_unverified ?? 0;
     await loadNames(g, { user: d.recent.map((a) => a.discordUserId) });
-    const rows = d.recent.map((a) => el('tr', {}, el('td', { text: fmtDate(a.createdAt) }), el('td', {}, nameNode(g, 'user', a.discordUserId)), el('td', {}, nameNode(g, 'player', a.playerId, a.playerUsername)),
+    const rows = d.recent.map((a) => el('tr', {}, el('td', {}, timeNode(a.createdAt)), el('td', {}, nameNode(g, 'user', a.discordUserId)), el('td', {}, nameNode(g, 'player', a.playerId, a.playerUsername)),
       el('td', {}, badge(t(`vf_s_${a.status}`), a.status === 'verified' ? 'ok' : a.status === 'pending' ? '' : 'bad')), el('td', { text: fmtNum(a.checkCount) }), el('td', { text: a.lastResult ? t(`vf_r_${a.lastResult}`) : '' })));
     return [
       el('div', { class: 'stats' }, kpi('check', t('vf_verified'), n('verified')), kpi('clock', t('vf_pending'), n('pending')), kpi('close', t('vf_failed'), fmtNum((d.last30d.expired ?? 0) + (d.last30d.cancelled ?? 0) + (d.last30d.locked ?? 0))), kpi('link', t('vf_linked'), fmtNum(d.linkedMembers.total))),
@@ -1055,7 +1066,19 @@
     if (!r.ok) return [el('p', { class: 'err', text: errText(r) })];
     const st = (v) => (v === null || v === undefined ? badge(t('dg_unknown')) : v ? badge(t('dg_ok'), 'ok') : badge(t('dg_down'), 'bad'));
     return [el('div', { class: 'card kv' }, el('span', { text: t('dg_db') }), st(r.data.database), el('span', { text: t('dg_discord') }), st(r.data.discord), el('span', { text: t('dg_api') }),
-      r.data.gameApi ? el('span', { text: Object.entries(r.data.gameApi).map(([k, v]) => `${k}: ${v ?? '—'}`).join(' · ') }) : badge(t('dg_unknown'))), await diagExtra(g, r.data), shapeProbeCard(g)];
+      r.data.gameApi ? gameApiStats(r.data.gameApi) : badge(t('dg_unknown'))), await diagExtra(g, r.data), shapeProbeCard(g)];
+  }
+
+  /** The game client's counters as labelled rows (no raw field names, timestamps formatted, nothing blocked shown as a sentence). */
+  function gameApiStats(m) {
+    const rows = [];
+    for (const [k, v] of Object.entries(m)) {
+      const label = t(`dg_gs_${k}`); if (label === `dg_gs_${k}`) continue;                    // an unknown counter is not shown raw
+      const when = k === 'lastSuccessAt' || k === 'blockedUntil';
+      const val = when ? (v ? timeNode(v, { absolute: true }) : el('span', { class: 'muted', text: k === 'blockedUntil' ? t('dg_gs_notBlocked') : '—' })) : numNode(v);
+      rows.push(el('div', {}, el('dt', { text: label }), el('dd', {}, val)));
+    }
+    return rows.length ? el('dl', { class: 'stat-list' }, rows) : badge(t('dg_unknown'));
   }
 
   /** M5c diagnostics: last sync, role problems, bot permissions and the nickname state. */
@@ -1096,7 +1119,7 @@
       dl.addEventListener('click', async () => { try { await navigator.clipboard.writeText(JSON.stringify(r.data, null, 2)); toast(t('probe_copied')); } catch { toast(t('probe_copy_failed'), true); } });
       out.replaceChildren(part('profile', r.data.profile), part('stats', r.data.stats), dl);
     });
-    return el('div', { class: 'card', id: 'probe-card' }, el('h3', { text: t('probe_title') }), el('p', { class: 'muted', text: t('probe_intro') }), btn, out);
+    return el('details', { class: 'adv', id: 'probe-card' }, el('summary', {}, icon('diag'), el('h3', { text: t('probe_title') })), el('p', { class: 'muted', text: t('probe_intro') }), btn, out);
   }
 
   // ---------------------------------------------------------------- boot
@@ -1107,7 +1130,8 @@
     if (me.status === 401) { location.assign('/auth/login'); return; }
     if (!me.ok || !j || !j.user) { root.replaceChildren(failPanel(t(me.status >= 500 ? 'e_server' : 'error_generic'), () => location.reload())); return; }
     state.user = j.user; state.csrf = j.csrfToken;
-    document.getElementById('who').textContent = j.user.username;
+    const who = document.getElementById('who'); who.textContent = j.user.username; who.title = j.user.username;
+    window.AON.watchTables(root);
     const lo = document.getElementById('logout'); lo.hidden = false;
     lo.addEventListener('click', async () => { await api('POST', '/auth/logout', {}); location.assign('/'); });
     paintIcons();

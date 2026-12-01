@@ -11,7 +11,7 @@
     } catch { /* keep the login fallback */ }
     try {
       const me = await get('/api/session');
-      if (me.ok) { const b = $('login-btn'); b.href = '/app'; b.dataset.i18n = 'open_dashboard'; b.textContent = t('open_dashboard'); }
+      if (me.ok) { const b = $('login-btn'); b.href = '/app'; b.dataset.i18n = 'open_dashboard'; b.textContent = t('open_dashboard'); const od = $('open-dashboard'); if (od) od.hidden = true; }
     } catch { /* anonymous */ }
   });
 })();

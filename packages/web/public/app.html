@@ -7,6 +7,8 @@
   <link rel="icon" href="/static/brand/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/brand/favicon-32.png">
   <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">
+  <link rel="preload" href="/static/fonts/plex-arabic-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/plex-latin-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -20,10 +22,11 @@
     </aside>
     <div class="scrim" id="scrim"></div>
     <div class="main-col">
-      <header class="topbar">
+      <header class="topbar" id="topbar">
         <button class="btn icon-only menu-toggle" id="menu-toggle" type="button" aria-controls="sidebar" aria-expanded="false" data-icon="menu" data-i18n-aria="menu_open"></button>
+        <nav class="crumbs" id="crumbs" data-i18n-aria="nav_aria"></nav>
         <span class="grow"></span>
-        <span class="who" id="who"></span>
+        <span class="who" id="who" title=""></span>
         <button class="btn" id="lang-toggle" type="button"></button>
         <button class="btn" id="logout" type="button" data-icon="logout" hidden><span data-i18n="logout"></span></button>
       </header>
@@ -33,5 +36,6 @@
   </div>
   <noscript><p class="content">JavaScript is required.</p></noscript>
   <script src="/static/i18n.js"></script><script src="/static/common.js"></script><script src="/static/picker.js"></script><script src="/static/app.js"></script>
+  <script src="/static/vendor/gsap.min.js" defer></script><script src="/static/motion.js" defer></script>
 </body>
 </html>

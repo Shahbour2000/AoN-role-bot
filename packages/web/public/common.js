@@ -46,6 +46,14 @@
     chevron: ['M6 9l6 6 6-6'],
     back: ['M15 6l-6 6 6 6'],
     dot: ['M12 12h.01'],
+    copy: ['M9 9h10v10H9z', 'M5 15V5h10'],
+    alert: ['M12 3l10 18H2z', 'M12 10v5', 'M12 18h.01'],
+    info: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 11v5', 'M12 8h.01'],
+    search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20 20l-4-4'],
+    up: ['M12 19V5', 'M6 11l6-6 6 6'],
+    down: ['M12 5v14', 'M6 13l6 6 6-6'],
+    external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5H5V6h5'],
+    crown: ['M3 8l4 4 5-7 5 7 4-4-2 11H5z'],
   };
   ICONS.proxy = ICONS.flag; ICONS.admins = ICONS.shield;          // new dashboard pages reuse existing glyphs
   const SVG = 'http://www.w3.org/2000/svg';
@@ -69,9 +77,63 @@
     document.title = t('app_name');
   };
   const setLang = (l) => { lang = l === 'en' ? 'en' : 'ar'; store.set('aon_lang', lang); applyLang(); };
-  const fmtNum = (n) => (n === null || n === undefined ? '—' : Number(n).toLocaleString(lang === 'ar' ? 'ar-u-nu-latn' : 'en-US'));
-  const fmtDate = (d) => (d ? new Date(d).toLocaleString(lang === 'ar' ? 'ar-u-nu-latn' : 'en-US') : '—');
-  window.AON = { t, el, icon, paintIcons, applyLang, setLang, getLang: () => lang, fmtNum, fmtDate };
+  const locale = () => (lang === 'ar' ? 'ar-u-nu-latn' : 'en-US');
+  const fmtNum = (n) => (n === null || n === undefined || Number.isNaN(Number(n)) ? '—' : Number(n).toLocaleString(locale()));
+  /** 1.2M / 3.4K style for big counters; the exact value belongs in a title (see numNode). */
+  const fmtCompact = (n) => (n === null || n === undefined || Number.isNaN(Number(n)) ? '—' : Math.abs(Number(n)) < 10000 ? fmtNum(n) : new Intl.NumberFormat(locale(), { notation: 'compact', maximumFractionDigits: 1 }).format(Number(n)));
+  const validDate = (d) => { const x = d instanceof Date ? d : new Date(d); return Number.isNaN(x.getTime()) ? null : x; };
+  /** One date format everywhere: "30 Nov 2026, 14:05" (local time, Latin digits in both languages). */
+  const fmtDate = (d) => { const x = d ? validDate(d) : null; return x ? new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(x) : '—'; };
+  const fmtDay = (d) => { const x = d ? validDate(d) : null; return x ? new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short', year: 'numeric' }).format(x) : '—'; };
+  /** "5 minutes ago" within a week, the plain date beyond; null for unknown. */
+  const fmtRel = (d, now = Date.now()) => {
+    const x = d ? validDate(d) : null; if (!x) return '—';
+    const diff = (x.getTime() - now) / 1000; const abs = Math.abs(diff);
+    if (abs > 7 * 86400) return fmtDay(x);
+    const rtf = new Intl.RelativeTimeFormat(locale(), { numeric: 'auto' });
+    if (abs < 45) return rtf.format(0, 'second');
+    if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute');
+    if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour');
+    return rtf.format(Math.round(diff / 86400), 'day');
+  };
+  /** <time> with the relative text and the exact date in the tooltip. */
+  const timeNode = (d, opts = {}) => { const x = d ? validDate(d) : null; if (!x) return el('span', { class: 'muted', text: '—' }); return el('time', { datetime: x.toISOString(), title: fmtDate(x), text: opts.absolute ? fmtDate(x) : fmtRel(x) }); };
+  const numNode = (n) => el('span', { class: 'num', title: fmtNum(n), text: fmtCompact(n) });
+
+  // ---- technical identifiers: never the main text. A discreet chip that copies the value (the title shows it in full).
+  const copyText = async (text) => {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* fall through */ }
+    try { const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.className = 'sr-only'; document.body.append(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return !!ok; } catch { return false; }
+  };
+  const shortId = (id) => { const s = String(id); return s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s; };
+  const idChip = (id, opts = {}) => {
+    if (!id) return el('span', { class: 'muted', text: '—' });
+    const label = t('copy_id'); const txt = el('span', { class: 'id-text', dir: 'ltr', text: opts.full ? String(id) : shortId(id) });
+    const b = el('button', { class: `id-chip${opts.compact ? ' compact' : ''}`, type: 'button', title: `${label}: ${id}`, 'aria-label': `${label}: ${id}` }, icon('copy'), opts.compact ? el('span', { class: 'sr-only', text: label }) : txt);
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation(); const ok = await copyText(String(id));
+      b.classList.toggle('copied', ok); b.title = ok ? t('copied') : label; const svg = b.querySelector('svg'); if (svg) svg.replaceWith(icon(ok ? 'check' : 'copy'));
+      setTimeout(() => { b.classList.remove('copied'); const s2 = b.querySelector('svg'); if (s2) s2.replaceWith(icon('copy')); b.title = `${label}: ${id}`; }, 1400);
+    });
+    return b;
+  };
+
+  // ---- tables: every header text becomes the label of its cells, so the phone layout (stacked cards) can show it.
+  const labelTables = (rootEl = document) => {
+    rootEl.querySelectorAll('.scroll > table').forEach((tb) => {
+      const heads = [...tb.querySelectorAll('thead th')].map((h) => h.textContent.trim()); if (!heads.length) return;
+      tb.classList.add('stack');
+      tb.querySelectorAll('tbody tr').forEach((tr) => [...tr.children].forEach((td, i) => { const h = heads[i]; if (h && td.getAttribute('data-label') !== h) td.setAttribute('data-label', h); else if (!h && td.hasAttribute('data-label')) td.removeAttribute('data-label'); }));
+    });
+  };
+  const watchTables = (target) => {
+    if (!target || typeof MutationObserver === 'undefined') return;
+    let queued = false;
+    new MutationObserver(() => { if (queued) return; queued = true; (window.requestAnimationFrame || setTimeout)(() => { queued = false; labelTables(target); }); }).observe(target, { childList: true, subtree: true });
+    labelTables(target);
+  };
+
+  window.AON = { t, el, icon, paintIcons, applyLang, setLang, getLang: () => lang, fmtNum, fmtCompact, fmtDate, fmtDay, fmtRel, timeNode, numNode, idChip, copyText, labelTables, watchTables };
   document.addEventListener('DOMContentLoaded', () => {
     applyLang(); paintIcons();
     // 'aon:lang-before' lets a page capture unsaved input first; a switch itself never saves anything.

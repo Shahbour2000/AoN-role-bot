@@ -7,11 +7,14 @@
   <link rel="icon" href="/static/brand/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/brand/favicon-32.png">
   <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">
+  <link rel="preload" href="/static/fonts/plex-arabic-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/plex-latin-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
   <header class="l-top">
     <a class="brand" href="/"><img src="/static/brand/mark-64.png" srcset="/static/brand/mark-128.png 2x" width="34" height="34" alt=""><span data-i18n="app_name"></span></a>
+    <nav class="l-nav" aria-label="AoN Role Bot"><a class="btn ghost" href="#feat-h" data-i18n="feat_h"></a><a class="btn ghost" href="#how-h" data-i18n="how_t"></a><a class="btn ghost" href="#faq-h" data-i18n="faq_h"></a></nav>
     <span class="grow"></span>
     <button class="btn" id="lang-toggle" type="button"></button>
     <a class="btn" id="open-dashboard" href="/app" data-i18n="open_dashboard"></a>
@@ -20,15 +23,17 @@
   <main class="l-wrap">
     <div class="callout warn" id="login-error" role="alert" hidden data-i18n="error_generic"></div>
     <section class="hero">
-      <img class="hero-logo" src="/static/brand/logo-full-256.webp" srcset="/static/brand/logo-full-512.webp 2x" width="168" height="168" alt="AoN Role Bot">
-      <div><span class="badge ok" data-i18n="hero_badge"></span></div>
-      <h1 data-i18n="hero_title"></h1>
-      <p data-i18n="hero_text"></p>
-      <div class="cta">
-        <a class="btn primary" id="add-bot" href="/auth/login" data-i18n="add_bot"></a>
-        <a class="btn" href="/app" data-i18n="open_dashboard"></a>
+      <div class="hero-copy">
+        <span class="badge ok" data-i18n="hero_badge"></span>
+        <h1 data-i18n="hero_title"></h1>
+        <p data-i18n="hero_text"></p>
+        <div class="cta">
+          <a class="btn primary lg" id="add-bot" href="/auth/login" data-i18n="add_bot"></a>
+          <a class="btn lg" href="/app" data-i18n="open_dashboard"></a>
+        </div>
+        <div class="chips"><span class="badge" data-i18n="chip_1"></span><span class="badge" data-i18n="chip_2"></span><span class="badge" data-i18n="chip_3"></span></div>
       </div>
-      <div class="chips"><span class="badge" data-i18n="chip_1"></span><span class="badge" data-i18n="chip_2"></span><span class="badge" data-i18n="chip_3"></span></div>
+      <img class="hero-logo" src="/static/brand/logo-full-512.webp" srcset="/static/brand/logo-full-256.webp 256w, /static/brand/logo-full-512.webp 512w, /static/brand/logo-full-1024.webp 1024w" sizes="(max-width: 1023px) 200px, 340px" width="340" height="340" alt="AoN Role Bot">
     </section>
     <section class="section" aria-labelledby="feat-h">
       <h2 id="feat-h" data-i18n="feat_h"></h2><p class="lead" data-i18n="feat_lead"></p>
@@ -43,7 +48,7 @@
     </section>
     <section class="section" aria-labelledby="lt-h">
       <h2 id="lt-h" data-i18n="lt_h"></h2><p class="lead" data-i18n="lt_lead"></p>
-      <div class="grid">
+      <div class="grid cols3">
         <article class="card feature"><span class="ico" data-icon="flag"></span><h3 data-i18n="lt_country"></h3><p class="muted" data-i18n="lt_country_d"></p></article>
         <article class="card feature"><span class="ico" data-icon="users"></span><h3 data-i18n="lt_party"></h3><p class="muted" data-i18n="lt_party_d"></p></article>
         <article class="card feature"><span class="ico" data-icon="shield"></span><h3 data-i18n="lt_unit"></h3><p class="muted" data-i18n="lt_unit_d"></p></article>
@@ -70,11 +75,12 @@
     </section>
     <section class="final-cta">
       <h2 data-i18n="cta_h"></h2><p class="muted" data-i18n="cta_lead"></p>
-      <div class="cta"><a class="btn primary" id="add-bot-2" href="/auth/login" data-i18n="add_bot"></a><a class="btn" href="/app" data-i18n="open_dashboard"></a></div>
+      <div class="cta"><a class="btn primary lg" id="add-bot-2" href="/auth/login" data-i18n="add_bot"></a><a class="btn lg" href="/app" data-i18n="open_dashboard"></a></div>
     </section>
   </main>
   <footer class="footer"><span class="credit">Developed by AbuDujana</span><span data-i18n="footer_note"></span></footer>
   <noscript><p class="l-wrap">JavaScript is required.</p></noscript>
   <script src="/static/i18n.js"></script><script src="/static/common.js"></script><script src="/static/landing.js"></script>
+  <script src="/static/vendor/gsap.min.js" defer></script><script src="/static/vendor/ScrollTrigger.min.js" defer></script><script src="/static/motion.js" defer></script>
 </body>
 </html>

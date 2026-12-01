@@ -8,15 +8,16 @@ import { describe, expect, it } from 'vitest';
 const PUB = join(__dirname, '..', 'public');
 const read = (f: string) => readFileSync(join(PUB, f), 'utf8');
 const css = read('app.css');
-const M4 = css.slice(css.indexOf('M4: dashboard redesign'));
-const SB = M4.slice(M4.indexOf('8 scrollbar (dark'), M4.indexOf('9 shell */'));
+// Redesign v2 replaced the M4 layer: the whole stylesheet is the design system now, and its last section holds the scrollbar rules.
+const M4 = css;
+const SB = css.slice(css.indexOf('/* ------------------------------------------------------------------ 8 scrollbar'));
 
 describe('M4 scrollbar', () => {
   it('has a dark, thin, themed scrollbar through the standard properties for every element', () => {
     expect(M4.length).toBeGreaterThan(1000);
     expect(css).toMatch(/\*\s*\{\s*scrollbar-width:\s*thin;\s*scrollbar-color:\s*var\(--sb-thumb\)\s+var\(--sb-track\);\s*\}/);
     expect(css).toMatch(/--sb-thumb:\s*#[0-9a-f]{6}/i); expect(css).toMatch(/--sb-thumb-hover:\s*#[0-9a-f]{6}/i);
-    expect(css).toMatch(/html\s*\{\s*scrollbar-gutter:\s*stable;/);                       // no layout shift when a page starts to scroll
+    expect(css).toMatch(/html\s*\{[^}]*scrollbar-gutter:\s*stable/);                       // no layout shift when a page starts to scroll
   });
   it('lights the thumb on hover for the inner scroll containers', () => {
     for (const s of ['.sidebar:hover', '.scroll:hover', '.menu:hover', '.picker-list:hover', '.dialog:hover']) expect(SB).toContain(s);
@@ -43,7 +44,7 @@ describe('M4 design system (static)', () => {
   });
   it('mirrors the only physical value it needs (the select chevron) for RTL', () => {
     expect(M4).toMatch(/select \{[^}]*background-position:\s*right \.95rem center, right \.62rem center/); expect(M4).toMatch(/:root\[dir="rtl"\] select\s*\{[^}]*background-position:\s*left \.62rem center, left \.95rem center/);
-    expect(M4).toMatch(/:root\[dir="rtl"\] \.nav a\[aria-current="page"\]\s*\{\s*box-shadow:\s*inset -3px/);
+    expect(M4).toMatch(/:root\[dir="rtl"\] \.nav a\[aria-current="page"\]::before\s*\{\s*border-radius:\s*3px 0 0 3px/);
   });
   it('loads no remote asset and uses no inline-style requirement (CSP style-src self)', () => {
     expect(css).not.toMatch(/url\(\s*["']?https?:/i); expect(css).not.toMatch(/@import/);

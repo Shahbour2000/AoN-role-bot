@@ -599,3 +599,15 @@ window.I18N = {
     au_a_verification_verified: 'Account verified',
   },
 };
+
+/* Redesign v2: labels for the human-readable data presentation (technical IDs, job kinds, game API counters). */
+Object.assign(window.I18N.ar, {
+  copy_id: 'نسخ المعرّف', copied: 'تم النسخ', jk_all: 'مزامنة يدوية', jk_scheduled: 'مزامنة مجدولة',
+  dg_gs_requestsSent: 'طلبات أُرسلت للعبة', dg_gs_cacheHits: 'طلبات خُدمت من الذاكرة المؤقتة', dg_gs_dedupHits: 'طلبات مكرّرة تم دمجها', dg_gs_rateLimited: 'مرات بلوغ حدّ الطلبات', dg_gs_errors: 'طلبات فشلت', dg_gs_lastSuccessAt: 'آخر طلب ناجح', dg_gs_blockedUntil: 'الإيقاف المؤقت حتى', dg_gs_notBlocked: 'غير موقوف',
+  ov_all_good: 'لا توجد تحذيرات. كل شيء يعمل كما ينبغي.', menu_user: 'الحساب', tech_details: 'تفاصيل تقنية',
+});
+Object.assign(window.I18N.en, {
+  copy_id: 'Copy ID', copied: 'Copied', jk_all: 'Manual sync', jk_scheduled: 'Scheduled sync',
+  dg_gs_requestsSent: 'Requests sent to the game', dg_gs_cacheHits: 'Requests served from cache', dg_gs_dedupHits: 'Duplicate requests merged', dg_gs_rateLimited: 'Times the request limit was hit', dg_gs_errors: 'Failed requests', dg_gs_lastSuccessAt: 'Last successful request', dg_gs_blockedUntil: 'Paused until', dg_gs_notBlocked: 'Not paused',
+  ov_all_good: 'No warnings. Everything is working as expected.', menu_user: 'Account', tech_details: 'Technical details',
+});
