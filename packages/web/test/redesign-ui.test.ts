@@ -116,3 +116,31 @@ describe('motion layer (GSAP) is optional and respectful', () => {
     const app = read('app.js'); expect(app).toContain("window.AON.motion || null"); expect(app).not.toMatch(/\bgsap\./);
   });
 });
+
+describe('internal dashboard redesign (M5c)', () => {
+  it('ships Poppins for Latin with Plex Arabic as the Arabic fallback, and the shell rules (rail, server header, user pill, nav pill)', () => {
+    const css = read('app.css');
+    for (const w of [400, 500, 600, 700]) expect(existsSync(join(PUB, `fonts/poppins-latin-${w}.woff2`))).toBe(true);
+    expect(existsSync(join(PUB, 'fonts/LICENSE-Poppins-OFL.txt'))).toBe(true);
+    expect(css).toMatch(/--font:\s*"Poppins",\s*"Plex"/);
+    for (const sel of ['.rail {', '.rail-item {', '.srv-head {', '.user-pill {', '.nav-title {', '.shortcut {', '.sec-title']) expect(css, sel).toContain(sel);
+    expect(css).toMatch(/\.nav a\[aria-current="page"\]\s*\{[^}]*var\(--brand-strong\)/);
+  });
+  it('the shell has a server rail, a collapsible nav, and the user pill carries #who and #logout', () => {
+    const h = read('app.html');
+    expect(h).toContain('id="rail-list"'); expect(h).toMatch(/id="user-pill"[^>]*>[\s\S]*id="who"[\s\S]*id="logout"/);
+    const app = read('app.js'); expect(app).toContain("class: 'nav-title'"); expect(app).toContain('function renderRail');
+    expect(app).toMatch(/cdn\.discordapp\.com\/icons\//); expect(app).toMatch(/\[a-z0-9_\]\{5,64\}/);             // the icon hash is validated before it becomes a URL
+  });
+  it('stat counters count up to their exact value once, only with GSAP and motion allowed', () => {
+    const tos: any[] = []; const tl: any = { from() { return tl; } };
+    const gsap = { defaults() {}, config() {}, from() {}, set() {}, to: (o: any, v: any) => { tos.push([o, v]); }, timeline: () => tl, matchMedia: () => ({ add() {} }), registerPlugin() {} };
+    const w = boot('en', ['motion.js'], (win) => { (win as any).gsap = gsap; });
+    const box = w.document.createElement('div'); w.document.body.append(box);
+    box.innerHTML = '<div class="stat"><span class="big">1,234</span></div><div class="stat"><span class="big">Not a number</span></div>';
+    w.location.hash = '#/g/1/overview'; w.AON.motion.pageIn(box, { quiet: false });
+    expect(tos).toHaveLength(1);                                                       // the text value is never animated
+    const [o, v] = tos[0]; o.v = 600; v.onUpdate(); expect(box.querySelector('.big')!.textContent).toBe('600');
+    v.onComplete(); expect(box.querySelector('.big')!.textContent).toBe('1,234');
+  });
+});

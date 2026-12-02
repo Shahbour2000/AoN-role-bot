@@ -79,7 +79,7 @@
   async function route() {
     const token = ++renderToken; const r = parseRoute();
     closeDrawer(); loading();
-    if (!r.guild) { renderNav(null); renderSwitcher(null); renderCrumbs(null); }
+    if (!r.guild) { renderNav(null); renderSwitcher(null); renderCrumbs(null); renderRail(null); }
     let view;
     try { view = r.guild ? await guildShell(r.guild, r.tab, token) : await guildList(token); }
     catch (e) { console.error('dashboard render failed', e); view = [failPanel(t('error_generic'), route)]; }
@@ -91,7 +91,7 @@
     const res = await api('GET', '/api/guilds');
     if (!res.ok) return [failPanel(errText(res), route)];
     if (!Array.isArray(res.data.guilds)) return [failPanel(t('error_generic'), route)];
-    const gs = res.data.guilds; state.guilds = gs;
+    const gs = res.data.guilds; state.guilds = gs; renderRail(null);
     return [el('div', { class: 'page-head' }, el('h2', { text: t('pick_server') }), el('p', { text: t('pd_pick') })),
       gs.length ? el('div', { class: 'grid' }, gs.map((g) => el('div', { class: 'card' },
         el('div', { class: 'srv-card' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, icon('server')), el('h3', {}, el('bdi', { text: g.name }))),
@@ -116,23 +116,42 @@
     document.getElementById('sidebar').classList.remove('open'); document.getElementById('scrim').classList.remove('show');
     const mt = document.getElementById('menu-toggle'); mt.setAttribute('aria-expanded', 'false'); mt.setAttribute('aria-label', t('menu_open'));
   }
+  const navClosed = new Set();                                             // groups the admin collapsed (kept while the page is open)
   function renderNav(g, tab) {
     const nav = document.getElementById('nav');
-    if (!g) { nav.replaceChildren(el('div', { class: 'nav-group' }, el('a', { href: '#/', 'aria-current': 'page' }, icon('server'), el('span', { text: t('sw_all') })))); return; }
-    nav.replaceChildren(...NAV_GROUPS.map(([gl, keys]) => el('div', { class: 'nav-group' }, el('h4', { text: t(gl) }),
-      keys.map((k) => el('a', { href: `#/g/${g}/${k}`, 'aria-current': k === tab ? 'page' : false }, icon(k), el('span', { text: t(`tab_${k}`) }))))));
+    if (!g) { nav.replaceChildren(el('div', { class: 'nav-group' }, el('div', { class: 'nav-items' }, el('a', { href: '#/', 'aria-current': 'page' }, icon('server'), el('span', { text: t('sw_all') }))))); return; }
+    nav.replaceChildren(...NAV_GROUPS.map(([gl, keys]) => {
+      const closed = navClosed.has(gl) && !keys.includes(tab);              // the group of the current page never hides it
+      const items = el('div', { class: 'nav-items', hidden: closed }, keys.map((k) => el('a', { href: `#/g/${g}/${k}`, 'aria-current': k === tab ? 'page' : false }, icon(k), el('span', { text: t(`tab_${k}`) }))));
+      const head = el('button', { class: 'nav-title', type: 'button', 'aria-expanded': String(!closed) }, el('span', { text: t(gl) }), icon('chevron'));
+      const group = el('div', { class: `nav-group${closed ? ' closed' : ''}` }, el('h4', {}, head), items);
+      head.addEventListener('click', () => { const open = items.hidden; items.hidden = !open; group.classList.toggle('closed', !open); head.setAttribute('aria-expanded', String(open)); if (open) navClosed.delete(gl); else navClosed.add(gl); });
+      return group;
+    }));
+  }
+  /** Discord icon URL (CSP allows cdn.discordapp.com) or null; the hash is validated before it is put into a URL. */
+  const guildIcon = (x) => (x && x.icon && /^[a-z0-9_]{5,64}$/i.test(x.icon) && /^\d{5,25}$/.test(String(x.id)) ? `https://cdn.discordapp.com/icons/${x.id}/${x.icon}.png?size=96` : null);
+  const initials = (name) => Array.from(String(name || '?').trim().replace(/\s+/g, ' ')).slice(0, 1).join('').toUpperCase() || '?';
+  const guildAvatar = (x, cls) => { const url = guildIcon(x); const box = el('span', { class: `srv-ava ${cls || ''}`, 'aria-hidden': 'true' }, el('span', { class: 'srv-ini', text: initials(x && x.name) })); if (url) { const im = el('img', { src: url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }); im.addEventListener('error', () => im.remove()); box.append(im); } return box; };
+  /** Left rail: the servers this account can manage, one tap to switch (desktop; phones use the drawer header). */
+  function renderRail(g, tab) {
+    const list = document.getElementById('rail-list'); if (!list) return;
+    const gs = (state.guilds || []).filter((x) => x.installed);
+    const all = el('a', { class: `rail-item rail-all${g ? '' : ' active'}`, href: '#/', title: t('sw_all'), 'aria-label': t('sw_all') }, icon('server'));
+    list.replaceChildren(all, el('span', { class: 'rail-sep', 'aria-hidden': 'true' }), ...gs.map((x) => el('a', { class: `rail-item${x.id === g ? ' active' : ''}`, href: `#/g/${x.id}/${tab || 'overview'}`, title: x.name, 'aria-label': x.name, 'aria-current': x.id === g ? 'true' : false }, guildAvatar(x))));
   }
   async function renderSwitcher(g, tab) {
     const box = document.getElementById('switcher');
     if (!g) { box.hidden = true; box.replaceChildren(); return; }
     box.hidden = false;
     const draw = () => {
-      const btn = el('button', { class: 'btn', type: 'button', 'aria-haspopup': 'true', 'aria-expanded': 'false' }, icon('server'), el('span', { class: 'name' }, el('bdi', { text: guildName(g) })), icon('chevron'));
+      const cur = (state.guilds || []).find((x) => x.id === g); const url = guildIcon(cur); const bg = url ? el('img', { class: 'srv-banner', src: url, alt: '', referrerpolicy: 'no-referrer' }) : null; if (bg) bg.addEventListener('error', () => bg.remove());
+      const btn = el('button', { class: 'srv-head', type: 'button', 'aria-haspopup': 'true', 'aria-expanded': 'false' }, bg, guildAvatar(cur || { name: guildName(g) }, 'lg'), el('span', { class: 'srv-text' }, el('strong', { class: 'name' }, el('bdi', { text: guildName(g) })), el('small', { text: cur ? t(cur.access === 'trusted' ? 'ad_level_trusted' : 'ad_level_admin') : '' })), icon('chevron'));
       const menu = el('div', { class: 'menu', hidden: true }, (state.guilds || []).filter((x) => x.installed && x.id !== g).map((x) => el('a', { href: `#/g/${x.id}/${tab}` }, icon('server'), el('span', { class: 'label' }, el('bdi', { text: x.name })))), el('a', { href: '#/' }, icon('back', 'flip'), el('span', { class: 'label', text: t('sw_all') })));
       const toggle = (open) => { menu.hidden = !open; btn.setAttribute('aria-expanded', String(open)); };
       btn.addEventListener('click', () => toggle(menu.hidden));
       menu.addEventListener('click', () => toggle(false));
-      box.replaceChildren(btn, menu);
+      box.replaceChildren(btn, menu); renderRail(g, tab);
       const eb = document.querySelector('.page-head .eyebrow bdi'); if (eb) eb.textContent = guildName(g);   // names arrive after the first paint
       const cb = document.querySelector('#crumbs a bdi'); if (cb) cb.textContent = guildName(g);
     };
@@ -177,8 +196,8 @@
   async function guildShell(g, tab, token) {
     if (!PAGES[tab]) tab = 'overview';
     const snap = pendingSnap; pendingSnap = null;
-    renderNav(g, tab); renderSwitcher(g, tab); renderCrumbs(g, tab);
-    const content = el('div', { id: 'tab-content' });
+    renderNav(g, tab); renderSwitcher(g, tab); renderCrumbs(g, tab); renderRail(g, tab);
+    const content = el('div', { id: 'tab-content', 'data-page': tab });
     const head = el('div', { class: 'page-head' }, el('div', { class: 'eyebrow' }, icon('server'), el('bdi', { text: guildName(g) })), el('h2', {}, icon(tab), el('span', { text: t(`tab_${tab}`) })), el('p', { text: t(`pd_${tab}`) }));
     queueMicrotask(async () => { if (token !== renderToken) return; let n; try { n = await PAGES[tab](g, content); } catch (e) { console.error('page render failed', e); n = [failPanel(t('error_generic'), route)]; } if (token === renderToken && n) { content.replaceChildren(...n.filter(keep)); paintIcons(content); restoreState(content, snap); motion()?.pageIn(content, { quiet: !!snap }); } });
     content.replaceChildren(el('div', { class: 'skeleton' }), el('div', { class: 'skeleton' }));
@@ -226,14 +245,21 @@
     const r = await api('GET', `/api/guilds/${g}/overview`);
     if (!r.ok) return [el('p', { class: 'err', text: errText(r) })];
     const d = r.data; const job = d.lastJob;
-    const stat = (ic, label, value, small = false) => el('div', { class: 'card stat' }, el('h3', {}, icon(ic), ' ', label), el('p', { class: small ? 'small' : '', text: value }));
-    return [el('div', { class: 'stats' },
-      stat('link', t('ov_active'), fmtNum(d.links.active)),
-      stat('players', t('ov_pending'), fmtNum(d.links.pending)),
-      el('div', { class: 'card stat' }, el('h3', {}, icon('sync'), ' ', t('ov_lastjob')), job ? el('p', { class: 'small' }, badge(jobStatus(job.status), job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'bad' : 'warn'), ' ', timeNode(job.finishedAt || job.createdAt)) : el('p', { class: 'small', text: t('ov_none') })),
-      el('div', { class: 'card stat' }, el('h3', {}, icon('clock'), ' ', t('sy_next')), el('p', { class: 'small' }, d.settings && d.settings.autoSyncEnabled ? [timeNode(d.settings.nextSyncAt, { absolute: true }), el('span', { class: 'muted', text: ` · ${t(`sy_every_${d.settings.syncIntervalHours}`)}` })] : t('sy_next_off')))),
-      el('div', { class: 'card' }, el('h3', {}, icon('alert'), ' ', t('ov_warnings')), d.warnings.length ? el('ul', { class: 'signals' }, d.warnings.map((w) => el('li', {}, icon('alert'), el('span', { text: t(`w_${w}`) })))) : el('p', { class: 'all-good' }, icon('check'), el('span', { text: t('ov_all_good') }))),
-      el('div', { class: 'card' }, el('h3', {}, icon('audit'), ' ', t('ov_recent')), d.recentAudit.length ? el('ul', { class: 'timeline' }, d.recentAudit.map((e) => el('li', {}, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: actionLabel(e.action) }), timeNode(e.createdAt)))) : el('p', { class: 'muted', text: t('ov_none') }))];
+    const stat = (ic, label, value, tone) => el('div', { class: 'card stat', 'data-tone': tone }, el('h3', {}, icon(ic), el('span', { text: label })), el('p', {}, typeof value === 'string' ? el('span', { class: 'big', text: value }) : value));
+    const FIX = { country_not_set: 'setup', rank_roles_unmapped: 'ranks', nothing_configured: 'roles', pending_requests: 'players' };   // where each warning is resolved
+    const section = (ic, title) => el('h3', { class: 'sec-title' }, icon(ic), el('span', { text: title }));
+    const SHORTCUTS = ['verify', 'roles', 'players', 'sync', 'card', 'diag'];
+    return [section('overview', t('ov_glance')),
+      el('div', { class: 'stats' },
+        stat('link', t('ov_active'), fmtNum(d.links.active), 'ok'),
+        stat('players', t('ov_pending'), fmtNum(d.links.pending), d.links.pending ? 'warn' : 'info'),
+        stat('sync', t('ov_lastjob'), job ? el('span', { class: 'small' }, badge(jobStatus(job.status), job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'bad' : 'warn'), ' ', timeNode(job.finishedAt || job.createdAt)) : el('span', { class: 'small muted', text: t('ov_none') }), 'brand'),
+        stat('clock', t('sy_next'), d.settings && d.settings.autoSyncEnabled ? el('span', { class: 'small' }, timeNode(d.settings.nextSyncAt, { absolute: true }), el('span', { class: 'muted', text: ` · ${t(`sy_every_${d.settings.syncIntervalHours}`)}` })) : el('span', { class: 'small muted', text: t('sy_next_off') }), 'info')),
+      el('div', { class: 'grid cols2' },
+        el('div', { class: 'card' }, el('h3', {}, icon('alert'), ' ', t('ov_warnings')), d.warnings.length ? el('ul', { class: 'signals' }, d.warnings.map((w) => el('li', {}, icon('alert'), el('span', { text: t(`w_${w}`) }), FIX[w] ? el('a', { class: 'btn sm', href: `#/g/${g}/${FIX[w]}`, text: t('ov_open') }) : null))) : el('p', { class: 'all-good' }, icon('check'), el('span', { text: t('ov_all_good') }))),
+        el('div', { class: 'card' }, el('h3', {}, icon('audit'), ' ', t('ov_recent')), d.recentAudit.length ? el('ul', { class: 'timeline' }, d.recentAudit.map((e) => el('li', {}, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: actionLabel(e.action) }), timeNode(e.createdAt)))) : el('p', { class: 'muted', text: t('ov_none') }))),
+      section('setup', t('ov_manage')),
+      el('div', { class: 'grid cols3 shortcuts' }, SHORTCUTS.map((k) => el('a', { class: 'card shortcut', href: `#/g/${g}/${k}` }, el('span', { class: 'sc-ico' }, icon(k)), el('span', { class: 'sc-text' }, el('strong', { text: t(`tab_${k}`) }), el('small', { text: t(`pd_${k}`) })), icon('back', 'flip-end'))))];
   }
 
   // ---------------------------------------------------------------- setup (settings)
@@ -505,7 +531,7 @@
       if (!r.ok || !r.data.items.length) { queueHolder.replaceChildren(); return; }
       await loadNames(g, { user: r.data.items.map((i) => i.discordUserId), player: r.data.items.filter((i) => !i.username).map((i) => i.playerId) });
       const done = async (res, label) => { if (res.ok) { toast(label); loadQueue(); load(); } else toast(errText(res), true); };
-      queueHolder.replaceChildren(el('div', { class: 'card' }, el('h3', { text: t('rq_title', { n: fmtNum(r.data.items.length) }) }), el('p', { class: 'muted', text: t('rq_intro') }),
+      queueHolder.replaceChildren(el('div', { class: 'card needs-review' }, el('h3', {}, icon('alert'), ' ', t('rq_title', { n: fmtNum(r.data.items.length) })), el('p', { class: 'muted', text: t('rq_intro') }),
         el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('rq_case'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
           el('tbody', {}, r.data.items.map((i) => el('tr', {}, el('td', {}, nameNode(g, 'user', i.discordUserId)), el('td', {}, nameNode(g, 'player', i.playerId, i.username)),
             el('td', {}, i.kind === 'pending_link' ? [badge(t('rq_pending'), 'warn'), i.conflict ? badge(t('conflict'), 'bad') : null] : [badge(t('rq_locked'), 'bad'), ' ', el('span', { class: 'muted', text: t('rq_checks', { n: fmtNum(i.checks ?? 0) }) })]),
@@ -612,7 +638,8 @@
   })));
   const reasonList = (title, map) => {
     const rows = Object.entries(map || {}).sort((x, y) => y[1] - x[1]);
-    return el('div', {}, el('h4', { text: title }), rows.length ? el('ul', {}, rows.map(([c, n]) => el('li', { text: `${reasonText(c)} × ${fmtNum(n)}` }))) : el('p', { class: 'muted', text: t('sy_nothing') }));
+    if (!rows.length) return el('p', { class: 'reason-empty' }, icon('check'), el('strong', { text: title }), el('span', { class: 'muted', text: t('sy_nothing') }));      // nothing to report: one quiet line, not a heading + "None"
+    return el('div', {}, el('h4', { text: title }), el('ul', {}, rows.map(([c, n]) => el('li', { text: `${reasonText(c)} × ${fmtNum(n)}` }))));
   };
   async function syncPage(g, container) {
     const holder = el('div'); const jobsHolder = el('div');
@@ -1130,7 +1157,7 @@
     if (me.status === 401) { location.assign('/auth/login'); return; }
     if (!me.ok || !j || !j.user) { root.replaceChildren(failPanel(t(me.status >= 500 ? 'e_server' : 'error_generic'), () => location.reload())); return; }
     state.user = j.user; state.csrf = j.csrfToken;
-    const who = document.getElementById('who'); who.textContent = j.user.username; who.title = j.user.username;
+    const who = document.getElementById('who'); who.textContent = j.user.username; who.title = j.user.username; const ua = document.getElementById('u-avatar'); if (ua) ua.textContent = initials(j.user.username);
     window.AON.watchTables(root);
     const lo = document.getElementById('logout'); lo.hidden = false;
     lo.addEventListener('click', async () => { await api('POST', '/auth/logout', {}); location.assign('/'); });

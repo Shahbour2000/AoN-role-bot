@@ -85,7 +85,7 @@ describe('profile card tab (M5c)', () => {
   });
   it('the sidebar lists the tab and the page head has its title and description', async () => {
     const { c, l } = await world(); const p = await open(c, l, `#/g/${G1}/card`, 'en');
-    await waitFor(() => p.doc.querySelector('#nav a[aria-current="page"]'), 'nav'); expect(p.doc.querySelector('#nav a[aria-current="page"]')!.textContent).toContain('Profile card'); expect(p.doc.querySelector('.page-head')!.textContent).toContain('Sections, colour, footer'); p.done(); await c.app.close();
+    await waitFor(() => p.doc.querySelector('#nav a[aria-current="page"]'), 'nav'); expect(p.doc.querySelector('#nav a[aria-current="page"]')!.textContent).toContain('Profile card'); expect(p.doc.querySelector('.page-head')!.textContent).toContain('What the /profile card shows'); p.done(); await c.app.close();
   });
 });
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## M5c internal dashboard redesign (frontend only)
+No migration, no API or backend change.
+- **Shell:** server rail (real Discord icons, initials fallback), server header with blurred icon banner and access level, collapsible nav groups, solid violet current-page pill, user pill with sign-out at the bottom of the sidebar, minimal topbar (breadcrumb + language). Phones keep the drawer.
+- **Visual language:** near-black neutral surfaces, violet brand, Poppins for Latin text with IBM Plex Sans Arabic for Arabic, large bold page titles with a hairline, icon section titles, restrained dot-grid + glow atmosphere.
+- **Overview rebuilt:** four stat tiles with a colour baseline (green / amber / violet / blue by meaning, real values only, count-up), warnings with an *Open* shortcut to the page that fixes them, recent activity, six management shortcuts.
+- **Layout and content:** Verification and Synchronization use a multi-column layout for their small cards; empty sync reports are one line instead of three headings + "None"; the review queue has a warm accent and alert icon; ~20 long descriptions shortened in Arabic and English (meaning unchanged); table words no longer break mid-word.
+- **Tests:** new M5c cases in `redesign-ui.test.ts`; `m4-ui`, `m5c-ui`, `ui` updated for the new markup / wording.
+
 ## Redesign v2 — complete dashboard + landing redesign (frontend only)
 No migration, no API change, no backend behaviour change. The only server-side edit is two entries in the static MIME map (`.woff2`, `.txt`) so the self-hosted fonts and their licence are served correctly.
 **Added**

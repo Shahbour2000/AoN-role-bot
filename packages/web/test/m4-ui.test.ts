@@ -44,7 +44,8 @@ describe('M4 design system (static)', () => {
   });
   it('mirrors the only physical value it needs (the select chevron) for RTL', () => {
     expect(M4).toMatch(/select \{[^}]*background-position:\s*right \.95rem center, right \.62rem center/); expect(M4).toMatch(/:root\[dir="rtl"\] select\s*\{[^}]*background-position:\s*left \.62rem center, left \.95rem center/);
-    expect(M4).toMatch(/:root\[dir="rtl"\] \.nav a\[aria-current="page"\]::before\s*\{\s*border-radius:\s*3px 0 0 3px/);
+    expect(M4).toMatch(/\.nav a\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--brand-strong\)/);          // the current page is a solid pill (no physical-side marker left)
+    expect(M4).toMatch(/:root\[dir="rtl"\] \.rail-item::before\s*\{\s*border-radius:\s*4px 0 0 4px/);                // the rail marker mirrors in RTL
   });
   it('loads no remote asset and uses no inline-style requirement (CSP style-src self)', () => {
     expect(css).not.toMatch(/url\(\s*["']?https?:/i); expect(css).not.toMatch(/@import/);

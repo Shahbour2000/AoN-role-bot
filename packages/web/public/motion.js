@@ -34,6 +34,12 @@
     const tl = g.timeline({ defaults: { overwrite: 'auto', clearProps: CLEAR } });
     if (head) tl.from(head, { opacity: 0, y: -6, duration: 0.28 }, 0);
     if (items.length) tl.from(items, { opacity: 0, y: 10, duration: 0.4, stagger: { each: 0.04, amount: 0.3 } }, 0.04);
+    // counters climb to their real value once (0.7 s); the final text is always the exact formatted number
+    container.querySelectorAll('.stat .big').forEach((n) => {
+      const txt = n.textContent.trim(); if (!/^[\d,]+$/.test(txt)) return;
+      const target = Number(txt.replace(/,/g, '')); if (!target || target > 1e7) return;
+      const o = { v: 0 }; g.to(o, { v: target, duration: 0.7, ease: 'power2.out', onUpdate: () => { n.textContent = window.AON.fmtNum(Math.round(o.v)); }, onComplete: () => { n.textContent = window.AON.fmtNum(target); } });
+    });
   };
 
   // dialogs, toasts and the server menu: one short entrance each, started the moment they exist

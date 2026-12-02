@@ -220,7 +220,7 @@ describe('server setup page', () => {
     expect((p.$('#mod-ranks') as HTMLInputElement).checked).toBe(false);                       // optional: off by default
     const selects = p.$$('.card select') as HTMLSelectElement[]; const linkMode = selects[selects.length - 1]!;
     expect([...linkMode.options].map((o) => o.value)).toEqual(['direct', 'staff_approval']); expect(linkMode.value).toBe('direct');
-    expect(p.$('#advanced')!.textContent).toContain('لا يثبت أن العضو يملك حساب اللعبة');          // the limitation is stated in the UI (under Advanced options)
+    expect(p.$('#advanced')!.textContent).toContain('لا يثبت ملكية الحساب');          // the limitation is stated in the UI (under Advanced options)
     linkMode.value = 'staff_approval'; (p.$('#unit-leader-replaces') as HTMLInputElement).checked = true; (p.$('#mod-unit') as HTMLInputElement).checked = true;
     click(p, [...p.$$('button')].find((b) => b.textContent === 'حفظ')!);
     await waitFor(() => p.$('.toast:not(.bad)'), 'saved');
