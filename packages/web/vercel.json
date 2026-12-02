@@ -1,0 +1,35 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "outputDirectory": "public",
+  "installCommand": "echo \"Static frontend: no dependency installation required\"",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://aon-role-bot.apps.bot-hosting.cloud/api/:path*"
+    },
+    {
+      "source": "/auth/:path*",
+      "destination": "https://aon-role-bot.apps.bot-hosting.cloud/auth/:path*"
+    },
+    {
+      "source": "/healthz",
+      "destination": "https://aon-role-bot.apps.bot-hosting.cloud/healthz"
+    },
+    {
+      "source": "/static/:path*",
+      "destination": "/:path*"
+    },
+    {
+      "source": "/favicon.ico",
+      "destination": "/brand/favicon.ico"
+    },
+    {
+      "source": "/",
+      "destination": "/landing.html"
+    },
+    {
+      "source": "/app",
+      "destination": "/app.html"
+    }
+  ]
+}
