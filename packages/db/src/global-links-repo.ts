@@ -18,6 +18,15 @@ export async function getGlobalLinkForUser(db: Db, discordUserId: string): Promi
   const { rows } = await db.query<Row>(`SELECT * FROM global_links WHERE status='active' AND discord_user_id=$1`, [discordUserId]);
   return rows[0] ? map(rows[0]) : null;
 }
+/**
+ * The member's global link ONLY when it is real proof of ownership (`company_verified`). Anything that grants authority across servers
+ * (embassy ambassadors, Phase 3+) must use this and never `getGlobalLinkForUser`: a legacy self-claim, a staff approval or a forced link
+ * says who an administrator BELIEVES the member is, not that the member owns the game account.
+ */
+export async function getProvenGlobalLinkForUser(db: Db, discordUserId: string): Promise<GlobalLink | null> {
+  const g = await getGlobalLinkForUser(db, discordUserId);
+  return g && isProof(g.method) ? g : null;
+}
 export async function getGlobalLinkForPlayer(db: Db, playerId: string): Promise<GlobalLink | null> {
   const { rows } = await db.query<Row>(`SELECT * FROM global_links WHERE status='active' AND player_id=$1`, [playerId]);
   return rows[0] ? map(rows[0]) : null;

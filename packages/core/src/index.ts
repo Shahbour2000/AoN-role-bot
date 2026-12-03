@@ -9,3 +9,4 @@ export * from './search.js';
 export * from './names.js';
 export * from './nickname.js';
 export * from './profile-card-settings.js';
+export * from './applications.js';

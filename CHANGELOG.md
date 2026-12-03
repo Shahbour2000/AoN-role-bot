@@ -1,5 +1,17 @@
 # Changelog
 
+## Phase 1: application engine and identity audit (no visible change)
+Migration **0020** (additive). No existing behaviour changes: both approval switches default to OFF and nothing calls the engine yet.
+**Added**
+- Shared application / approval engine for citizenship and (later) embassy requests: `applications`, `application_counters`, `application_events`; atomic per-server per-type numbering (`citizenship-0001`); one open application per member / type / subject; final, race-safe decisions with reviewer, time and reason; expiry; cancellation; reopening as a new linked application; DM notice bookkeeping; completion tracking for crash recovery.
+- Per-server settings `citizenship_approval_required`, `embassy_approval_required` (default false), `application_expiry_days` (7), `application_review_category_id`, with audited getters and setters.
+- `ReviewGateway` port and a reconciler: creates / adopts / deletes review channels, repairs hand-deleted channels and messages, honours back-off and Discord rate limits, delivers DMs, re-runs idempotent completions, sweeps orphan channels.
+- Pure rules in core: state machine, channel names, expiry, reviewer authorization (`canReview`), channel marker, button ids.
+- `getProvenGlobalLinkForUser`: the only identity helper authority across servers may use.
+- Docs: `docs/APPLICATIONS.md`, `docs/IDENTITY_AUDIT.md`.
+**Tests:** +15 core, +37 db, +6 identity invariants, +24 sync. Existing migration-list tests updated for 0020. Full suites pass on real PostgreSQL 16 (core 162, aon-client 74, db 236, sync 262, bot 156, web 404). No real Discord and no live game API involved.
+**Unchanged:** verification, linking, sync, dashboard, bot commands.
+
 ## M5c internal dashboard redesign (frontend only)
 No migration, no API or backend change.
 - **Shell:** server rail (real Discord icons, initials fallback), server header with blurred icon banner and access level, collapsible nav groups, solid violet current-page pill, user pill with sign-out at the bottom of the sidebar, minimal topbar (breadcrumb + language). Phones keep the drawer.
