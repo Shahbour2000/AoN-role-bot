@@ -61,14 +61,50 @@ Approval and its type specific work (citizenship: create the server link and syn
 approved application stays "awaiting completion" until its registered, **idempotent** completer reports success, so a crash between the decision
 and the grant is repaired on the next pass. Phase 1 registers no completers; approved rows simply wait.
 
-## Wiring (next phases)
+## Phase 2: citizenship approval (what is wired now)
+
+**Setting** (dashboard, Citizenship requests page; Manage Server / Administrator only): *Require administrator approval for citizenship verification*,
+default **OFF**, plus the expiry (1-60 days, default 7) and an optional category for review channels. With it OFF nothing changes.
+
+**Flow with the setting ON**
+1. The member proves their game account exactly as before (company-name check), or already has a global link from another server.
+2. The **global identity** is recorded (identity is not citizenship). **No server link and no roles** are created; the Unverified role stays.
+3. An application is opened (`citizenship-0001`...) and the member is told. Asking again returns the same open request.
+4. If the bot has the channel permissions, a private channel is created for the applicant, the server's administrator roles and the bot, with the review
+   message (Discord mention and username, in-game name and id, profile link `https://app.ageofnations.world/player/{id}`, verification status,
+   submission and expiry times) and **Approve / Reject** buttons. Without them the request is decided from the dashboard and the reason is stored.
+5. A decision comes from the buttons or from the dashboard; both call the same rules (`reviewApplication`): Manage Server / Administrator or a trusted
+   bot-administrator role, never the applicant, one winner, this server only. **Approval is refused if the applicant's game-account link changed since
+   they applied** (rejection is still possible).
+6. The decision is saved first; the **completion** then creates the server link, syncs roles (citizen role and everything the server maps), removes the
+   Unverified role and logs the verification event. It is retried (2 min x attempts, 5 attempts) until it succeeds, so a crash cannot leave an approved
+   member without roles. The channel is deleted and the applicant gets a DM (closed DMs are recorded, never block anything).
+
+**Not affected:** members who are already linked in the server, administrators' forced links, other servers, the sync, the party / unit / government roles.
+Turning the setting OFF again lets waiting members in on their next use of the bot.
+
+**Dashboard** (Community > Citizenship requests): the settings card, the permission status of the bot, the queue (pending by default) with the applicant,
+player, profile link, verification, time left, decided-by and reason, Approve / Reject with confirmation (a rejection may carry a reason the applicant
+is told), Retry for a failed channel or completion, Reopen for an expired / rejected / withdrawn request (creates a new linked request).
+
+**Runtime:** the bot starts `startApplicationWorker` (reconcile at start, every minute and right after a new request or decision; orphan sweep hourly).
+Migration `0021` adds `completion_next_attempt_at`. `0020` is unchanged from Phase 1.
+
+**Invite permissions** now include Manage Channels, View Channels, Send Messages, Embed Links and Read Message History next to Manage Roles
+(`INVITE_PERMISSIONS`, 268520464). Servers that installed the bot earlier keep working; until an administrator re-grants Manage Channels, requests are
+decided from the dashboard. The adapter refuses to delete any channel that does not carry the application marker.
+
+**Known limitation:** a member whose only link is the global one (waiting for approval) has no server link, so `/unlink` in that server has nothing to
+remove; they can still unlink from a server where they are linked, or an administrator rejects the request.
+
+## Wiring notes
 
 `reconcileApplications(deps)` should run at startup and about once a minute, `sweepAllOrphans(deps)` about once an hour. The Discord side is the
 `ReviewGateway` port (`packages/sync/src/application-ports.ts`); the discord.js adapter, the review message, the buttons and the dashboard queue
 arrive with Phase 2. The bot's invite permissions will gain Manage Channels then; servers that have not re-granted it fall back to dashboard-only
 decisions (`missing_permission` is stored on the application).
 
-## What Phase 1 does not do
+## Still to come
 
-No bot command, button, dashboard page or setting uses the engine yet. The discord.js adapter is not written, so nothing here has run against real
-Discord.
+Embassy applications (Phase 4) reuse this engine with their own preconditions and completer. The discord.js adapter has been exercised only against
+fakes of the discord.js objects it uses, never against real Discord.

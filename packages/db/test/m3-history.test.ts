@@ -32,7 +32,7 @@ describe('migration 0016 on top of the production schema (0015)', () => {
     await d.query(`INSERT INTO verification_log_events (guild_id, kind, discord_user_id, player_id, player_username, payload, status) VALUES
       ('g1','verified','111111','p1','أَحْمَد','{"rolesAdded":["700001"]}','sent'), ('g1','activated','222222','p2','Café Élite','{}','skipped'), ('g1','test',NULL,NULL,NULL,'{}','sent')`);
     const before = (await d.query('SELECT id, guild_id, kind, discord_user_id, player_id, player_username, payload, status FROM verification_log_events ORDER BY kind')).rows;
-    expect((await migrate(d, MIGRATIONS_DIR)).applied).toEqual(['0016_verification_history_search.sql', '0017_party_treasurer_council_roles.sql', '0018_nickname_sync.sql', '0019_review_queue_profile_card.sql', '0020_applications_foundation.sql']);
+    expect((await migrate(d, MIGRATIONS_DIR)).applied).toEqual(['0016_verification_history_search.sql', '0017_party_treasurer_council_roles.sql', '0018_nickname_sync.sql', '0019_review_queue_profile_card.sql', '0020_applications_foundation.sql', '0021_application_completion_retry.sql']);
     const after = (await d.query('SELECT id, guild_id, kind, discord_user_id, player_id, player_username, payload, status FROM verification_log_events ORDER BY kind')).rows;
     expect(after).toEqual(before);                                                                                         // nothing changed or lost
     const keys = (await d.query<{ player_id: string | null; search_key: string | null; discord_username: string | null }>('SELECT player_id, search_key, discord_username FROM verification_log_events ORDER BY kind')).rows;

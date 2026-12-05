@@ -86,7 +86,8 @@ export async function cancelAttempt(db: Db, a: { attemptId: string; discordUserI
 }
 
 export type CompleteResult =
-  | { ok: true; linkId: string; alreadyLinked: boolean; displaced: GlobalUnlinkResult | null }
+  /** `approvalRequired`: the identity was proven and recorded globally, but THIS server wants an administrator's approval before the member becomes a citizen (no server link, no roles yet). */
+  | { ok: true; linkId: string; alreadyLinked: boolean; displaced: GlobalUnlinkResult | null; approvalRequired: boolean }
   | { ok: false; code: 'NOT_FOUND' | 'NOT_PENDING' | 'EXPIRED' | 'USER_LINKED_OTHER' | 'PLAYER_LINKED_OTHER' };
 /**
  * Called ONLY after the game API showed the attempt's code in a company of the attempt's player. One transaction: locks the attempt, the
@@ -118,7 +119,7 @@ export async function completeVerification(db: Db, a: { attemptId: string; disco
       const g = await ensureGuildLinkTx(t, { guildId: at.guild_id, discordUserId: at.discord_user_id });
       await t.query(`UPDATE verification_attempts SET status='verified', closed_at=$2, close_reason='verified', last_result='verified', company_id=$3, displaced_legacy=$4 WHERE id=$1`, [at.id, now, a.companyId, displaced !== null]);
       await audit(t, { guildId: at.guild_id, actor: at.discord_user_id, action: 'verification.verified', target: at.player_id, details: { attemptId: at.id, companyId: a.companyId, alreadyLinked: !!exact, displacedUser: displaced?.discordUserId ?? null } });
-      return { ok: true, linkId: g.status === 'no_global_link' ? '' : g.linkId, alreadyLinked: !!exact, displaced };
+      return { ok: true, linkId: g.status === 'created' || g.status === 'exists' ? g.linkId : '', alreadyLinked: !!exact, displaced, approvalRequired: g.status === 'approval_required' };
     });
   } catch (e) {
     if (!isUnique(e)) throw e;

@@ -18,7 +18,7 @@ describe('migrations 0017–0019 (M5c) are additive (0020 applied after them)', 
   it('upgrading a database that already holds data keeps every row and changes no existing behaviour', async () => {
     // Apply 0001–0016 only, fill the tables, then apply 0017–0019.
     const dir = mkdtempSync(join(tmpdir(), 'm5c-')); cpSync(MIGRATIONS_DIR, dir, { recursive: true });
-    for (const f of readdirSync(dir)) if (/^(001[7-9]|0020)_/.test(f)) rmSync(join(dir, f));
+    for (const f of readdirSync(dir)) if (/^(001[7-9]|002\d)_/.test(f)) rmSync(join(dir, f));
     const pg = new PGlite();
     const run = (c: typeof pg | Parameters<Parameters<typeof pg.transaction>[0]>[0]) => ({ query: async (s: string, p?: unknown[]) => ({ rows: (p === undefined ? (await c.exec(s)).at(-1)?.rows : (await c.query(s, p)).rows) ?? [] }) });
     const db = { ...run(pg), tx: async <T>(fn: (d: never) => Promise<T>) => pg.transaction(async (t) => fn({ ...run(t), tx: async (f: (d: never) => Promise<unknown>) => f(undefined as never) } as never)) } as never as Awaited<ReturnType<typeof freshDb>>;
@@ -33,7 +33,7 @@ describe('migrations 0017–0019 (M5c) are additive (0020 applied after them)', 
     const links = (await db.query(`SELECT * FROM account_links ORDER BY id`)).rows; const maps = (await db.query(`SELECT * FROM role_mappings ORDER BY id`)).rows;
 
     const res = await migrate(db as never, MIGRATIONS_DIR);
-    expect(res.applied).toEqual(['0017_party_treasurer_council_roles.sql', '0018_nickname_sync.sql', '0019_review_queue_profile_card.sql', '0020_applications_foundation.sql']);
+    expect(res.applied).toEqual(['0017_party_treasurer_council_roles.sql', '0018_nickname_sync.sql', '0019_review_queue_profile_card.sql', '0020_applications_foundation.sql', '0021_application_completion_retry.sql']);
     expect((await db.query(`SELECT * FROM account_links ORDER BY id`)).rows).toEqual(links);
     expect((await db.query(`SELECT * FROM role_mappings ORDER BY id`)).rows).toEqual(maps);
     expect((await db.query<{ guild_id: string; n: string }>(`SELECT guild_id, (SELECT count(*) FROM role_mappings m WHERE m.guild_id=g.guild_id)::text AS n FROM guilds g ORDER BY 1`)).rows).toEqual(before);

@@ -100,9 +100,9 @@
   }
 
   // ---------------------------------------------------------------- guild shell (sidebar nav, server switcher, page header)
-  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'card', 'admins', 'sync', 'audit', 'diag'];
-  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, card: cardPage, admins: adminsPage, sync: syncPage, audit, diag };
-  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'card', 'admins']], ['nav_ops', ['sync', 'audit', 'diag']]];
+  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'applications', 'card', 'admins', 'sync', 'audit', 'diag'];
+  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, applications: applicationsPage, card: cardPage, admins: adminsPage, sync: syncPage, audit, diag };
+  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'applications', 'card', 'admins']], ['nav_ops', ['sync', 'audit', 'diag']]];
   const guildName = (g) => (state.guilds || []).find((x) => x.id === g)?.name || t('sw_unknown');
 
   /** Topbar breadcrumb: server › page. On phones only the page title stays (see CSS). */
@@ -499,6 +499,89 @@
     return [banner, el('p', { class: 'muted', text: t('rk_hint') }),
       el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['#', t('rk_name_ar'), t('rk_name_en'), t('rk_min'), t('rk_role'), t('rk_on'), '', ''].map((h) => el('th', { text: h })))), tbody)),
       summary, el('div', { class: 'row' }, saveBtn, addBtn, resetBtn)];
+  }
+
+  // ---------------------------------------------------------------- citizenship requests (administrator approval)
+  async function applicationsPage(g) {
+    const [st, cats] = await Promise.all([api('GET', `/api/guilds/${g}/applications/settings`), api('GET', `/api/guilds/${g}/categories`)]);
+    if (!st.ok) return [failPanel(errText(st), route)];
+    const canEdit = st.data.canEdit === true;                                                    // the server says so (Manage Server / Administrator only) and enforces it on save
+    const cur = st.data.settings; const missing = st.data.missingPermissions;
+
+    const req = el('input', { type: 'checkbox', id: 'ap-required', disabled: !canEdit }); req.checked = !!cur.citizenshipApprovalRequired;
+    const days = el('input', { type: 'number', min: 1, max: 60, id: 'ap-days', value: String(cur.expiryDays), disabled: !canEdit, 'aria-label': t('ap_days_label') });
+    const cat = el('select', { id: 'ap-category', disabled: !canEdit, 'aria-label': t('ap_cat_label') }, el('option', { value: '', text: t('ap_cat_none') }),
+      (cats.ok ? cats.data.categories : []).map((c) => el('option', { value: c.id, text: c.name })));
+    cat.value = cur.reviewCategoryId && (cats.ok ? cats.data.categories : []).some((c) => c.id === cur.reviewCategoryId) ? cur.reviewCategoryId : '';
+    const save = el('button', { class: 'btn primary', type: 'button', id: 'ap-save', text: t('save'), disabled: !canEdit, onclick: async () => {
+      const res = await api('PUT', `/api/guilds/${g}/applications/settings`, { citizenshipApprovalRequired: req.checked, expiryDays: Number(days.value), reviewCategoryId: cat.value || null });
+      if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true);
+    } });
+    const perms = Array.isArray(missing) && missing.length ? el('div', { class: 'callout warn', role: 'status', id: 'ap-perms' }, el('p', { text: t('ap_perm_missing', { perms: missing.join(', ') }) }))
+      : Array.isArray(missing) ? el('p', { class: 'muted', id: 'ap-perms', text: t('ap_perm_ok') }) : null;
+    const settings = el('div', { class: 'card' }, el('h3', { text: t('ap_settings_t') }),
+      el('label', { class: 'check' }, req, ' ', el('span', { text: t('ap_req_label') })), el('p', { class: 'muted hint', text: t('ap_req_hint') }),
+      el('div', { class: 'row' }, field(t('ap_days_label'), days), field(t('ap_cat_label'), cat)),
+      perms, canEdit ? null : el('p', { class: 'muted hint', text: t('ap_admin_only') }), el('div', { class: 'row' }, save));
+
+    const filter = el('select', { id: 'ap-filter', 'aria-label': t('ap_filter') }, ['pending', 'approved', 'rejected', 'expired', 'cancelled', ''].map((s) => el('option', { value: s, text: s ? t(`ap_st_${s}`) : t('filter_all') })));
+    filter.value = 'pending';
+    const holder = el('div', { id: 'ap-queue' });
+    const stateBadge = (a) => badge(t(`ap_st_${a.status}`), a.status === 'pending' ? 'warn' : a.status === 'approved' ? 'ok' : 'bad');
+
+    /** Approve / reject with an explicit confirmation; a rejection may carry a reason that the applicant is told. */
+    function decideDialog(a, decision) {
+      return new Promise((resolve) => {
+        let close = () => {}; const done = (v) => { close(); resolve(v); };
+        const name = a.playerUsername || a.playerId; const reject = decision === 'rejected';
+        const reason = reject ? el('textarea', { maxlength: 500, rows: 3, id: 'ap-reason', 'aria-label': t('ap_reason_label') }) : null;
+        const ov = el('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': t(reject ? 'ap_reject_t' : 'ap_approve_t') },
+          el('div', { class: 'dialog' }, el('h3', { text: t(reject ? 'ap_reject_t' : 'ap_approve_t') }), el('p', { class: 'muted', text: t(reject ? 'ap_reject_msg' : 'ap_approve_msg', { name }) }),
+            reason ? field(t('ap_reason_label'), reason) : null,
+            el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', text: t('cancel'), onclick: () => done(null) }),
+              el('button', { class: `btn ${reject ? 'danger' : 'primary'}`, type: 'button', id: 'ap-confirm', text: t(reject ? 'reject' : 'approve'), onclick: () => done({ reason: reason ? reason.value.trim() : '' }) }))));
+        close = openModal(ov, () => resolve(null), reason || undefined);
+      });
+    }
+    async function decide(a, decision) {
+      const d = await decideDialog(a, decision); if (!d) return;
+      const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/decision`, { decision, ...(d.reason ? { reason: d.reason } : {}) });
+      if (res.ok) { toast(t('ap_done')); load(); } else { toast(errText(res), true); load(); }
+    }
+    const retry = async (a) => { const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/retry`, {}); if (res.ok) { toast(t('saved')); load(); } else toast(errText(res), true); };
+    const reopen = async (a) => { const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/reopen`, {}); if (res.ok) { toast(t('ap_reopened')); filter.value = 'pending'; load(); } else toast(errText(res), true); };
+
+    let seq = 0;
+    async function load() {
+      const my = ++seq;
+      const r = await api('GET', `/api/guilds/${g}/applications${filter.value ? `?status=${filter.value}` : ''}`);
+      if (my !== seq) return;
+      if (!r.ok) return holder.replaceChildren(el('p', { class: 'err', text: errText(r) }));
+      const items = r.data.items;
+      await loadNames(g, { user: items.flatMap((i) => [i.applicantDiscordId, i.decidedBy].filter(Boolean)), player: items.filter((i) => !i.playerUsername).map((i) => i.playerId) });
+      if (my !== seq) return;
+      holder.replaceChildren(items.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['ap_col_applicant', 'ap_col_player', 'ap_col_proof', 'ap_col_when', 'ap_col_state', 'ap_col_actions'].map((k) => el('th', { text: t(k) })))),
+        el('tbody', {}, items.map((a) => el('tr', { 'data-application': a.id },
+          el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'user', a.applicantDiscordId), idChip(a.applicantDiscordId, { compact: true }))),
+          el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'player', a.playerId, a.playerUsername), idChip(a.playerId, { compact: true })), ' ',
+            el('a', { href: a.profileUrl, target: '_blank', rel: 'noopener noreferrer', text: t('ap_open_profile') })),
+          el('td', {}, a.proof === 'company_verified' ? badge(t('ap_proof_ok'), 'ok') : badge(t('ap_proof_weak'), 'warn')),
+          el('td', {}, timeNode(a.createdAt), a.status === 'pending' ? el('div', { class: 'muted hint' }, t('ap_expires'), ' ', timeNode(a.expiresAt)) : null),
+          el('td', {}, stateBadge(a),
+            a.decidedBy ? el('div', { class: 'muted hint' }, t('ap_decided_by'), ' ', nameNode(g, 'user', a.decidedBy)) : null,
+            a.decisionReason ? el('div', { class: 'muted hint', text: a.decisionReason }) : null,
+            a.channel.state === 'failed' ? el('div', {}, badge(t('ap_chan_failed'), 'bad')) : a.status === 'pending' && a.channel.state === 'none' ? el('div', { class: 'muted hint', text: t('ap_chan_none') }) : null,
+            a.status === 'approved' && !a.completion.done && a.completion.error ? el('div', {}, badge(t('ap_comp_failed'), 'bad')) : null,
+            a.notice === 'failed' ? el('div', {}, badge(t('ap_dm_failed'), 'warn')) : null),
+          el('td', {}, a.status === 'pending' ? [
+              el('button', { class: 'btn primary', type: 'button', 'data-act': 'approve', text: t('approve'), onclick: () => decide(a, 'approved') }),
+              el('button', { class: 'btn danger', type: 'button', 'data-act': 'reject', text: t('reject'), onclick: () => decide(a, 'rejected') })]
+            : [a.channel.state === 'failed' || (a.status === 'approved' && !a.completion.done && a.completion.error) ? el('button', { class: 'btn', type: 'button', 'data-act': 'retry', text: t('ap_retry'), onclick: () => retry(a) }) : null,
+               ['rejected', 'expired', 'cancelled'].includes(a.status) ? el('button', { class: 'btn', type: 'button', 'data-act': 'reopen', text: t('ap_reopen'), onclick: () => reopen(a) }) : null]))))))
+        : el('p', { class: 'muted', text: t('ap_empty') }));
+    }
+    filter.addEventListener('change', load); load();
+    return [settings, el('div', { class: 'card' }, el('h3', { text: t('ap_queue_t') }), el('div', { class: 'row' }, field(t('ap_filter'), filter)), holder)];
   }
 
   // ---------------------------------------------------------------- players

@@ -108,3 +108,10 @@ Dashboard -> **Verification** -> *Verification log*: a toggle, a channel picker 
 * Safety: a logging problem can never change a verification. Recording an event never throws, the reply does not wait for delivery and the worker has its own error handling. Retention: finished rows older than 90 days are pruned (pending rows never).
 * Audit: `verification.log.set` (setting changed, with the actor), `verification.log.test`, `verification.log.delivery_failed`. The table itself is the history M3 will search.
 * Permissions needed in the log channel: View Channel, Send Messages, Embed Links (the test button reports exactly which one is missing). Mentions in the embed never ping.
+
+
+## Administrator approval (optional, per server)
+
+When a server turns on *Require administrator approval for citizenship verification*, a successful verification (or a global link used in that server)
+records the identity but does not create the server link or grant roles until an administrator approves. See `docs/APPLICATIONS.md`. With the setting
+OFF (the default) everything above is unchanged.

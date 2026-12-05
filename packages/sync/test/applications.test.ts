@@ -1,54 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { applicationChannelName, channelMarker, parseChannelMarker } from '@aon/core';
 import { addAdminRole, createApplication, decideApplication, ensureGuild, getApplication, requeueChannel, setApprovalSettings, type Db } from '@aon/db';
-import {
-  GatewayError, checkOpenChannel, reconcileApplications, sweepOrphanChannels,
-  type ApplicationDeps, type ApplicationNotice, type FoundReviewChannel, type ReviewChannelSpec, type ReviewGateway, type ReviewMessageData,
-} from '../src/index.js';
+import { GatewayError, checkOpenChannel, reconcileApplications, sweepOrphanChannels, type ApplicationDeps, type ReviewChannelSpec } from '../src/index.js';
 import { freshDb } from './harness.js';
+import { FakeReview } from './fake-review.js';
 
 const T0 = new Date('2026-12-01T10:00:00Z');
 const MIN = 60_000, DAY = 86_400_000;
 const at = (ms: number) => new Date(T0.getTime() + ms);
-
-interface Chan { guildId: string; spec: ReviewChannelSpec; messages: Map<string, ReviewMessageData> }
-class FakeReview implements ReviewGateway {
-  channels = new Map<string, Chan>(); n = 0;
-  missing: string[] = []; managerRoles: string[] = ['role-admin'];
-  dms: ApplicationNotice[] = []; dmMode: 'sent' | 'blocked' | 'error' = 'sent';
-  /** Queued errors per operation: each call consumes one. */
-  errors: Record<string, GatewayError[]> = {};
-  calls: string[] = [];
-  hook: { onCreate?: () => Promise<void> } = {};
-  private maybeFail(op: string) { const e = this.errors[op]?.shift(); if (e) throw e; }
-  async missingPermissions() { this.calls.push('perms'); return this.missing; }
-  async reviewerRoleIds() { return this.managerRoles; }
-  async createReviewChannel(guildId: string, spec: ReviewChannelSpec) {
-    this.calls.push(`create:${spec.name}`); this.maybeFail('create');
-    if (this.hook.onCreate) await this.hook.onCreate();
-    const id = `chan-${++this.n}`; this.channels.set(id, { guildId, spec, messages: new Map() }); return { id };
-  }
-  async channelExists(_g: string, id: string) { this.calls.push(`exists:${id}`); this.maybeFail('exists'); return this.channels.has(id); }
-  async findReviewChannels(guildId: string): Promise<FoundReviewChannel[]> {
-    this.maybeFail('find');
-    return [...this.channels].filter(([, c]) => c.guildId === guildId).flatMap(([id, c]) => { const a = parseChannelMarker(c.spec.topic); return a ? [{ id, applicationId: a }] : []; });
-  }
-  async deleteChannel(_g: string, id: string) {
-    this.calls.push(`delete:${id}`); this.maybeFail('delete');
-    if (!this.channels.has(id)) throw new GatewayError('not_found', 'Unknown Channel');
-    this.channels.delete(id);
-  }
-  async postReviewMessage(_g: string, channelId: string, data: ReviewMessageData) {
-    this.maybeFail('post'); const c = this.channels.get(channelId); if (!c) throw new GatewayError('not_found', 'Unknown Channel');
-    const id = `msg-${++this.n}`; c.messages.set(id, data); return { id };
-  }
-  async messageExists(channelId: string, id: string) { return this.channels.get(channelId)?.messages.has(id) ?? false; }
-  async sendDirectMessage(_u: string, notice: ApplicationNotice) {
-    if (this.dmMode === 'error') throw new GatewayError('transient', 'discord 500');
-    if (this.dmMode === 'sent') this.dms.push(notice);    // a blocked DM is not delivered
-    return this.dmMode;
-  }
-}
 
 const G = 'guildA', H = 'guildB';
 async function world() {
@@ -237,21 +196,24 @@ describe('the database is the truth: repairs', () => {
 
 describe('completion after approval survives a crash', () => {
   it('runs once approved, retries on failure, and waits while no completer is registered', async () => {
-    const { db, deps } = await world();
+    const { db, deps, setNow } = await world();
     const a = await open(db, 'u1', { wantsChannel: false });
     await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: at(MIN) });
     await reconcileApplications(deps);
     expect((await getApplication(db, a.id))!.completedAt).toBeNull();                          // nothing registered yet: untouched
     let calls = 0;
     deps.completers = { citizenship: async () => (++calls === 1 ? { ok: false, error: 'discord down' } : { ok: true }) };
+    setNow(at(10 * MIN));
     expect((await reconcileApplications(deps)).completionFailures).toBe(1);
     expect(await getApplication(db, a.id)).toMatchObject({ completedAt: null, completionAttempts: 1, completionError: 'discord down' });
+    expect((await reconcileApplications(deps)).completed).toBe(0);                             // spaced out: not retried within 2 minutes
+    setNow(at(13 * MIN));
     expect((await reconcileApplications(deps)).completed).toBe(1);
     expect((await getApplication(db, a.id))!.completedAt).not.toBeNull();
     expect((await reconcileApplications(deps)).completed).toBe(0); expect(calls).toBe(2);
   });
   it('a completer that throws is recorded, not propagated', async () => {
-    const { db, deps } = await world();
+    const { db, deps, setNow } = await world(); setNow(at(10 * MIN));
     const a = await open(db, 'u1', { wantsChannel: false });
     await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: at(MIN) });
     deps.completers = { citizenship: async () => { throw new Error('kaboom'); } };

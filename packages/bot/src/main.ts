@@ -11,6 +11,8 @@ import { loadConfig } from './config.js';
 import { DiscordJsGateway } from './discord-gateway.js';
 import { handleButton, handleCommand, handleModal, onGuildInstalled, type BotDeps } from './handlers.js';
 import { createDiscordPanelPublisher } from './panel-publisher.js';
+import { citizenshipCompleter, startApplicationWorker } from './applications.js';
+import { DiscordReviewGateway } from './review-gateway.js';
 import { toButtonInvocation, toInvocation, toModalInvocation } from './interactions.js';
 import { startScheduler } from './scheduler.js';
 import { createDiscordVerificationLogSink } from './verification-log-sink.js';
@@ -30,8 +32,9 @@ async function main() {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });   // no privileged intents required
   const discord = new DiscordJsGateway(client);
   const panelPublisher = createDiscordPanelPublisher(client);        // one publisher for the /admin verify-panel command AND the dashboard
+  const reviewGateway = new DiscordReviewGateway(client, db);          // review channels + applicant DMs (application engine)
   const deps: BotDeps = { db, game, discord,
-    panelPublisher,
+    panelPublisher, reviewGateway,
     httpStats: () => ({ ...game.http.stats }), log, ...(cfg.mediaBaseUrl ? { mediaBaseUrl: cfg.mediaBaseUrl } : {}) };
 
   client.on(Events.GuildCreate, (g) => { onGuildInstalled(db, g.id, g.name).catch((e) => log(`guildCreate failed: ${e instanceof Error ? e.message : e}`)); });
@@ -55,6 +58,8 @@ async function main() {
   const logSink = createDiscordVerificationLogSink(client);
   const vlog = startVerificationLogWorker({ db, sink: logSink, log });   // durable outbox: events are in the database first, delivered (and retried) from here
   deps.onVerificationEvent = vlog.kick;
+  const applications = startApplicationWorker({ db, gateway: reviewGateway, completers: { citizenship: citizenshipCompleter(deps) }, log });   // reconciles review channels, DMs and approvals (crash safe)
+  deps.onApplicationChange = applications.kick;
   const scheduler = startScheduler(db, (guildId) => syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }), log);
 
   const health = async () => ({ database: await db.ping(), discord: client.isReady(), gameApi: { ...game.http.stats } as Record<string, number | null> });
@@ -70,7 +75,7 @@ async function main() {
       syncUser: (guildId, userId) => syncOneUser({ db, game, discord, log }, guildId, userId),
       explainUser: (guildId, userId) => previewOneUser({ db, game, discord, log }, guildId, userId),
       onUnlinked: async (guildId, userId, roleIds) => { const ok = await discord.assignableRoles(guildId); for (const r of roleIds) if (ok.has(r)) await discord.removeRole(guildId, userId, r, 'AoN role bot: account unlinked').catch(() => undefined); },
-      panelPublisher, verificationLog: { sink: logSink, kick: vlog.kick }, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
+      panelPublisher, verificationLog: { sink: logSink, kick: vlog.kick }, onApplicationChange: applications.kick, reviewGateway, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
     });
     await app.listen({ port: cfg.port, host: '0.0.0.0' });
     log(`dashboard + health on :${cfg.port} (${web.appBaseUrl})`);
@@ -85,7 +90,7 @@ async function main() {
     closeHttp = () => new Promise<void>((r) => { http.close(() => r()); });
   }
 
-  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
+  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); applications.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
   process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 }
 main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });

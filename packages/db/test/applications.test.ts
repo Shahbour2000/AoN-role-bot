@@ -6,7 +6,7 @@ import { APPLICATION_RULES } from '@aon/core';
 import {
   cancelApplication, countPendingApplications, createApplication, decideApplication, ensureGuild, expireDueApplications, forceLink, getApplication, getApprovalSettings, listApplicationEvents,
   listApplications, listAwaitingCompletion, listChannelHealthChecks, listChannelWork, listNoticesDue, markChannelMissing, migrate, recordChannelCreated, recordChannelDeleted, recordChannelFailure,
-  recordCompletion, recordNotice, reopenApplication, requeueChannel, scheduleChannelCheck, setApprovalSettings, type Db,
+  recordCompletion, recordNotice, reopenApplication, requeueChannel, requeueCompletion, scheduleChannelCheck, setApprovalSettings, type Db,
 } from '../src/index.js';
 import { MIGRATIONS_DIR, emptyDb, freshDb, rejects } from './helpers.js';
 
@@ -32,7 +32,7 @@ describe('migration 0020 is additive', () => {
     const links = (await db.query('SELECT * FROM account_links ORDER BY id')).rows; const global = (await db.query('SELECT * FROM global_links ORDER BY id')).rows;
     const guilds = (await db.query('SELECT guild_id, name, community_type, language, require_staff_approval FROM guilds ORDER BY guild_id')).rows;
 
-    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual(['0020_applications_foundation.sql']);
+    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual(['0020_applications_foundation.sql', '0021_application_completion_retry.sql']);
     expect((await db.query('SELECT * FROM account_links ORDER BY id')).rows).toEqual(links);
     expect((await db.query('SELECT * FROM global_links ORDER BY id')).rows).toEqual(global);
     expect((await db.query('SELECT guild_id, name, community_type, language, require_staff_approval FROM guilds ORDER BY guild_id')).rows).toEqual(guilds);
@@ -99,7 +99,7 @@ describe('decisions', () => {
     expect(r.ok && r.application.decidedAt).toEqual(at(5000));
     expect((await listApplicationEvents(db, a.id, A)).map((e) => e.action)).toEqual(['created', 'approved']);
     expect(await actions(db, A)).toEqual(['application.citizenship.created', 'application.citizenship.approved']);
-    expect(await listAwaitingCompletion(db)).toHaveLength(1);
+    expect(await listAwaitingCompletion(db, 25, at(60_000))).toHaveLength(1);
   });
   it('two reviewers racing: exactly one wins and the loser learns who', async () => {
     const db = await world();
@@ -304,18 +304,22 @@ describe('applicant notice and completion', () => {
   it('an approval stays "awaiting completion" until the completion succeeds (crash recovery)', async () => {
     const db = await world();
     const a = await open(db, 'u1'); await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) });
-    expect((await listAwaitingCompletion(db)).map((x) => x.id)).toEqual([a.id]);
-    await recordCompletion(db, a.id, { ok: false, error: 'discord down' });
+    expect((await listAwaitingCompletion(db, 25, at(60_000))).map((x) => x.id)).toEqual([a.id]);
+    await recordCompletion(db, a.id, { ok: false, error: 'discord down', now: at(10 * 60_000) });
     expect(await getApplication(db, a.id)).toMatchObject({ completedAt: null, completionAttempts: 1, completionError: 'discord down' });
-    expect(await listAwaitingCompletion(db)).toHaveLength(1);
+    expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 60_000))).toEqual([]);          // spaced out: not again within 2 minutes
+    expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 121_000))).toHaveLength(1);
+    expect(await requeueCompletion(db, a.id, B, 'adm')).toBe(false);                             // another server cannot touch it
+    expect(await requeueCompletion(db, a.id, A, 'adm', at(10 * 60_000 + 500))).toBe(true);
+    expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 1000))).toHaveLength(1);        // an administrator's retry is immediate
     await recordCompletion(db, a.id, { ok: true });
     expect(await getApplication(db, a.id)).toMatchObject({ completionError: null }); expect((await getApplication(db, a.id))!.completedAt).not.toBeNull();
-    expect(await listAwaitingCompletion(db)).toEqual([]);
+    expect(await listAwaitingCompletion(db, 25, at(60_000))).toEqual([]);
   });
   it('rejected and expired applications never wait for completion', async () => {
     const db = await world();
     const a = await open(db, 'u1'); await decideApplication(db, { id: a.id, guildId: A, decision: 'rejected', reviewerId: 'adm', now: at(1) });
-    expect(await listAwaitingCompletion(db)).toEqual([]);
+    expect(await listAwaitingCompletion(db, 25, at(60_000))).toEqual([]);
   });
 });
 

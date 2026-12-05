@@ -6,3 +6,4 @@ export * from './unverified.js';
 export * from './verification-log.js';
 export * from './application-ports.js';
 export * from './applications.js';
+export * from './citizenship.js';

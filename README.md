@@ -32,8 +32,9 @@ What each server type can do (and what is not possible with the current API) is 
 | `/admin pending\|approve\|reject\|unlink\|diagnostics` | Manage Server | staff-approval queue, unlink, diagnostics |
 | `/help` | everyone | usage |
 
-Permissions are enforced on the server for every call (hiding a command in Discord is only cosmetic). The bot needs **Manage Roles** only —
-never Administrator — and refuses to manage roles that carry Administrator / Manage Server / Manage Roles, `@everyone`, integration roles,
+Permissions are enforced on the server for every call (hiding a command in Discord is only cosmetic). The bot needs **Manage Roles** for role sync and, only for
+the optional citizenship approval, **Manage Channels** (plus View Channels, Send Messages, Embed Links, Read Message History) to create private
+review channels. It never needs Administrator, and without Manage Channels approval still works from the dashboard. It refuses to manage roles that carry Administrator / Manage Server / Manage Roles, `@everyone`, integration roles,
 or roles above its own.
 
 ## Repository layout

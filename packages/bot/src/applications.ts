@@ -1,0 +1,76 @@
+import { parseApplicationButtonId } from '@aon/core';
+import { getApplication, hasAdminRole, type Db } from '@aon/db';
+import { reconcileApplications, reviewApplication, sweepAllOrphans, type ApplicationDeps, type Completer, type ReviewGateway } from '@aon/sync';
+import type { BotDeps, ButtonInvocation, Reply } from './handlers.js';
+import { t, type Lang } from './messages.js';
+import { esc } from './shared.js';
+import { finishCitizenship } from './verification.js';
+
+const nowOf = (d: { now?: () => Date }): Date => (d.now ?? (() => new Date()))();
+
+/**
+ * Approve / Reject buttons of a review message. Nothing in the button is trusted except the application id: the server comes from the interaction,
+ * the reviewer's authority is what Discord reported for THIS click (re-checked every time, so seeing the channel never authorizes), and the type,
+ * the applicant and the state are read from the database. The reply is private to the reviewer.
+ */
+export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocation, lang: Lang): Promise<void> {
+  const reply = (r: Reply) => (inv.reply ?? inv.update)(r);
+  const parsed = parseApplicationButtonId(inv.customId);
+  if (!parsed || !inv.guildId) return reply({ content: t(lang, 'ap_not_found') });
+  await inv.deferReply?.();
+  const trusted = await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? []);
+  const decision = parsed.action === 'approve' ? 'approved' : 'rejected';
+  const r = await reviewApplication(deps.db, { applicationId: parsed.applicationId, guildId: inv.guildId, decision, reviewerId: inv.userId, canManageGuild: inv.canManageGuild, hasTrustedRole: trusted, now: nowOf(deps) });
+  if (r.ok) {
+    try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
+    return reply({ content: decision === 'approved' ? t(lang, 'ap_done_approved', { name: esc(r.application.playerUsername ?? r.application.playerId) }) : t(lang, 'ap_done_rejected') });
+  }
+  switch (r.code) {
+    case 'NOT_AUTHORIZED': return reply({ content: t(lang, 'ap_not_authorized') });
+    case 'SELF_REVIEW': return reply({ content: t(lang, 'ap_self_review') });
+    case 'EXPIRED': return reply({ content: t(lang, 'ap_expired_now') });
+    case 'IDENTITY_CHANGED': return reply({ content: t(lang, 'ap_identity_changed') });
+    case 'ALREADY_DECIDED': {
+      const status = t(lang, `ap_st_${r.status}` as 'ap_st_approved');
+      return reply({ content: r.decidedBy ? t(lang, 'ap_already', { status, by: r.decidedBy }) : t(lang, 'ap_already_system', { status }) });
+    }
+    default: return reply({ content: t(lang, 'ap_not_found') });
+  }
+}
+
+/** Completion of an approved citizenship application: creates the server link and grants the roles (see `finishCitizenship`). */
+export function citizenshipCompleter(deps: BotDeps): Completer {
+  return async (app) => {
+    const fresh = await getApplication(deps.db, app.id);                    // never act on a stale copy
+    if (!fresh || fresh.status !== 'approved') return { ok: false, error: 'not_approved' };
+    return finishCitizenship({ deps, guildId: fresh.guildId, userId: fresh.applicantDiscordId }, { playerId: fresh.playerId, username: fresh.playerUsername });
+  };
+}
+
+export interface ApplicationWorker { kick(): void; stop(): void }
+/**
+ * Runs the application engine's reconciler: at start, every minute, and shortly after `kick()` (a new application or a decision). Passes never overlap.
+ * Orphan channels are swept once an hour. Every failure is logged and recorded on the rows; the worker itself never dies.
+ */
+export function startApplicationWorker(o: { db: Db; gateway: ReviewGateway; completers: ApplicationDeps['completers']; log?: (m: string) => void; now?: () => Date; intervalMs?: number; sweepEveryMs?: number }): ApplicationWorker {
+  const deps: ApplicationDeps = { db: o.db, gateway: o.gateway, ...(o.now ? { now: o.now } : {}), ...(o.log ? { log: o.log } : {}), ...(o.completers ? { completers: o.completers } : {}) };
+  let running = false, again = false, stopped = false, lastSweep = 0; let timer: NodeJS.Timeout | undefined;
+  const run = async (): Promise<void> => {
+    if (stopped) return;
+    if (running) { again = true; return; }
+    running = true;
+    try {
+      const s = await reconcileApplications(deps);
+      if (s.channelsCreated || s.channelsDeleted || s.expired || s.noticesSent || s.completed || s.completionFailures || s.channelFailures) o.log?.(`applications: ${JSON.stringify(s)}`);
+      const t = Date.now();
+      if (t - lastSweep >= (o.sweepEveryMs ?? 3_600_000)) { lastSweep = t; await sweepAllOrphans(deps); }
+    } catch (e) { o.log?.(`application worker error: ${e instanceof Error ? e.message : 'unknown'}`); }
+    finally { running = false; if (again && !stopped) { again = false; setTimeout(() => { run().catch(() => undefined); }, 1000).unref(); } }
+  };
+  const interval = setInterval(() => { run().catch(() => undefined); }, o.intervalMs ?? 60_000); interval.unref();
+  setTimeout(() => { run().catch(() => undefined); }, 5000).unref();
+  return {
+    kick: () => { if (timer || stopped) return; timer = setTimeout(() => { timer = undefined; run().catch(() => undefined); }, 500); timer.unref(); },
+    stop: () => { stopped = true; clearInterval(interval); if (timer) clearTimeout(timer); },
+  };
+}

@@ -7,7 +7,8 @@ import { getProfileCardSettings, getProfileMessage,
 import { publishVerificationPanel, syncGuild, syncOneUser, type DiscordGateway, type PanelPublisher, type GameData, type GuildSyncDeps, type UserSyncResult } from '@aon/sync';
 import { t, type Lang, type MsgKey } from './messages.js';
 import { buildProfileEmbed, type EmbedJson } from './profile-card.js';
-import { checkTicket, closeTicket, newCode, openTicket } from './verification.js';
+import { awaitingApprovalNote, checkTicket, closeTicket, newCode, openTicket } from './verification.js';
+import { handleApplicationButton } from './applications.js';
 import { describeSync, esc, gameFailure, removeGrantedRoles, syncDeps } from './shared.js';
 import { buildGuildSyncEmbed, buildUserSyncEmbed, guildSyncFallbackText, type GuildSyncView } from './sync-embed.js';
 
@@ -63,6 +64,10 @@ export interface BotDeps {
   /** Called after a verification event was recorded in the outbox so the delivery worker runs right away (optional; the worker also polls). */
   onVerificationEvent?: () => void;
   verifier?: OwnershipVerifier;
+  /** Discord side of the application engine (review channels, DMs). Absent => applications are created dashboard-only. */
+  reviewGateway?: import('@aon/sync').ReviewGateway;
+  /** Wakes the application worker right after something changed (a new application, a decision) so Discord catches up in seconds, not minutes. */
+  onApplicationChange?: () => void;
   /** Where relative avatar paths live (UNVERIFIED assumption about the game's media host; configurable). */
   mediaBaseUrl?: string;
   discord: DiscordGateway;
@@ -139,7 +144,7 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       const target = inv.user('user') ?? inv.userId; const mine = target === inv.userId;
       if (mine) await ensureGuildLink(deps.db, { guildId: inv.guildId, discordUserId: inv.userId });
       const link = await findLinkForUser(deps.db, inv.guildId, target);
-      if (!link) return inv.reply({ content: mine ? t(lang, 'profile_not_linked') : t(lang, 'profile_other_not_linked', { user: target }) });
+      if (!link) return inv.reply({ content: mine ? (await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang)) ?? t(lang, 'profile_not_linked') : t(lang, 'profile_other_not_linked', { user: target }) });
       if (link.status === 'pending') return inv.reply({ content: t(lang, 'profile_pending') });
       if (onCooldown(deps, inv.userId, 'profile')) return inv.reply({ content: t(lang, 'cooldown') });
       await inv.defer({ public: inv.bool('private') !== true });
@@ -155,14 +160,14 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
     case 'link-status/link-status': {
       await ensureGuildLink(deps.db, { guildId: inv.guildId, discordUserId: inv.userId });
       const l = await findLinkForUser(deps.db, inv.guildId, inv.userId);
-      if (!l) return inv.reply({ content: t(lang, 'status_none') });
+      if (!l) return inv.reply({ content: (await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang)) ?? t(lang, 'status_none') });
       const nm = esc(l.username ?? l.playerId);
       return inv.reply({ content: l.status === 'pending' ? t(lang, 'status_pending', { name: nm, id: l.playerId }) : t(lang, 'status_linked', { name: nm, id: l.playerId, sync: l.lastSyncedAt ? `<t:${Math.floor(l.lastSyncedAt.getTime() / 1000)}:R>` : t(lang, 'never') }) });
     }
     case 'sync/me': {
       await ensureGuildLink(deps.db, { guildId: inv.guildId, discordUserId: inv.userId });
       const l = await findLinkForUser(deps.db, inv.guildId, inv.userId);
-      if (!l) return inv.reply({ content: t(lang, 'sync_need_link') });
+      if (!l) return inv.reply({ content: (await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang)) ?? t(lang, 'sync_need_link') });
       if (l.status === 'pending') return inv.reply({ content: t(lang, 'sync_need_approval') });
       if (onCooldown(deps, inv.userId, 'sync')) return inv.reply({ content: t(lang, 'cooldown') });
       await inv.defer();
@@ -259,6 +264,7 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
   const [kind, tk] = inv.customId.split(':');
   const lang: Lang = inv.guildId ? (await getGuildConfig(deps.db, inv.guildId))?.language ?? 'en' : 'en';
   if (kind === 'vt' || kind === 'vc' || kind === 'vn' || kind === 'vx') return handleVerificationButton(deps, inv, kind, tk, lang);
+  if (kind === 'ap') return handleApplicationButton(deps, inv, lang);          // approve / reject on a review message (authorization is re-checked inside)
   const p = tk ? pending.get(tk) : undefined;
   if (!inv.guildId || !p || p.expires < nowMs) return inv.update({ content: t(lang, 'link_expired') });
 

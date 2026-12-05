@@ -287,15 +287,28 @@ export async function recordNotice(db: Db, id: string, result: 'sent' | 'blocked
 
 // ---------------------------------------------------------------- completion after approval (idempotent, recoverable)
 
-export async function listAwaitingCompletion(db: Db, limit = 25): Promise<Application[]> {
-  return (await db.query<Row>(`SELECT * FROM applications WHERE status='approved' AND completed_at IS NULL AND completion_attempts < $2 ORDER BY decided_at LIMIT $1`, [limit, APPLICATION_RULES.maxChannelAttempts])).rows.map(map);
+/** Approved applications whose type specific work is due. A failed attempt is retried after 2 min x attempts so far, and given up after the limit. */
+export async function listAwaitingCompletion(db: Db, limit = 25, now: Date = new Date()): Promise<Application[]> {
+  return (await db.query<Row>(
+    `SELECT * FROM applications WHERE status='approved' AND completed_at IS NULL AND completion_attempts < $2 AND (completion_next_attempt_at IS NULL OR completion_next_attempt_at <= $3) ORDER BY decided_at LIMIT $1`,
+    [limit, APPLICATION_RULES.maxChannelAttempts, now])).rows.map(map);
 }
-export async function recordCompletion(db: Db, id: string, o: { ok: boolean; error?: string }): Promise<void> {
+/** Approved applications that gave up completing (shown in the dashboard; an administrator can retry). */
+export async function requeueCompletion(db: Db, id: string, guildId: string, actor: string | null, now: Date = new Date()): Promise<boolean> {
+  return db.tx(async (t) => {
+    const { rows } = await t.query<Row>(`UPDATE applications SET completion_attempts=0, completion_error=NULL, completion_next_attempt_at=NULL, updated_at=$3 WHERE id=$1 AND guild_id=$2 AND status='approved' AND completed_at IS NULL RETURNING *`, [id, guildId, now]);
+    if (!rows[0]) return false;
+    await event(t, map(rows[0]), 'completion_requeued', actor);
+    return true;
+  });
+}
+export async function recordCompletion(db: Db, id: string, o: { ok: boolean; error?: string; now?: Date }): Promise<void> {
+  const now = o.now ?? new Date();
   await db.tx(async (t) => {
     const r = (await t.query<Row>(`SELECT * FROM applications WHERE id=$1 AND status='approved' FOR UPDATE`, [id])).rows[0];
     if (!r) return;
-    if (o.ok) await t.query('UPDATE applications SET completed_at=now(), completion_error=NULL, updated_at=now() WHERE id=$1 AND completed_at IS NULL', [id]);
-    else await t.query('UPDATE applications SET completion_attempts=completion_attempts+1, completion_error=$2, updated_at=now() WHERE id=$1', [id, clip(o.error, 300)]);
+    if (o.ok) await t.query('UPDATE applications SET completed_at=$2, completion_error=NULL, updated_at=$2 WHERE id=$1 AND completed_at IS NULL', [id, now]);
+    else await t.query(`UPDATE applications SET completion_attempts=completion_attempts+1, completion_error=$2, completion_next_attempt_at=$3::timestamptz + ((completion_attempts + 1) * interval '2 minutes'), updated_at=$3 WHERE id=$1`, [id, clip(o.error, 300), now]);
     await event(t, map(r), o.ok ? 'completed' : 'completion_failed', null, o.ok ? {} : { error: clip(o.error, 300) });
   });
 }

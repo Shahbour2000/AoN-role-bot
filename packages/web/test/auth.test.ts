@@ -97,7 +97,7 @@ describe('guild authorization (live, server-side)', () => {
     const j = (await get(c, l, '/api/guilds')).json() as { guilds: { id: string; installed: boolean; inviteUrl?: string }[] };
     expect(j.guilds.map((g) => g.id).sort()).toEqual([G1, G3, '100000009'].sort());
     expect(j.guilds.find((g) => g.id === G1)!.installed).toBe(true);
-    const un = j.guilds.find((g) => g.id === '100000009')!; expect(un.installed).toBe(false); expect(un.inviteUrl).toContain('permissions=268435456');
+    const un = j.guilds.find((g) => g.id === '100000009')!; expect(un.installed).toBe(false); expect(un.inviteUrl).toContain('permissions=268520464');
     expect(un.inviteUrl).not.toContain('permissions=8');                       // never requests Administrator
   });
   it('403 for a guild the user cannot manage, and the SAME 403 for a guild that does not exist (no existence leak)', async () => {

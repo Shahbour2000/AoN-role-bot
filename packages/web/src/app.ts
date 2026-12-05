@@ -13,9 +13,10 @@ import {
   getSyncStatus, listAudit, listLinksDetailed, listRoleMappings, listSyncJobs, removeRoleMapping, reviewLink, saveLadder, updateGuildSettings, DEFAULT_LADDER_SEED, type Db,
   verificationStats, getPanel, savePanelSettings,
   closeLockedAttempt, getOpenLockedAttempt, listReviewQueue, getProfileCardSettings, setProfileCardSettings, listProfileMessages, setProfileMessage, deleteProfileMessage,
+  countPendingApplications, getApplication, getApprovalSettings, listApplicationEvents, listApplications, reopenApplication, requeueChannel, requeueCompletion, setApprovalSettings, type Application,
   setProxyCountry, removeProxyCountry, setIdentityRole, listAdminRoles, addAdminRole, removeAdminRole, guildsWithAdminRoles, MAX_ADMIN_ROLES,
 } from '@aon/db';
-import { publishVerificationPanel, sendVerificationLogTest, type PanelPublisher, type VerificationLogSink } from '@aon/sync';
+import { publishVerificationPanel, reviewApplication, sendVerificationLogTest, type PanelPublisher, type ReviewGateway, type VerificationLogSink } from '@aon/sync';
 import type { WebConfig } from './config.js';
 import { open, pkceChallenge, randomToken, safeEqual, seal, sha256 } from './crypto.js';
 import { DiscordAuthError, type DiscordBotRest, type DiscordGuildInfo, type DiscordOAuth } from './discord.js';
@@ -46,12 +47,18 @@ export interface WebDeps {
   panelPublisher?: PanelPublisher;
   /** Verification log delivery (M2b): the sink used by the "send a test message" button and a hook that wakes the outbox worker. Absent => the test answers `sink_unavailable`. */
   verificationLog?: { sink: VerificationLogSink; kick?: () => void };
+  /** Application engine (citizenship approval): Discord side, used here only to report which permissions the bot is missing. Absent => `missingPermissions` is null. */
+  reviewGateway?: ReviewGateway;
+  /** Wakes the application worker after a decision made in the dashboard. */
+  onApplicationChange?: () => void;
   /** Extra origins the dashboard may load entity images from (the game API's own origin). Nothing else is ever allowed. */
   imageOrigins?: string[];
   health?(): Promise<{ database: boolean; discord: boolean; gameApi: Record<string, number | null> | null }>;
   now?: () => Date; log?: (m: string) => void; publicDir?: string;
 }
 
+/** Manage Roles (role sync) + Manage Channels (private review channels) + View Channels + Send Messages + Embed Links + Read Message History. Servers that already installed the bot keep working without the new ones: review requests then fall back to dashboard-only decisions. */
+export const INVITE_PERMISSIONS = 0x10000000 + 0x10 + 0x400 + 0x800 + 0x4000 + 0x10000;
 const SESSION_COOKIE = 'aon_session';
 const OAUTH_COOKIE = 'aon_oauth';
 const SNOWFLAKE = /^\d{5,25}$/;
@@ -232,7 +239,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const out = [];
     for (const g of [...manageable, ...trustedGuilds]) {
       const installed = await guildExists(db, g.id);
-      out.push({ id: g.id, name: g.name, icon: g.icon, installed, access: canManageGuild(g) ? 'admin' : 'trusted', ...(installed ? {} : { inviteUrl: `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: cfg.clientId, scope: 'bot applications.commands', permissions: String(0x10000000), guild_id: g.id, disable_guild_select: 'true' })}` }) });
+      out.push({ id: g.id, name: g.name, icon: g.icon, installed, access: canManageGuild(g) ? 'admin' : 'trusted', ...(installed ? {} : { inviteUrl: `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: cfg.clientId, scope: 'bot applications.commands', permissions: String(INVITE_PERMISSIONS), guild_id: g.id, disable_guild_select: 'true' })}` }) });
     }
     return { guilds: out };
   });
@@ -742,6 +749,86 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     return (await closeLockedAttempt(db, { guildId: a.guildId, attemptId: (req.params as { attemptId: string }).attemptId, actorId: a.session.discordUserId, outcome: 'dismissed' })) ? { ok: true } : fail(reply, 404, 'not_found');
   });
 
+  // ------------------------------------------------------------------ applications (citizenship approval; the same engine will serve embassies)
+  const APPLICATION_STATUS = z.enum(['pending', 'approved', 'rejected', 'expired', 'cancelled']);
+  /** What the dashboard may show about an application. Game ids and names are public profile data; nothing here is a secret. */
+  const appView = (x: Application) => ({
+    id: x.id, type: x.type, seq: x.seq, status: x.status, applicantDiscordId: x.applicantDiscordId, playerId: x.playerId, playerUsername: x.playerUsername,
+    profileUrl: `https://app.ageofnations.world/player/${encodeURIComponent(x.playerId)}`, proof: typeof x.payload['proof'] === 'string' ? x.payload['proof'] : null,
+    createdAt: x.createdAt, expiresAt: x.expiresAt, decidedAt: x.decidedAt, decidedBy: x.decidedBy, decisionReason: x.decisionReason, reopenedFrom: x.reopenedFrom,
+    channel: { state: x.channelState, error: x.channelError, id: x.reviewChannelId, unavailable: Array.isArray(x.payload['channelUnavailable']) ? x.payload['channelUnavailable'] : [] },
+    notice: x.noticeState, completion: { done: x.completedAt !== null, error: x.completionError, attempts: x.completionAttempts },
+  });
+  const missingChannelPermissions = async (guildId: string): Promise<string[] | null> => (deps.reviewGateway ? deps.reviewGateway.missingPermissions(guildId).catch(() => null) : null);
+  app.get('/api/guilds/:guildId/applications/settings', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const st = await getApprovalSettings(db, a.guildId); if (!st) return fail(reply, 404, 'bot_not_installed');
+    return { settings: { citizenshipApprovalRequired: st.citizenshipApprovalRequired, expiryDays: st.expiryDays, reviewCategoryId: st.reviewCategoryId }, canEdit: a.level === 'admin', missingPermissions: await missingChannelPermissions(a.guildId), pending: await countPendingApplications(db, a.guildId) };
+  });
+  app.put('/api/guilds/:guildId/applications/settings', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;            // turning approval on changes who becomes a citizen: Manage Server / Administrator only
+    const body = z.object({ citizenshipApprovalRequired: z.boolean().optional(), expiryDays: z.number().int().min(1).max(60).optional(), reviewCategoryId: z.string().regex(SNOWFLAKE).nullable().optional() }).strict().safeParse(req.body);
+    if (!body.success) return fail(reply, 422, 'validation');
+    if (body.data.reviewCategoryId) {
+      const chans = await deps.botRest.listChannels(a.guildId); if (!chans) return unavailable(reply);
+      if (!chans.some((c) => c.id === body.data.reviewCategoryId && c.type === 4)) return fail(reply, 422, 'category_invalid');
+    }
+    const d = body.data;
+    const next = await setApprovalSettings(db, { guildId: a.guildId, actor: a.session.discordUserId, ...(d.citizenshipApprovalRequired !== undefined ? { citizenshipApprovalRequired: d.citizenshipApprovalRequired } : {}),
+      ...(d.expiryDays !== undefined ? { expiryDays: d.expiryDays } : {}), ...(d.reviewCategoryId !== undefined ? { reviewCategoryId: d.reviewCategoryId } : {}) });
+    return next ? { ok: true, settings: { citizenshipApprovalRequired: next.citizenshipApprovalRequired, expiryDays: next.expiryDays, reviewCategoryId: next.reviewCategoryId } } : fail(reply, 404, 'bot_not_installed');
+  });
+  app.get('/api/guilds/:guildId/categories', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const chans = await deps.botRest.listChannels(a.guildId);
+    return chans ? { categories: chans.filter((c) => c.type === 4).sort((x, y) => x.position - y.position).map((c) => ({ id: c.id, name: c.name })) } : unavailable(reply);
+  });
+  app.get('/api/guilds/:guildId/applications', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const q = z.object({ status: APPLICATION_STATUS.optional(), limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).max(10000).optional() }).safeParse(req.query);
+    if (!q.success) return fail(reply, 422, 'validation');
+    const [items, pending] = await Promise.all([listApplications(db, a.guildId, { type: 'citizenship', ...(q.data.status ? { status: q.data.status } : {}), ...(q.data.limit ? { limit: q.data.limit } : {}), ...(q.data.offset ? { offset: q.data.offset } : {}) }), countPendingApplications(db, a.guildId)]);
+    return { items: items.map(appView), pending };
+  });
+  app.get('/api/guilds/:guildId/applications/:applicationId', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const x = await getApplication(db, (req.params as { applicationId: string }).applicationId, a.guildId); if (!x) return fail(reply, 404, 'not_found');
+    return { application: appView(x), events: (await listApplicationEvents(db, x.id, a.guildId)).map((e) => ({ action: e.action, actor: e.actor, at: e.createdAt })) };
+  });
+  app.post('/api/guilds/:guildId/applications/:applicationId/decision', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const body = z.object({ decision: z.enum(['approved', 'rejected']), reason: z.string().trim().max(500).optional() }).strict().safeParse(req.body);
+    if (!body.success) return fail(reply, 422, 'validation');
+    // Authority comes from the guard (Discord permissions / trusted role, re-read for this request), never from the body.
+    const r = await reviewApplication(db, { applicationId: (req.params as { applicationId: string }).applicationId, guildId: a.guildId, decision: body.data.decision, reviewerId: a.session.discordUserId,
+      ...(body.data.reason ? { reason: body.data.reason } : {}), canManageGuild: a.level === 'admin', hasTrustedRole: a.level === 'trusted', now: clock() });
+    if (r.ok) { try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ } return { ok: true, application: appView(r.application) }; }
+    switch (r.code) {
+      case 'NOT_FOUND': return fail(reply, 404, 'not_found');
+      case 'NOT_AUTHORIZED': return fail(reply, 403, 'forbidden');
+      case 'SELF_REVIEW': return fail(reply, 409, 'self_review');
+      case 'EXPIRED': return fail(reply, 409, 'expired');
+      case 'IDENTITY_CHANGED': return fail(reply, 409, 'identity_changed');
+      default: return fail(reply, 409, 'already_decided', { status: r.status, decidedBy: r.decidedBy });
+    }
+  });
+  app.post('/api/guilds/:guildId/applications/:applicationId/retry', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const id = (req.params as { applicationId: string }).applicationId;
+    const channel = await requeueChannel(db, id, a.guildId, a.session.discordUserId); const completion = await requeueCompletion(db, id, a.guildId, a.session.discordUserId);
+    if (!channel && !completion) return fail(reply, 409, 'nothing_to_retry');
+    try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
+    return { ok: true, channel, completion };
+  });
+  app.post('/api/guilds/:guildId/applications/:applicationId/reopen', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const missing = await missingChannelPermissions(a.guildId);
+    const r = await reopenApplication(db, { id: (req.params as { applicationId: string }).applicationId, guildId: a.guildId, actor: a.session.discordUserId, wantsChannel: missing !== null && missing.length === 0, now: clock() });
+    if (r.ok) { try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ } return { ok: true, application: appView(r.application) }; }
+    if (r.code === 'NOT_FOUND' || r.code === 'GUILD_NOT_FOUND') return fail(reply, 404, 'not_found');
+    return fail(reply, 409, r.code === 'DUPLICATE_PENDING' ? 'already_open' : 'not_reopenable');
+  });
+
   // ------------------------------------------------------------------ profile card customisation (M5c)
   app.get('/api/guilds/:guildId/profile-card', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
@@ -1030,7 +1117,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   });
 
   // Public, unauthenticated: only builds the bot invite link (Manage Roles; never Administrator).
-  app.get('/api/public', async () => ({ inviteUrl: `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: cfg.clientId, scope: 'bot applications.commands', permissions: String(0x10000000) })}` }));
+  app.get('/api/public', async () => ({ inviteUrl: `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: cfg.clientId, scope: 'bot applications.commands', permissions: String(INVITE_PERMISSIONS) })}` }));
 
   // ------------------------------------------------------------------ static site (landing + dashboard shell)
   const pub = deps.publicDir;

@@ -1,5 +1,18 @@
 # Changelog
 
+## Phase 2: citizenship approval
+Migration **0021** (additive; `0020` is unchanged from Phase 1). **Default OFF: with the setting off, verification behaves exactly as before.**
+**Added**
+- Per-server setting *Require administrator approval for citizenship verification* (dashboard: Community > Citizenship requests), with expiry days and an optional review-channel category.
+- With it ON: verification records the global identity but creates no server link and no roles; a `citizenship-NNNN` application opens, the member is told, and a private review channel (applicant, administrator roles, trusted roles, bot) carries the review message with Approve / Reject buttons. Without Manage Channels the request is decided from the dashboard.
+- Decisions from the buttons or the dashboard share one rule set (`reviewApplication`): Manage Server / Administrator or trusted role, never the applicant, one winner, same server only, approval refused if the applicant's game-account link changed. Completion (server link, role sync, Unverified role, log event) is separate and retried, so a crash cannot leave an approved member without roles. The review channel is deleted and the applicant gets a DM (closed DMs are recorded).
+- discord.js `ReviewGateway` adapter (refuses to delete any channel without the application marker), `startApplicationWorker`, English and Arabic messages, dashboard page and API (`/applications`, `/applications/settings`, `/categories`, decision / retry / reopen).
+- Waiting-for-approval notes in `/link status`, `/sync me` and `/profile`.
+**Changed**
+- Bot invite permissions: Manage Roles + Manage Channels + View Channels + Send Messages + Embed Links + Read Message History (`268520464`).
+- `ensureGuildLink` / `completeVerification` return `approval_required` / `approvalRequired` when the server requires approval and the member has no link there.
+**Tests:** +8 db (gate), +16 sync, +17 bot flows, +16 bot adapter / rendering, +20 web API, +6 web UI (EN/AR). Updated: migration lists (0021), sidebar item count (14), invite value. Full suites pass on real PostgreSQL 16 (core 162, aon-client 74, db 244, sync 278, bot 189, web 430). No real Discord, no live game API, no real browser.
+
 ## Phase 1: application engine and identity audit (no visible change)
 Migration **0020** (additive). No existing behaviour changes: both approval switches default to OFF and nothing calls the engine yet.
 **Added**

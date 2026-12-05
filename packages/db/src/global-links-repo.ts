@@ -32,16 +32,25 @@ export async function getGlobalLinkForPlayer(db: Db, playerId: string): Promise<
   return rows[0] ? map(rows[0]) : null;
 }
 
-export type EnsureResult = { status: 'created' | 'exists'; linkId: string } | { status: 'no_global_link' };
+/**
+ * `approval_required`: this server asks an administrator to approve new citizens (guilds.citizenship_approval_required) and the member has no
+ * link here yet. NOTHING was changed: the caller opens (or finds) a citizenship application instead. Members who are already linked here are never
+ * affected, and the approval completion calls this with `bypassApproval` after an administrator approved.
+ */
+export type EnsureResult = { status: 'created' | 'exists'; linkId: string } | { status: 'no_global_link' } | { status: 'approval_required' };
 /** Makes the member's global link usable in this server (idempotent). Called only on an explicit user action in that server. */
-export async function ensureGuildLink(db: Db, a: { guildId: string; discordUserId: string }): Promise<EnsureResult> {
+export async function ensureGuildLink(db: Db, a: { guildId: string; discordUserId: string; bypassApproval?: boolean }): Promise<EnsureResult> {
   return db.tx(async (t) => ensureGuildLinkTx(t, a));
 }
-export async function ensureGuildLinkTx(t: Db, a: { guildId: string; discordUserId: string }): Promise<EnsureResult> {
+export async function ensureGuildLinkTx(t: Db, a: { guildId: string; discordUserId: string; bypassApproval?: boolean }): Promise<EnsureResult> {
   const g = (await t.query<Row>(`SELECT * FROM global_links WHERE status='active' AND discord_user_id=$1 FOR SHARE`, [a.discordUserId])).rows[0];
   if (!g) return { status: 'no_global_link' };
   const mine = (await t.query<{ id: string; player_id: string }>(`SELECT id, player_id FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND status IN ('verified','admin_linked')`, [a.guildId, a.discordUserId])).rows[0];
   if (mine && mine.player_id === g.player_id) return { status: 'exists', linkId: mine.id };
+  if (!a.bypassApproval) {
+    const gate = (await t.query<{ r: boolean }>('SELECT citizenship_approval_required AS r FROM guilds WHERE guild_id=$1', [a.guildId])).rows[0];
+    if (gate?.r) return { status: 'approval_required' };
+  }
   if (mine) await t.query(`UPDATE account_links SET status='unlinked', reason='replaced by the global link', reviewed_at=now() WHERE id=$1`, [mine.id]);
   await t.query(`UPDATE account_links SET status='rejected', reason='superseded by the global link', conflict=false WHERE guild_id=$1 AND status='pending' AND (discord_user_id=$2 OR player_id=$3)`, [a.guildId, a.discordUserId, g.player_id]);
   const { rows } = await t.query<{ id: string }>(

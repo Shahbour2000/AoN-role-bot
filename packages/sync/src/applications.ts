@@ -171,14 +171,14 @@ export async function reconcileApplications(deps: ApplicationDeps, o: { limit?: 
   for (const app of await listNoticesDue(deps.db, limit)) {
     const r = await run(app.guildId, () => deliverNotice(deps, app)); if (r === 'ok') s.noticesSent++; else if (r === 'failed') s.noticesFailed++;
   }
-  for (const app of await listAwaitingCompletion(deps.db, limit)) {
+  for (const app of await listAwaitingCompletion(deps.db, limit, now)) {
     const completer = deps.completers?.[app.type];
     if (!completer) continue;                                   // nothing registered for this type yet: leave it, it is picked up as soon as one is
     try {
       const r = await completer(app);
-      await recordCompletion(deps.db, app.id, r.ok ? { ok: true } : { ok: false, error: r.error });
+      await recordCompletion(deps.db, app.id, r.ok ? { ok: true, now } : { ok: false, error: r.error, now });
       if (r.ok) s.completed++; else s.completionFailures++;
-    } catch (e) { await recordCompletion(deps.db, app.id, { ok: false, error: errText(e) }); s.completionFailures++; }
+    } catch (e) { await recordCompletion(deps.db, app.id, { ok: false, error: errText(e), now }); s.completionFailures++; }
   }
   return s;
 }

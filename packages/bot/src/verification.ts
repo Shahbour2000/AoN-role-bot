@@ -3,9 +3,9 @@
  * database (`@aon/db` verification-repo); the proof itself is `findCodeInCompanies` over the companies the GAME API returned for the
  * attempt's player. A name typed by the member, or a claim of ownership, is never evidence.
  */
-import { audit, beginCheck, cancelAttempt, completeVerification, createAttempt, endCheck, ensureGuildLink, getAttempt, getGlobalLinkForUser, getGuildConfig, getPendingAttemptForUser } from '@aon/db';
+import { audit, beginCheck, cancelAttempt, completeVerification, createAttempt, endCheck, ensureGuildLink, getAttempt, getGlobalLinkForUser, getGuildConfig, getPendingAttemptForUser, listApplications } from '@aon/db';
 import { findCodeInCompanies, VERIFICATION } from '@aon/core';
-import { recordVerificationEvent, removeUnverifiedRole, syncOneUser, type UnverifiedOutcome, type UserSyncResult } from '@aon/sync';
+import { noChannelGateway, recordVerificationEvent, removeUnverifiedRole, requestCitizenship, syncOneUser, type UnverifiedOutcome, type UserSyncResult } from '@aon/sync';
 import type { VerificationEventPayload } from '@aon/db';
 import type { BotDeps, Reply } from './handlers.js';
 import { t, type Lang } from './messages.js';
@@ -67,6 +67,7 @@ export async function openTicket(c: VerifyCtx, username: string | undefined): Pr
   const global = await getGlobalLinkForUser(c.deps.db, c.userId);
   if (global) {
     const ens = await ensureGuildLink(c.deps.db, { guildId: c.guildId, discordUserId: c.userId });   // explicit use of the bot in this server: no second verification
+    if (ens.status === 'approval_required') return requestApproval(c, lang, global);                  // this server asks an administrator first: identity stays global, citizenship waits
     const sn = await syncNote(c, lang); await afterVerified(c, sn);                                     // an existing global link activated in THIS server uses this server's setting
     // Logged only when this server's link was actually created now (repeated /verify by an already activated member is not an event).
     if (ens.status === 'created') await logEvent(c, { guildId: c.guildId, kind: 'activated', discordUserId: c.userId, playerId: global.playerId, playerUsername: global.username, payload: { ...payloadOf(sn), ...(global.verifiedInGuild === null ? {} : { originThisServer: global.verifiedInGuild === c.guildId }) } });
@@ -124,6 +125,11 @@ export async function checkTicket(c: VerifyCtx, attemptId: string): Promise<Repl
     return { content: t(lang, done.code === 'EXPIRED' ? 'vt_expired' : 'vt_gone') };
   }
   if (done.displaced) for (const g of done.displaced.guilds) await removeGrantedRoles(c.deps, g.guildId, done.displaced.discordUserId, g.managedRoleIds);   // the unproven claimant loses what that claim granted
+  if (done.approvalRequired) {
+    // The proof is recorded (global identity); THIS server's citizenship waits for an administrator. No server link, no roles, no Unverified-role removal yet.
+    await logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf({ text: '', ok: false, sync: null, unverified: null }), displacedLegacy: !!done.displaced } });
+    return requestApproval(c, lang, { playerId: at.playerId, username: at.playerUsername, method: 'company_verified' }, 'vt_ok_pending');
+  }
   const sn = await syncNote(c, lang); await afterVerified(c, sn);
   await logEvent(c, { guildId: c.guildId, kind: done.alreadyLinked ? 'activated' : 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf(sn), ...(done.alreadyLinked ? {} : { displacedLegacy: !!done.displaced }) } });
   return withCard(c, lang, 'vt_ok', { name: esc(at.playerUsername ?? at.playerId) }, sn);
@@ -139,4 +145,42 @@ export async function newCode(c: VerifyCtx, attemptId: string): Promise<Reply> {
 export async function closeTicket(c: VerifyCtx, attemptId: string): Promise<Reply> {
   const lang = await langOf(c);
   return { content: t(lang, (await cancelAttempt(c.deps.db, { attemptId, discordUserId: c.userId, now: nowOf(c.deps) })) ? 'vt_closed' : 'vt_gone') };
+}
+
+/** Opens (or finds) this member's citizenship application and answers in the member's language. Never throws a raw error at the member. */
+async function requestApproval(c: VerifyCtx, lang: Lang, who: { playerId: string; username: string | null; method: string }, sentKey: 'ap_sent' | 'vt_ok_pending' = 'ap_sent'): Promise<Reply> {
+  const r = await requestCitizenship({ db: c.deps.db, gateway: c.deps.reviewGateway ?? noChannelGateway, now: () => nowOf(c.deps) },
+    { guildId: c.guildId, discordUserId: c.userId, playerId: who.playerId, playerUsername: who.username, method: who.method });
+  if (r.status === 'created') {
+    try { c.deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
+    const days = Math.max(1, Math.ceil((r.application.expiresAt.getTime() - nowOf(c.deps).getTime()) / 86_400_000));
+    return { content: t(lang, sentKey, { n: r.application.seq, days, name: esc(who.username ?? who.playerId) }) };
+  }
+  if (r.status === 'duplicate') return { content: t(lang, 'ap_waiting', { n: r.application.seq }) };
+  return { content: t(lang, 'vt_failed_generic') };
+}
+
+/** For `/link-status`, `/sync me`, `/profile`: the sentence that explains why a member without a link here is not a citizen yet (null = no open request). */
+export async function awaitingApprovalNote(c: VerifyCtx, lang: Lang): Promise<string | null> {
+  const open = (await listApplications(c.deps.db, c.guildId, { status: 'pending', type: 'citizenship', limit: 100 })).find((a) => a.applicantDiscordId === c.userId);
+  return open ? t(lang, 'ap_waiting_note', { n: open.seq }) : null;
+}
+
+/**
+ * COMPLETION of an approved citizenship application (registered with the application engine). Idempotent: runs again after a crash or a Discord failure.
+ * Order: the identity must still be the one the administrator approved -> create this server's link -> sync roles (grants the citizen role and everything
+ * this server maps) -> optional Unverified-role removal -> verification log event. Failure to sync leaves the link in place and is retried; the scheduled
+ * sync would also pick the member up.
+ */
+export async function finishCitizenship(c: VerifyCtx, a: { playerId: string; username: string | null }): Promise<{ ok: true } | { ok: false; error: string }> {
+  const lang = await langOf(c);
+  const global = await getGlobalLinkForUser(c.deps.db, c.userId);
+  if (!global || global.playerId !== a.playerId) return { ok: false, error: 'identity_changed' };      // never grant roles for an identity that is no longer the approved one
+  const ens = await ensureGuildLink(c.deps.db, { guildId: c.guildId, discordUserId: c.userId, bypassApproval: true });
+  if (ens.status === 'no_global_link' || ens.status === 'approval_required') return { ok: false, error: 'link_not_created' };
+  const sn = await syncNote(c, lang);
+  if (!sn.sync) return { ok: false, error: 'sync_unavailable' };
+  await afterVerified(c, sn);
+  if (ens.status === 'created') await logEvent(c, { guildId: c.guildId, kind: 'activated', discordUserId: c.userId, playerId: global.playerId, playerUsername: global.username, payload: { ...payloadOf(sn), ...(global.verifiedInGuild === null ? {} : { originThisServer: global.verifiedInGuild === c.guildId }) } });
+  return sn.ok ? { ok: true } : { ok: false, error: 'roles_blocked' };       // blocked roles are an administrator's job to fix; retried a few times, never silently "done"
 }
