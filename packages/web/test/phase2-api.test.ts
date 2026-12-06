@@ -70,11 +70,11 @@ describe('proxy countries API', () => {
 });
 
 describe('country identity roles API', () => {
-  const kinds = ['country_party_president', 'country_party_treasurer', 'country_party_council', 'country_unit_leader', 'country_unit_owner'];            // the SHARED roles; membership roles are per party / unit (entity-roles API)
-  it('shows the five shared kinds (M5c added Treasurer and Council), sets/replaces/clears each role, validated against Discord', async () => {
+  const kinds = ['country_party_president', 'country_unit_leader', 'country_unit_owner'];            // the SHARED roles; membership roles are per party / unit (entity-roles API)
+  it('shows the three shared kinds (Treasurer and Council moved to party servers in Phase 3), sets/replaces/clears each role, validated against Discord', async () => {
     const x = await ctx(); const j = (await get(x.c, x.l, `${P()}/identity-roles`)).json();
-    expect(j).toMatchObject({ enabled: true, countryId: 'eg', kinds }); expect(Object.values(j.roles)).toEqual([null, null, null, null, null]);
-    for (const [i, k] of kinds.entries()) expect((await put(x, `${P()}/identity-roles`, { kind: k, roleId: ['900001', '900008', '900009', '900006', '900007'][i] })).statusCode).toBe(200);
+    expect(j).toMatchObject({ enabled: true, countryId: 'eg', kinds }); expect(Object.values(j.roles)).toEqual([null, null, null]);
+    for (const [i, k] of kinds.entries()) expect((await put(x, `${P()}/identity-roles`, { kind: k, roleId: ['900001', '900006', '900007'][i] })).statusCode).toBe(200);
     expect((await get(x.c, x.l, `${P()}/identity-roles`)).json().roles.country_unit_owner).toBe('900007');
     expect((await put(x, `${P()}/identity-roles`, { kind: 'country_unit_owner', roleId: R.a })).json().error).toBe('role_in_use');           // never shared
     expect((await put(x, `${P()}/identity-roles`, { kind: 'country_unit_owner', roleId: null })).statusCode).toBe(200); expect((await get(x.c, x.l, `${P()}/identity-roles`)).json().roles.country_unit_owner).toBeNull();

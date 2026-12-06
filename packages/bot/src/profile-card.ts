@@ -1,4 +1,4 @@
-import { budgetShare, classifyBuild, computeRank, type ProfileCardField, type ProfileCardSettings, type RankDefinition } from '@aon/core';
+import { budgetShare, classifyBuild, computeRank, rankDisplayName, type ProfileCardField, type ProfileCardSettings, type RankDefinition } from '@aon/core';
 import type { ProfileCard, StatsCard } from '@aon/client';
 import type { Lang } from './messages.js';
 
@@ -120,7 +120,7 @@ export function buildProfileEmbed(i: ProfileCardInput): EmbedJson {
     const active = i.ladder.filter((r) => r.enabled).sort((a, b) => a.order - b.order);
     if (active.length) {
       const cur = computeRank(total, active);
-      const name = (r: RankDefinition) => esc(i.lang === 'ar' ? r.nameAr : r.nameEn);
+      const name = (r: RankDefinition) => esc(rankDisplayName(r, i.lang === 'ar' ? 'ar' : 'en'));
       const idx = cur.status === 'ranked' ? active.findIndex((r) => r.key === cur.rank.key) : -1;
       const next = active[idx + 1];
       const head = cur.status === 'ranked' ? `**${name(cur.rank)}**` : t.noRank;

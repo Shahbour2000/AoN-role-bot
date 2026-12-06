@@ -67,6 +67,8 @@
   }
   const keep = (x) => x !== null && x !== undefined && x !== false;      // replaceChildren(null) would render the text "null"
   const loading = () => root.replaceChildren(el('div', { class: 'skeleton' }), el('div', { class: 'skeleton' }), el('div', { class: 'skeleton' }));
+  /** Label for a stored value (`prefix_value`): the translation, or a readable form of the value. A raw translation key is never shown. */
+  const labelOf = (prefix, value) => { const key = `${prefix}_${value}`; const v = t(key); return v === key ? String(value ?? '').replace(/_/g, ' ') || '-' : v; };
   const field = (label, input) => el('div', { class: 'field' }, el('label', { text: label }), input);
   const badge = (text, kind = '') => el('span', { class: `badge ${kind}`, text });
 
@@ -132,13 +134,32 @@
   /** Discord icon URL (CSP allows cdn.discordapp.com) or null; the hash is validated before it is put into a URL. */
   const guildIcon = (x) => (x && x.icon && /^[a-z0-9_]{5,64}$/i.test(x.icon) && /^\d{5,25}$/.test(String(x.id)) ? `https://cdn.discordapp.com/icons/${x.id}/${x.icon}.png?size=96` : null);
   const initials = (name) => Array.from(String(name || '?').trim().replace(/\s+/g, ' ')).slice(0, 1).join('').toUpperCase() || '?';
-  const guildAvatar = (x, cls) => { const url = guildIcon(x); const box = el('span', { class: `srv-ava ${cls || ''}`, 'aria-hidden': 'true' }, el('span', { class: 'srv-ini', text: initials(x && x.name) })); if (url) { const im = el('img', { src: url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }); im.addEventListener('error', () => im.remove()); box.append(im); } return box; };
-  /** Left rail: the servers this account can manage, one tap to switch (desktop; phones use the drawer header). */
+  /**
+   * Server avatar: the real Discord icon over an initials fallback. A single failed request (CDN hiccup, a burst of requests) used to remove the image for good, so the
+   * initials stayed until the next full reload. It now retries once after a short pause and only then gives up; an `error` after that keeps the initials.
+   */
+  const guildAvatar = (x, cls) => {
+    const url = guildIcon(x); const box = el('span', { class: `srv-ava ${cls || ''}`, 'aria-hidden': 'true' }, el('span', { class: 'srv-ini', text: initials(x && x.name) }));
+    if (url) {
+      const im = el('img', { src: url, alt: '', decoding: 'async', referrerpolicy: 'no-referrer' }); let tried = 0;
+      im.addEventListener('error', () => { if (tried++ === 0) setTimeout(() => { im.src = `${url}&r=1`; }, 1500); else im.remove(); });
+      box.append(im);
+    }
+    return box;
+  };
+  /** Left rail: the servers this account can manage, one tap to switch (desktop; phones use the drawer header). Rebuilt only when the server list changes; navigation just moves the active mark. */
+  let railKey = '';
   function renderRail(g, tab) {
     const list = document.getElementById('rail-list'); if (!list) return;
     const gs = (state.guilds || []).filter((x) => x.installed);
-    const all = el('a', { class: `rail-item rail-all${g ? '' : ' active'}`, href: '#/', title: t('sw_all'), 'aria-label': t('sw_all') }, icon('server'));
-    list.replaceChildren(all, el('span', { class: 'rail-sep', 'aria-hidden': 'true' }), ...gs.map((x) => el('a', { class: `rail-item${x.id === g ? ' active' : ''}`, href: `#/g/${x.id}/${tab || 'overview'}`, title: x.name, 'aria-label': x.name, 'aria-current': x.id === g ? 'true' : false }, guildAvatar(x))));
+    const key = getLang() + '|' + gs.map((x) => `${x.id}:${x.icon || ''}`).join('|');
+    const hrefFor = (id) => (id ? `#/g/${id}/${tab || 'overview'}` : '#/');
+    if (key !== railKey || !list.children.length) {
+      railKey = key;
+      const all = el('a', { class: 'rail-item rail-all', 'data-rail': '', href: '#/', title: t('sw_all'), 'aria-label': t('sw_all') }, icon('server'));
+      list.replaceChildren(all, el('span', { class: 'rail-sep', 'aria-hidden': 'true' }), ...gs.map((x) => el('a', { class: 'rail-item', 'data-rail': x.id, href: hrefFor(x.id), title: x.name, 'aria-label': x.name }, guildAvatar(x))));
+    }
+    list.querySelectorAll('[data-rail]').forEach((a) => { const id = a.getAttribute('data-rail'); const on = id === (g || ''); a.classList.toggle('active', on); a.setAttribute('href', hrefFor(id)); if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
   }
   async function renderSwitcher(g, tab) {
     const box = document.getElementById('switcher');
@@ -164,7 +185,7 @@
   const CONTROLS = 'input:not(.rp-search), select, textarea, .rolepick';
   function captureState() {
     const c = document.getElementById('tab-content'); if (!c) return null;
-    const controls = [...c.querySelectorAll(CONTROLS)].map((n) => ({ tag: n.tagName, type: n.type, v: n.type === 'checkbox' || n.type === 'radio' ? n.checked : n.value }));
+    const controls = [...c.querySelectorAll(CONTROLS)].map((n) => ({ tag: n.tagName, type: n.type, skip: n.hasAttribute('data-lang-value') && !n.hasAttribute('data-dirty'), v: n.type === 'checkbox' || n.type === 'radio' ? n.checked : n.value }));   // skip: a value that is only the localized default (untouched) must follow the new language
     const f = document.activeElement; const focus = c.contains(f) ? [...c.querySelectorAll('input, select, textarea, button')].indexOf(f) : -1;
     return { hash: location.hash, scroll: window.scrollY, controls, focus, open: [...c.querySelectorAll('details')].map((d) => d.open) };
   }
@@ -179,6 +200,7 @@
         const n = nodes[i], w = snap.controls[i];
         if (n.tagName !== w.tag || n.type !== w.type) { i = snap.controls.length; break; }
         const checkable = n.type === 'checkbox' || n.type === 'radio'; const have = checkable ? n.checked : n.value;
+        if (w.skip) continue;                                        // untouched localized default: keep what the new language rendered
         if (have === w.v) continue;                                  // already equal (e.g. auto-saved): do not re-fire handlers
         if (checkable) n.checked = w.v; else n.value = w.v;
         const pickerLike = n.tagName === 'SELECT' || n.classList.contains('rolepick');
@@ -338,7 +360,7 @@
       }
       if (res.data?.error === 'incompatible_mappings') {
         const rl = await api('GET', `/api/guilds/${g}/roles`); const names = new Map(rl.ok ? rl.data.roles.map((x) => [x.id, x.name]) : []);
-        const items = res.data.mappings.map((m) => ({ kind: t(`k_${m.kind}`), role: names.get(m.discordRoleId) || t('ty_role_missing') }));
+        const items = res.data.mappings.map((m) => ({ kind: kindLabel(m.kind), role: names.get(m.discordRoleId) || t('ty_role_missing') }));
         if (await removalDialog(t('ty_confirm_title', { type: t(`type_${ty}`) }), t('ty_confirm_intro', { n: items.length }), items, t('ty_confirm_btn'))) return save(true);
         return;
       }
@@ -362,6 +384,7 @@
     ['grp_party', ['party_leader', 'party_role', 'party_member']],
     ['grp_unit', ['unit_leader', 'unit_member']],
   ];
+  const kindLabel = (k) => { const key = `k_${k}`; const v = t(key); return v === key ? String(k).replace(/_/g, ' ') : v; };   // never a raw key on screen
   const NEEDS_VALUE = ['government_role', 'party_role'];      // minister_foreign no longer needs one: its office code (ministerForeignAffairs) is known
   async function rolesPage(g) {
     const [m, rl, rk, st, cfg] = await Promise.all([api('GET', `/api/guilds/${g}/mappings`), api('GET', `/api/guilds/${g}/roles`), api('GET', `/api/guilds/${g}/ranks`), api('GET', `/api/guilds/${g}/sync/status`), api('GET', `/api/guilds/${g}/settings`)]);
@@ -373,24 +396,41 @@
     await loadNames(g, { party: m.data.mappings.filter((x) => refKind(x) === 'party').map((x) => x.gameRef), unit: m.data.mappings.filter((x) => refKind(x) === 'unit').map((x) => x.gameRef), country: m.data.mappings.filter((x) => refKind(x) === 'country').map((x) => x.gameRef) });
     const rankRoles = new Set(rk.ok ? rk.data.ranks.map((r) => r.discordRoleId).filter(Boolean) : []);
     const job = st.ok ? (st.data.lastSuccess || st.data.lastJob) : null; const seen = (job && job.details && job.details.seenRoles) || { party: {}, unit: {}, governmentUnknown: [] };
-    const body = el('tbody', {}, m.data.mappings.map((x) => el('tr', {}, el('td', { text: t(`k_${x.kind}`) }), el('td', {}, refKind(x) ? nameNode(g, refKind(x), x.gameRef) : x.gameRef ? el('code', { class: 'val-chip', text: x.gameRef }) : el('span', { class: 'muted', text: '—' })), el('td', {}, roleNode(names, x.discordRoleId)),
+    // What a mapping applies to is part of its first cell (party / unit / country name, or the party role): there is no separate technical "game value" column.
+    const partyRoleName = (v) => { const k = `pr_${v}`; return t(k) !== k ? t(k) : v; };
+    const detailNode = (x) => (refKind(x) ? nameNode(g, refKind(x), x.gameRef) : x.kind === 'party_role' && x.gameRef ? el('span', { text: partyRoleName(x.gameRef) }) : x.gameRef ? el('code', { class: 'val-chip', text: x.gameRef }) : null);
+    const body = el('tbody', {}, m.data.mappings.map((x) => el('tr', {}, el('td', {}, el('div', { class: 'map-kind' }, el('strong', { text: kindLabel(x.kind) }), detailNode(x))), el('td', {}, roleNode(names, x.discordRoleId)),
       el('td', {}, el('button', { class: 'btn danger', type: 'button', text: t('remove'), onclick: async () => { const res = await api('DELETE', `/api/guilds/${g}/mappings/${x.id}`); if (res.ok) route(); else toast(errText(res), true); } })))));
-    const kind = el('select', { id: 'map-kind' }, KIND_GROUPS.map(([gl, ks]) => [gl, allowed ? ks.filter((k) => allowed.has(k)) : ks]).filter(([, ks]) => ks.length).map(([gl, ks]) => el('optgroup', { label: t(gl) }, ks.map((k) => el('option', { value: k, text: t(`k_${k}`) })))));
-    const ref = el('input', { class: 'wide', maxlength: 80, id: 'map-ref' }); const role = roleSelect(roles, '', false, rankRoles);
-    const chips = el('div', { id: 'seen-values', class: 'row' });
-    const refreshChips = () => {
-      const vals = kind.value === 'party_role' ? Object.keys(seen.party || {}) : ['government_role'].includes(kind.value) ? (seen.governmentUnknown || []) : [];
-      chips.replaceChildren(...(NEEDS_VALUE.includes(kind.value) ? [el('span', { class: 'muted', text: vals.length ? t('map_seen') : t('map_seen_none') }), ...vals.map((v) => el('button', { class: 'btn', type: 'button', text: v, onclick: () => { ref.value = v; } }))] : []));
+    const unknownGov = Array.isArray(seen.governmentUnknown) ? seen.governmentUnknown : [];
+    const typeNow = cfg.ok ? cfg.data.settings.communityType : null; const ownEntityServer = typeNow === 'party' || typeNow === 'military_unit';   // those servers map THEIR own party / unit: nothing to choose
+    const kindOk = (k) => (!allowed || allowed.has(k)) && (k !== 'government_role' || unknownGov.length > 0);          // government_role is offered only when the game reported an office the dedicated roles do not cover
+    const kind = el('select', { id: 'map-kind' }, KIND_GROUPS.map(([gl, ks]) => [gl, ks.filter(kindOk)]).filter(([, ks]) => ks.length).map(([gl, ks]) => el('optgroup', { label: t(gl) }, ks.map((k) => el('option', { value: k, text: kindLabel(k) })))));
+    const role = roleSelect(roles, '', false, rankRoles); role.id = 'map-role';
+    const partyRoles = Array.isArray(m.data.partyRoleValues) ? m.data.partyRoleValues : ['treasurer', 'council', 'officer'];
+    const valueSel = el('select', { id: 'map-value' }); const valueField = field(t('map_value'), valueSel);
+    const partyPick = AON.entityPicker({ type: 'party', scoped: true, manual: false, api, guildId: g, label: t('map_party'), allowClear: true });
+    const unitPick = AON.entityPicker({ type: 'unit', scoped: true, manual: false, api, guildId: g, label: t('map_unit'), allowClear: true });
+    const partyField = el('div', { class: 'field', hidden: true }, partyPick.el); const unitField = el('div', { class: 'field', hidden: true }, unitPick.el);
+    const syncForm = () => {
+      const k = kind.value; const needs = NEEDS_VALUE.includes(k);
+      const opts = k === 'party_role' ? partyRoles.map((v) => [v, partyRoleName(v)]) : k === 'government_role' ? unknownGov.map((v) => [v, v]) : [];
+      valueSel.replaceChildren(el('option', { value: '', text: t('map_value_pick') }), ...opts.map(([v, label]) => el('option', { value: v, text: label })));
+      valueField.hidden = !needs;
+      const entityKind = !ownEntityServer && ['party_member', 'party_leader', 'unit_member', 'unit_leader'].includes(k) ? (k.startsWith('party') ? 'party' : 'unit') : null;
+      partyField.hidden = entityKind !== 'party'; unitField.hidden = entityKind !== 'unit';
     };
-    kind.addEventListener('change', refreshChips); refreshChips();
-    const add = el('button', { class: 'btn primary', type: 'button', text: t('map_add'), onclick: async () => {
-      if (NEEDS_VALUE.includes(kind.value) && !ref.value.trim()) { toast(t('map_value_required'), true); return; }
-      const res = await api('POST', `/api/guilds/${g}/mappings`, { kind: kind.value, discordRoleId: role.value, ...(ref.value.trim() ? { gameRef: ref.value.trim() } : {}) });
+    kind.addEventListener('change', syncForm); syncForm();
+    const add = el('button', { class: 'btn primary', type: 'button', id: 'map-add', text: t('map_add'), onclick: async () => {
+      const k = kind.value; const needs = NEEDS_VALUE.includes(k);
+      const ref = needs ? valueSel.value : !partyField.hidden ? (partyPick.value() || '') : !unitField.hidden ? (unitPick.value() || '') : '';
+      if (needs && !ref) { toast(t('map_value_required'), true); return; }
+      if (!role.value) { toast(t('map_role_required'), true); return; }
+      const res = await api('POST', `/api/guilds/${g}/mappings`, { kind: k, discordRoleId: role.value, ...(ref ? { gameRef: ref } : {}) });
       if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true);
     } });
-    return [m.data.mappings.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('map_kind'), t('map_ref'), t('map_role'), ''].map((h) => el('th', { text: h })))), body)) : el('div', { class: 'empty', text: t('map_none') }),
-      el('div', { class: 'card' }, el('div', { class: 'row' }, field(t('map_kind'), kind), field(t('map_ref'), ref), field(t('map_role'), role), add), chips,
-        el('p', { class: 'muted', text: t('map_country_hint') }), el('p', { class: 'muted', text: t('map_entity_hint') }))];
+    return [m.data.mappings.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('map_kind'), t('map_role'), ''].map((h) => el('th', { text: h })))), body)) : el('div', { class: 'empty', text: t('map_none') }),
+      el('div', { class: 'card' }, el('div', { class: 'form-row' }, field(t('map_kind'), kind), valueField, partyField, unitField, field(t('map_role'), role), el('div', { class: 'form-action' }, add))),
+        el('p', { class: 'muted', text: t('map_entity_hint') })];
   }
 
   // ---------------------------------------------------------------- player build roles (War / Eco / Hybrid)
@@ -420,7 +460,14 @@
   }
 
   // ---------------------------------------------------------------- military ranks (the editor)
-  function validateRanks(ranks) {
+  /** Name to show for a rank (mirror of core `rankDisplayName`): the localized default while untouched, a custom name exactly as typed in every language. */
+  function rankName(r, lang, defs) {
+    const d = defs && defs.get(r.key); const arC = !d || r.nameAr !== d.nameAr; const enC = !d || r.nameEn !== d.nameEn;
+    const own = lang === 'ar' ? r.nameAr : r.nameEn; const other = lang === 'ar' ? r.nameEn : r.nameAr;
+    const ownC = lang === 'ar' ? arC : enC; const otherC = lang === 'ar' ? enC : arC;
+    return !ownC && otherC && String(other).trim() ? other : own;
+  }
+  function validateRanks(ranks, defs) {
     const errs = new Map(); const add = (k, m) => errs.set(k, [...(errs.get(k) || []), m]);
     const roleCount = new Map(); ranks.forEach((r) => r.discordRoleId && roleCount.set(r.discordRoleId, (roleCount.get(r.discordRoleId) || 0) + 1));
     for (const r of ranks) {
@@ -429,7 +476,7 @@
       if (r.discordRoleId && roleCount.get(r.discordRoleId) > 1) add(r.key, t('rk_err_role'));
     }
     const on = ranks.filter((r) => r.enabled && Number.isSafeInteger(r.minDamage)).sort((a, b) => a.order - b.order);
-    for (let i = 1; i < on.length; i++) if (on[i].minDamage <= on[i - 1].minDamage) add(on[i].key, t('rk_err_order', { lower: getLang() === 'ar' ? on[i - 1].nameAr : on[i - 1].nameEn, v: fmtNum(on[i - 1].minDamage) }));
+    for (let i = 1; i < on.length; i++) if (on[i].minDamage <= on[i - 1].minDamage) add(on[i].key, t('rk_err_order', { lower: rankName(on[i - 1], getLang(), defs), v: fmtNum(on[i - 1].minDamage) }));
     return errs;
   }
   async function ranksPage(g, container) {
@@ -441,6 +488,7 @@
     const setSystem = async (on) => { const res = await api('PUT', `/api/guilds/${g}/settings`, { modules: { ...settings.modules, alliance: false, ranks: on } }); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true); };
     const banner = settings ? el('div', { class: 'notice', id: 'rank-system-banner' }, systemOn ? t('rk_on_banner') : t('rk_off_banner'), ' ', el('button', { class: 'btn', type: 'button', id: 'rank-system-toggle', text: systemOn ? t('rk_disable') : t('rk_enable'), onclick: () => setSystem(!systemOn) })) : null;
     if (!rk.data.ranks.length) return [banner, el('div', { class: 'empty', text: t('rk_empty') }), systemOn ? el('div', { class: 'row' }, el('button', { class: 'btn primary', type: 'button', id: 'rank-create-defaults', text: t('rk_create_defaults'), onclick: async () => { const res = await api('POST', `/api/guilds/${g}/ranks/reset`, {}); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true); } })) : null];
+    const defs = new Map((rk.data.defaults || []).map((d) => [d.key, d]));          // shipped default names per rank key (Arabic + English)
     let ranks = rk.data.ranks.map((r) => ({ ...r })); const original = new Map(rk.data.ranks.map((r) => [r.key, { ...r }]));
     let serverErrs = new Map();
     const lang = getLang();
@@ -448,7 +496,7 @@
 
     const sorted = () => [...ranks].sort((a, b) => a.order - b.order);
     function refresh() {
-      const errs = validateRanks(ranks);
+      const errs = validateRanks(ranks, defs);
       for (const [k, v] of serverErrs) v.forEach((m) => errs.set(k, [...(errs.get(k) || []), m]));
       tbody.querySelectorAll('tr[data-key]').forEach((tr) => {
         const k = tr.dataset.key; const list = errs.get(k) || []; const cell = tr.querySelector('.errs');
@@ -462,17 +510,20 @@
     function build() {
       const list = sorted();
       tbody.replaceChildren(...list.map((r, i) => {
-        const nameAr = el('input', { value: r.nameAr, maxlength: 60, lang: 'ar', dir: 'rtl', 'aria-label': t('rk_name_ar'), oninput: (e) => { r.nameAr = e.target.value; refresh(); } });
-        const nameEn = el('input', { value: r.nameEn, maxlength: 60, lang: 'en', dir: 'ltr', 'aria-label': t('rk_name_en'), oninput: (e) => { r.nameEn = e.target.value; refresh(); } });
+        // ONE name column. It shows the localized default for the dashboard language until the administrator types a name; a typed name is stored for BOTH
+        // languages exactly as entered, so it is never translated or replaced when the dashboard language changes.
+        const d = defs.get(r.key); const isDefault = !!d && r.nameAr === d.nameAr && r.nameEn === d.nameEn;
+        const name = el('input', { value: rankName(r, lang, defs), maxlength: 60, dir: 'auto', 'data-lang-value': '', 'aria-label': t('rk_name'), oninput: (e) => { e.target.setAttribute('data-dirty', ''); r.nameAr = e.target.value; r.nameEn = e.target.value; refresh(); } });
+        const resetName = el('button', { class: 'btn icon-only sm', type: 'button', title: t('rk_name_reset'), 'aria-label': t('rk_name_reset'), disabled: !d || isDefault, onclick: () => { r.nameAr = d.nameAr; r.nameEn = d.nameEn; build(); } }, icon('back'));
         const dmg = el('input', { type: 'number', min: 1, step: 1, value: r.minDamage, 'aria-label': t('rk_min'), oninput: (e) => { r.minDamage = e.target.value === '' ? NaN : Number(e.target.value); refresh(); } });
         const role = roleSelect(roles, r.discordRoleId, true, mappedRoles); role.addEventListener('change', () => { r.discordRoleId = role.value || null; refresh(); });
         const on = el('input', { type: 'checkbox', checked: r.enabled, 'aria-label': t('rk_on'), onchange: (e) => { r.enabled = e.target.checked; refresh(); } });
         // Moving a rank swaps positions but the damage thresholds stay in their slots, so the ladder is always consistent.
         const swap = (j) => { const o = list[j]; [r.order, o.order] = [o.order, r.order]; [r.minDamage, o.minDamage] = [o.minDamage, r.minDamage]; build(); };
-        return el('tr', { 'data-key': r.key }, el('td', { class: 'idx', text: String(i + 1) }), el('td', {}, nameAr), el('td', {}, nameEn), el('td', {}, dmg, el('div', { class: 'muted', text: fmtNum(r.minDamage) })), el('td', {}, role, el('div', { class: 'muted hint' })), el('td', {}, on),
+        return el('tr', { 'data-key': r.key }, el('td', { class: 'idx', text: String(i + 1) }), el('td', {}, el('div', { class: 'name-cell' }, name, resetName)), el('td', {}, dmg), el('td', {}, role), el('td', {}, on),
           el('td', {}, el('button', { class: 'btn icon-only sm', type: 'button', title: t('rk_up'), 'aria-label': t('rk_up'), disabled: i === 0, onclick: () => swap(i - 1) }, icon('up')), el('button', { class: 'btn icon-only sm', type: 'button', title: t('rk_down'), 'aria-label': t('rk_down'), disabled: i === list.length - 1, onclick: () => swap(i + 1) }, icon('down')),
             el('button', { class: 'btn danger icon-only sm', type: 'button', title: t('remove'), 'aria-label': t('remove'), onclick: async () => { if (!(await confirmDialog(t('rk_delete_t'), t('rk_delete_d'), true))) return; ranks = ranks.filter((x) => x.key !== r.key); build(); } }, icon('close'))),
-          el('td', { class: 'errs' }));
+          el('td', { class: 'notes' }, el('div', { class: 'errs' }), el('div', { class: 'muted hint' })));
       }));
       refresh();
     }
@@ -497,7 +548,7 @@
     void lang; void container;
     build();
     return [banner, el('p', { class: 'muted', text: t('rk_hint') }),
-      el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['#', t('rk_name_ar'), t('rk_name_en'), t('rk_min'), t('rk_role'), t('rk_on'), '', ''].map((h) => el('th', { text: h })))), tbody)),
+      el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['#', t('rk_name'), t('rk_min'), t('rk_role'), t('rk_on'), '', ''].map((h) => el('th', { text: h })))), tbody)),
       summary, el('div', { class: 'row' }, saveBtn, addBtn, resetBtn)];
   }
 
@@ -527,7 +578,7 @@
     const filter = el('select', { id: 'ap-filter', 'aria-label': t('ap_filter') }, ['pending', 'approved', 'rejected', 'expired', 'cancelled', ''].map((s) => el('option', { value: s, text: s ? t(`ap_st_${s}`) : t('filter_all') })));
     filter.value = 'pending';
     const holder = el('div', { id: 'ap-queue' });
-    const stateBadge = (a) => badge(t(`ap_st_${a.status}`), a.status === 'pending' ? 'warn' : a.status === 'approved' ? 'ok' : 'bad');
+    const stateBadge = (a) => badge(labelOf('ap_st', a.status), a.status === 'pending' ? 'warn' : a.status === 'approved' ? 'ok' : 'bad');
 
     /** Approve / reject with an explicit confirmation; a rejection may carry a reason that the applicant is told. */
     function decideDialog(a, decision) {
@@ -600,7 +651,7 @@
       if (my !== seq) return;
       holder.replaceChildren(r.data.links.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('status'), t('pl_damage'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
         el('tbody', {}, r.data.links.map((l) => el('tr', {}, el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'user', l.discordUserId), idChip(l.discordUserId, { compact: true }))), el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'player', l.playerId, l.username), idChip(l.playerId, { compact: true }))),
-          el('td', {}, badge(t(`st_${l.status}`), l.status === 'pending' ? 'warn' : l.status === 'rejected' || l.status === 'unlinked' ? 'bad' : 'ok'), ' ', badge(t(`pm_${l.method}`), l.method === 'self_direct' ? 'warn' : ''), l.conflict ? badge(t('conflict'), 'bad') : null),
+          el('td', {}, badge(labelOf('st', l.status), l.status === 'pending' ? 'warn' : l.status === 'rejected' || l.status === 'unlinked' ? 'bad' : 'ok'), ' ', badge(labelOf('pm', l.method), l.method === 'self_direct' ? 'warn' : ''), l.conflict ? badge(t('conflict'), 'bad') : null),
           el('td', {}, l.lastDamage === null || l.lastDamage === undefined ? el('span', { class: 'muted', text: '—' }) : numNode(l.lastDamage)), el('td', {}, timeNode(l.lastSyncedAt)),
           el('td', {}, l.status === 'pending' ? [el('button', { class: 'btn primary', type: 'button', text: t('approve'), onclick: () => act(`${l.id}/approve`, t('approve')) }), el('button', { class: 'btn danger', type: 'button', text: t('reject'), onclick: () => act(`${l.id}/reject`, t('reject')) })]
             : ['verified', 'admin_linked'].includes(l.status) ? [el('button', { class: 'btn', type: 'button', text: t('pl_details'), onclick: () => memberDialog(g, l, load) }), el('button', { class: 'btn danger', type: 'button', text: t('unlink'), onclick: async () => { if (await confirmDialog(t('unlink'), `${l.username || l.playerId}`, true)) { const res = await api('POST', `/api/guilds/${g}/links/unlink`, { discordUserId: l.discordUserId }); if (res.ok) load(); else toast(errText(res), true); } } })] : null)))))) : el('div', { class: 'empty', text: t('pl_none') }));
@@ -815,7 +866,7 @@
       return nameNodeOf('user', item.discordUserId, names && names.users && names.users[item.discordUserId]);
     };
     const playerNode = (item) => nameNodeOf('player', item.playerId, item.playerUsername ? { state: 'ok', name: item.playerUsername } : { state: 'missing' });
-    const delivery = (d) => badge(t(`vh_d_${d.status}`), d.status === 'sent' ? 'ok' : d.status === 'failed' ? 'bad' : d.status === 'pending' ? 'warn' : '');
+    const delivery = (d) => badge(labelOf('vh_d', d.status), d.status === 'sent' ? 'ok' : d.status === 'failed' ? 'bad' : d.status === 'pending' ? 'warn' : '');
     const result = (it) => { const p = it.payload; if (it.kind === 'locked') return el('span', { text: p.checks !== undefined ? `${t('vh_checks')}: ${fmtNum(p.checks)}` : '' }); return el('span', {}, p.syncOutcome ? badge(t(`vh_sy_${p.syncOutcome}`), p.syncOutcome === 'failed' ? 'bad' : p.syncOutcome === 'partial' ? 'warn' : 'ok') : null, ' ', el('span', { class: 'muted', text: t('vh_roles_n', { a: fmtNum(p.rolesAdded.length), r: fmtNum(p.rolesRemoved.length) }) })); };
 
     function setMember(id, label) {
@@ -827,7 +878,7 @@
       if (!r.ok) { detail.replaceChildren(el('p', { class: 'err', text: r.status === 404 ? t('vh_gone') : errText(r) })); return; }
       const it = r.data.item; const names = r.data.names || {}; const p = it.payload;
       const roleList = (ids) => (ids.length ? el('span', { class: 'chips' }, ids.map((id) => nameNodeOf('role', id, names.roles && names.roles[id]))) : el('span', { class: 'muted', text: t('vh_none') }));
-      const kv = [[t('vh_when'), el('span', { text: fmtDate(it.createdAt) })], [t('vh_col_event'), el('span', { text: t(`vh_k_${it.kind}`) })], [t('vh_col_member'), userNode(it, names)], [t('vh_col_player'), playerNode(it)]];
+      const kv = [[t('vh_when'), el('span', { text: fmtDate(it.createdAt) })], [t('vh_col_event'), el('span', { text: labelOf('vh_k', it.kind) })], [t('vh_col_member'), userNode(it, names)], [t('vh_col_player'), playerNode(it)]];
       if (!it.discordUsername && !it.discordDisplayName) kv.push(['', el('span', { class: 'muted', text: t('vh_no_discord_name') })]);
       if (it.kind === 'verified') kv.push([t('vh_link'), el('span', { text: t(p.displacedLegacy ? 'vh_link_new_displaced' : 'vh_link_new') })]);
       if (it.kind === 'activated') kv.push([t('vh_link'), el('span', { text: t(p.originThisServer === true ? 'vh_link_here' : p.originThisServer === false ? 'vh_link_other' : 'vh_link_unknown') })]);
@@ -851,7 +902,7 @@
       if (!r.ok) { status.className = 'err'; status.textContent = r.data && r.data.error === 'validation' ? t('vh_bad_filter') : errText(r); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }
       if (!Array.isArray(r.data.items)) { status.className = 'err'; status.textContent = t('error_generic'); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }       // a malformed 200 must not end in an unhandled rejection
       const names = r.data.names || {}; for (const [id, v] of Object.entries(names.users || {})) nameCache.set(nameKey(g, 'user', id), v);
-      const rows = r.data.items.map((it) => el('tr', {}, el('td', {}, timeNode(it.createdAt)), el('td', {}, badge(t(`vh_k_${it.kind}`), it.kind === 'locked' ? 'bad' : it.kind === 'verified' ? 'ok' : '')),
+      const rows = r.data.items.map((it) => el('tr', {}, el('td', {}, timeNode(it.createdAt)), el('td', {}, badge(labelOf('vh_k', it.kind), it.kind === 'locked' ? 'bad' : it.kind === 'verified' ? 'ok' : '')),
         el('td', {}, userNode(it, names)), el('td', {}, playerNode(it)), el('td', {}, result(it)), el('td', {}, delivery(it.delivery)),
         el('td', {}, el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', text: t('vh_details'), onclick: () => openDetail(it) }),
           it.discordUserId ? el('button', { class: 'btn', type: 'button', text: t('vh_member_history'), onclick: () => { const nm = it.discordDisplayName || it.discordUsername || (names.users && names.users[it.discordUserId] && names.users[it.discordUserId].name); setMember(it.discordUserId, nm); run(); } }) : null))));
@@ -890,7 +941,7 @@
     const legacy = d.linkedMembers.byMethod.legacy_unverified ?? 0;
     await loadNames(g, { user: d.recent.map((a) => a.discordUserId) });
     const rows = d.recent.map((a) => el('tr', {}, el('td', {}, timeNode(a.createdAt)), el('td', {}, nameNode(g, 'user', a.discordUserId)), el('td', {}, nameNode(g, 'player', a.playerId, a.playerUsername)),
-      el('td', {}, badge(t(`vf_s_${a.status}`), a.status === 'verified' ? 'ok' : a.status === 'pending' ? '' : 'bad')), el('td', { text: fmtNum(a.checkCount) }), el('td', { text: a.lastResult ? t(`vf_r_${a.lastResult}`) : '' })));
+      el('td', {}, badge(labelOf('vf_s', a.status), a.status === 'verified' ? 'ok' : a.status === 'pending' ? '' : 'bad')), el('td', { text: fmtNum(a.checkCount) }), el('td', { text: a.lastResult ? labelOf('vf_r', a.lastResult) : '' })));
     return [
       el('div', { class: 'stats' }, kpi('check', t('vf_verified'), n('verified')), kpi('clock', t('vf_pending'), n('pending')), kpi('close', t('vf_failed'), fmtNum((d.last30d.expired ?? 0) + (d.last30d.cancelled ?? 0) + (d.last30d.locked ?? 0))), kpi('link', t('vf_linked'), fmtNum(d.linkedMembers.total))),
       el('div', { class: 'card' }, el('h3', { text: t('vf_channel') }), el('p', { class: 'muted', text: t('vf_channel_hint') }),
@@ -1066,7 +1117,7 @@
 
 
   // ---------------------------------------------------------------- country roles: proxy countries + country-wide party/unit identity roles
-  const IDENTITY_UI = [['id_parties', ['country_party_president', 'country_party_treasurer', 'country_party_council']], ['id_units', ['country_unit_leader', 'country_unit_owner']]];   // shared roles only; membership roles are per party / unit
+  const IDENTITY_UI = [['id_parties', ['country_party_president']], ['id_units', ['country_unit_leader', 'country_unit_owner']]];   // shared roles only; membership roles are per party / unit
   async function proxyPage(g) {
     const [px, idr, rl, st, er] = await Promise.all([api('GET', `/api/guilds/${g}/proxy-countries`), api('GET', `/api/guilds/${g}/identity-roles`), api('GET', `/api/guilds/${g}/roles`), api('GET', `/api/guilds/${g}/settings`), api('GET', `/api/guilds/${g}/entity-roles`)]);
     if (!px.ok) return [el('p', { class: 'err', role: 'alert', text: errText(px) })];
@@ -1080,7 +1131,7 @@
     const fail = (r) => toast(r.data?.error === 'validation' ? t('e_validation') : errText(r), true);
 
     // ---- add a proxy country
-    const countryPick = AON.entityPicker({ type: 'country', api, guildId: g, label: t('px_country'), allowClear: true });
+    const countryPick = AON.entityPicker({ type: 'country', manual: false, api, guildId: g, label: t('px_country'), allowClear: true });
     const addRole = roleSelect(roles, '', true, takenIdentity(''), t('px_role'));
     const addBtn = el('button', { class: 'btn primary', type: 'button', id: 'px-add', text: t('px_add') });
     addBtn.addEventListener('click', async () => {
@@ -1118,7 +1169,7 @@
     // ---- membership roles: ONE role per party / per military unit of THIS server's country
     const entityCard = (type) => {
       const d = er.ok ? er.data[type === 'party' ? 'parties' : 'units'] : null; const items = d && Array.isArray(d.items) ? d.items : [];
-      const pick = AON.entityPicker({ type, scoped: true, api, guildId: g, label: t(type === 'party' ? 'em_pick_party' : 'em_pick_unit'), allowClear: true });
+      const pick = AON.entityPicker({ type, scoped: true, manual: false, api, guildId: g, label: t(type === 'party' ? 'em_pick_party' : 'em_pick_unit'), allowClear: true });
       const addRole = roleSelect(roles, '', true, takenIdentity(''), t('em_role')); const addBtn = el('button', { class: 'btn primary', type: 'button', id: `em-add-${type}`, text: t('em_add') });
       addBtn.addEventListener('click', async () => {
         const eid = pick.value(); if (!eid || !addRole.value) { toast(t('em_pick_both'), true); return; }

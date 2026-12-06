@@ -369,6 +369,14 @@ describe('role safety rules', () => {
 });
 
 describe('party / unit mappings and unlink', () => {
+  it('Phase 3: party_role values come from the fixed list (the API refuses free text) and the mappings response offers that list', async () => {
+    const { c, l } = await ctx(); const post = (b: object) => mut(c, l, 'POST', `/api/guilds/${G1}/mappings`, b);
+    await c.db.query(`UPDATE guilds SET community_type='party', party_id='p1', modules='{"government":false,"party":true,"unit":false,"alliance":false,"ranks":false}'::jsonb WHERE guild_id=$1`, [G1]);
+    expect((await post({ kind: 'party_role', gameRef: 'whatever', discordRoleId: '900001' })).json().error).toBe('invalid_party_role');
+    expect((await post({ kind: 'party_role', discordRoleId: '900001' })).json().error).toBe('game_ref_required');
+    expect((await post({ kind: 'party_role', gameRef: 'council', discordRoleId: '900001' })).statusCode).toBe(200);
+    expect((await get(c, l, `/api/guilds/${G1}/mappings`)).json().partyRoleValues).toEqual(['treasurer', 'council', 'officer']);
+  });
   it('party roles beyond the leader (treasurer, council) are mapped through the game\'s role value; the value is mandatory', async () => {
     const { c, l } = await ctx(); const post = (b: unknown) => mut(c, l, 'POST', `/api/guilds/${G1}/mappings`, b);
     const bad = await post({ kind: 'party_role', discordRoleId: '900001' }); expect(bad.statusCode).toBe(422); expect(bad.json()).toMatchObject({ error: 'game_ref_required' });

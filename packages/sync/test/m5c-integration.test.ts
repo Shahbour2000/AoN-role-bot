@@ -22,7 +22,7 @@ async function world() {
   const h = await setup(); const game = new Game(); (h as { game: FakeGame }).game = game;
   await updateGuildSettings(h.db, 'A', { community_type: 'country', country_id: 'eg', nickname_sync_enabled: true, modules: { government: true, party: true, unit: true, alliance: false, ranks: false } }, null);
   await setBuildRoles(h.db, { guildId: 'A', roles: { war: R.war, eco: R.eco, hybrid: R.hybrid }, actor: null });
-  for (const [kind, role] of [['country_party_president', R.pres], ['country_party_treasurer', R.treas], ['country_party_council', R.council], ['country_unit_owner', R.owner]] as const) await setIdentityRole(h.db, { guildId: 'A', kind, discordRoleId: role, actor: null });
+  for (const [kind, role] of [['country_party_president', R.pres], ['country_unit_owner', R.owner]] as const) await setIdentityRole(h.db, { guildId: 'A', kind, discordRoleId: role, actor: null });
   for (const [kind, role] of [['president', R.gPres], ['minister_defense', R.gDef], ['congress', R.gCong], ['ministers', R.gMin]] as const) await map(h.db, 'A', kind, role);
   game.roster = rosterOf('eg', [{ userId: 'p1', role: 'ministerDefense' }, { userId: 'p1', role: 'congress' }, { userId: 'p5', role: 'president' }]);
   const set = (id: string, d: string, p: ReturnType<typeof profileOf>) => game.profiles.set(id, p);
@@ -34,7 +34,7 @@ async function world() {
   set('p5', 'd5', prof('p5', 'Eve', { party: { id: 'pty_a', name: 'A', role: 'officer' } }));
   game.citizens = { status: 'ok', data: { countryId: 'eg', total: 0, byId: new Map() } };
   h.discord.give('A', 'd3', R.war, R.other);                  // Cara: Prestige > 0 ⇒ her existing build role must be KEPT
-  h.discord.give('A', 'd4', R.treas, R.other);                // Dan left his party ⇒ loses the treasurer role
+  h.discord.give('A', 'd4', R.other);                          // Dan is in no party
   return { ...h, game };
 }
 const held = (h: Awaited<ReturnType<typeof world>>, u: string) => [...h.discord.has('A', u)].sort();
@@ -44,10 +44,10 @@ describe('M5c integration: one real guild sync with every feature on', () => {
   it('grants, keeps and removes exactly the right roles and nicknames for every kind of member; the second run changes nothing', async () => {
     const h = await world(); const deps = { db: h.db, game: h.game, discord: h.discord };
     const res = await syncGuild(deps, { guildId: 'A', kind: 'all', requestedBy: 'adm' }); if (!res.ok) throw new Error('sync');
-    expect(held(h, 'd1')).toEqual(sortd(R.treas, R.owner, R.gDef, R.gMin, R.gCong, R.war));                 // treasurer + unit owner + minister + congress + War (79/112) — Congress separate from the ministry
+    expect(held(h, 'd1')).toEqual(sortd(R.owner, R.gDef, R.gMin, R.gCong, R.war));                        // unit owner + minister + congress + War (79/112); a party treasurer gets no country-server role (Phase 3) — Congress separate from the ministry
     expect(held(h, 'd2')).toEqual(sortd(R.pres, R.hybrid));                                                // leader gets ONLY the president role (no council); no skills spent ⇒ Hybrid
-    expect(held(h, 'd3')).toEqual(sortd(R.council, R.war, R.other));                                       // council role granted; Prestige 1 ⇒ build untouched (War kept), other roles untouched
-    expect(held(h, 'd4')).toEqual(sortd(R.other, R.hybrid));                                               // left the party ⇒ treasurer removed; foreign roles kept
+    expect(held(h, 'd3')).toEqual(sortd(R.war, R.other));                                                // a council member gets no country-server role; Prestige 1 ⇒ build untouched (War kept), other roles untouched
+    expect(held(h, 'd4')).toEqual(sortd(R.other, R.hybrid));                                               // no party; foreign roles kept
     expect(held(h, 'd5')).toEqual(sortd(R.gPres, R.hybrid));                                               // officer: no party role (not mapped); president office
     expect(h.discord.nicks.get('A:d1')).toBe('Ann Lee'); expect(h.discord.nicks.get('A:d2')).toBe('Bob'); expect(h.discord.nicks.get('A:d3')).toBe('Cara'); expect(h.discord.nicks.get('A:d5')).toBe('Eve');
     expect(h.discord.nicks.has('A:d4')).toBe(false);                                                       // 40 characters: skipped, never truncated
@@ -65,7 +65,7 @@ describe('M5c integration: one real guild sync with every feature on', () => {
     h.game.units = { status: 'ok', data: [] };                                                                                                        // p1 no longer owns a unit
     h.game.parties = { status: 'ok', data: [{ id: 'pty_a', name: 'A', leaderId: 'p9', leaderName: null, members: 3, ruling: false }] };
     await syncGuild(deps, { guildId: 'A', kind: 'all', requestedBy: 'adm' });
-    expect(held(h, 'd1')).toEqual(sortd(R.council, R.war)); expect(held(h, 'd2')).toEqual(sortd(R.gPres, R.hybrid)); expect(held(h, 'd5')).toEqual([R.hybrid]);
+    expect(held(h, 'd1')).toEqual(sortd(R.war)); expect(held(h, 'd2')).toEqual(sortd(R.gPres, R.hybrid)); expect(held(h, 'd5')).toEqual([R.hybrid]);
   });
   it('a game API outage in the middle changes no roles and no nicknames (nothing is removed on a gap)', async () => {
     const h = await world(); const deps = { db: h.db, game: h.game, discord: h.discord }; await syncGuild(deps, { guildId: 'A', kind: 'all', requestedBy: 'adm' });

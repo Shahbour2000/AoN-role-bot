@@ -155,10 +155,12 @@ describe('settings and identity roles for the new features (M5c)', () => {
     const body = { language: cur.settings['language'], communityType: cur.settings['communityType'], countryId: cur.settings['countryId'], partyId: null, unitId: null, allianceId: null, modules: cur.settings['modules'], nicknameSyncEnabled: true };
     const r = await mut(c, l, 'PUT', `/api/guilds/${G1}/settings`, body); expect(r.statusCode).toBe(200); expect(((await get(c, l, `/api/guilds/${G1}/settings`)).json() as { settings: Record<string, unknown> }).settings['nicknameSyncEnabled']).toBe(true);
   });
-  it('party treasurer / council roles are configured like Party President (country servers), one Discord role each', async () => {
+  it('Phase 3: party treasurer / council are NOT country-server roles: the identity-roles API refuses them and nothing is stored', async () => {
     const { c, l } = await ctx(); await c.db.query(`UPDATE guilds SET community_type='country', country_id='eg', modules='{"government":true,"party":true,"unit":true,"alliance":false,"ranks":false}'::jsonb WHERE guild_id=$1`, [G1]);
-    const r = await mut(c, l, 'PUT', `/api/guilds/${G1}/identity-roles`, { kind: 'country_party_treasurer', roleId: '700001' }); expect(r.statusCode).toBe(200);
-    expect((await mut(c, l, 'PUT', `/api/guilds/${G1}/identity-roles`, { kind: 'country_party_council', roleId: '700001' })).statusCode).toBeGreaterThanOrEqual(400);    // the same Discord role cannot serve two identity kinds
-    expect((await listRoleMappings(c.db, G1)).map((m) => m.kind)).toEqual(['country_party_treasurer']);
+    for (const kind of ['country_party_treasurer', 'country_party_council']) {
+      expect((await mut(c, l, 'PUT', `/api/guilds/${G1}/identity-roles`, { kind, roleId: '700001' })).statusCode).toBe(422);
+      expect((await mut(c, l, 'POST', `/api/guilds/${G1}/mappings`, { kind, discordRoleId: '700001' })).statusCode).toBe(422);          // nor through the generic mapping endpoint
+    }
+    expect(await listRoleMappings(c.db, G1)).toEqual([]);
   });
 });

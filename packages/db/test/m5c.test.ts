@@ -43,15 +43,18 @@ describe('migrations 0017–0019 (M5c) are additive (0020 applied after them)', 
     expect((await db.query<{ review_dismissed_at: Date | null }>(`SELECT review_dismissed_at FROM verification_attempts`)).rows).toEqual([{ review_dismissed_at: null }]);
     expect((await migrate(db as never, MIGRATIONS_DIR)).applied).toEqual([]);                               // not re-applied
   });
-  it('the new role kinds are accepted, shared (one role per kind per server) and cannot collide with other identity roles', async () => {
+  it('Phase 3: treasurer / council are no longer country-server roles (refused, nothing stored); the shared kinds stay one-role-per-kind and cannot collide', async () => {
     const db = await freshDb(); await ensureGuild(db, 'A', 'A');
     await updateGuildSettings(db, 'A', { community_type: 'country', country_id: 'eg', modules: { government: true, party: true, unit: true, alliance: false, ranks: false } }, null);
-    expect((await setIdentityRole(db, { guildId: 'A', kind: 'country_party_treasurer', discordRoleId: '333331', actor: null })).ok).toBe(true);
-    expect((await setIdentityRole(db, { guildId: 'A', kind: 'country_party_council', discordRoleId: '333332', actor: null })).ok).toBe(true);
-    expect((await setIdentityRole(db, { guildId: 'A', kind: 'country_party_council', discordRoleId: '333333', actor: null })).ok).toBe(true);   // replaces, never two rows of one kind
-    expect((await db.query(`SELECT 1 FROM role_mappings WHERE guild_id='A' AND kind='country_party_council'`)).rows).toHaveLength(1);
-    expect((await setIdentityRole(db, { guildId: 'A', kind: 'country_party_president', discordRoleId: '333331', actor: null })).ok).toBe(false);   // the treasurer's Discord role cannot be reused
-    expect((await db.query(`SELECT count(*)::int AS n FROM role_mappings WHERE guild_id='A'`)).rows[0]).toEqual({ n: 2 });
+    for (const kind of ['country_party_treasurer', 'country_party_council']) expect(await setIdentityRole(db, { guildId: 'A', kind, discordRoleId: '333331', actor: null })).toMatchObject({ ok: false });
+    expect((await addRoleMapping(db, { guildId: 'A', kind: 'country_party_treasurer', discordRoleId: '333331', actor: null })).ok).toBe(false);
+    expect((await setIdentityRole(db, { guildId: 'A', kind: 'country_party_president', discordRoleId: '333332', actor: null })).ok).toBe(true);
+    expect((await setIdentityRole(db, { guildId: 'A', kind: 'country_party_president', discordRoleId: '333333', actor: null })).ok).toBe(true);   // replaces, never two rows of one kind
+    expect((await db.query(`SELECT 1 FROM role_mappings WHERE guild_id='A' AND kind='country_party_president'`)).rows).toHaveLength(1);
+    expect((await setIdentityRole(db, { guildId: 'A', kind: 'country_unit_owner', discordRoleId: '333333', actor: null })).ok).toBe(false);          // the president's Discord role cannot be reused
+    expect((await db.query(`SELECT count(*)::int AS n FROM role_mappings WHERE guild_id='A'`)).rows[0]).toEqual({ n: 1 });
+    // the database itself still ACCEPTS the two kinds (0017 is untouched: a row that already exists stays valid, only the application stops using it)
+    await db.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ('A','country_party_council','','333339')`);
   });
 });
 

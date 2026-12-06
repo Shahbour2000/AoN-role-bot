@@ -152,7 +152,7 @@ describe('dashboard UI against the real backend (jsdom)', () => {
     const link = await claimLink(c.db, { guildId: G1, discordUserId: '555551', playerId: 'p1', username: '<script>alert(1)</script>' }); void link;
     const p = await openApp(c, l, `#/g/${G1}/ranks`);
     await waitFor(() => p.$$('tr[data-key]').length === 17, 'rows');
-    expect(p.$$('img[src="x"]')).toHaveLength(0); expect((rowOf(p, 'soldier').querySelectorAll('input')[1] as HTMLInputElement).value).toBe('<img src=x onerror=alert(1)>');
+    expect(p.$$('img[src="x"]')).toHaveLength(0); expect((rowOf(p, 'soldier').querySelectorAll('input')[0] as HTMLInputElement).value).toBe('<img src=x onerror=alert(1)>');
     p.win.location.hash = `#/g/${G1}/players`;
     await waitFor(() => p.$$('tbody tr').some((r) => r.textContent!.includes('<script>')), 'player row');
     expect(p.$$('script').filter((x) => !x.hasAttribute('src'))).toHaveLength(0);   // no inline script was ever created
@@ -235,23 +235,28 @@ describe('role mappings page', () => {
     const { c, l } = await setup(); const p = await openApp(c, l, `#/g/${G1}/roles`);
     await waitFor(() => p.$('#map-kind'), 'form'); const g = opts(p);
     expect(g.map((x) => x[0])).toEqual(['سيرفر الدولة', 'سيرفر الحزب', 'سيرفر الوحدة العسكرية']);
-    expect(g[0]![1]).toEqual(['president', 'vice_president', 'ministers', 'minister_defense', 'minister_foreign', 'minister_economy', 'congress', 'citizen', 'government_role']);
+    expect(g[0]![1]).toEqual(['president', 'vice_president', 'ministers', 'minister_defense', 'minister_foreign', 'minister_economy', 'congress', 'citizen']);
     expect(g[1]![1]).toEqual(['party_leader', 'party_role', 'party_member']); expect(g[2]![1]).toEqual(['unit_leader', 'unit_member']);
     expect([...p.$$('#map-kind option')].some((o) => (o.getAttribute('value') ?? '').startsWith('alliance'))).toBe(false);
   });
-  it('kinds that need the game value refuse to submit without it; values the bot saw in the last sync are offered as one-click chips', async () => {
+  it('Phase 3: no Game Value field; party roles and observed government offices are chosen from lists, never typed', async () => {
     const { c, l } = await setup();
     await c.db.query(`INSERT INTO sync_jobs (guild_id, kind, status, finished_at, counts, details) VALUES ($1,'all','succeeded', now(), '{}'::jsonb, $2::jsonb)`, [G1, JSON.stringify({ seenRoles: { party: { leader: 1, treasurer: 2 }, unit: {}, governmentUnknown: ['ministerForeign'] } })]);
     const p = await openApp(c, l, `#/g/${G1}/roles`); await waitFor(() => p.$('#map-kind'), 'form');
-    const kind = p.$('#map-kind') as HTMLSelectElement; const role = p.$('.card .rolepick') as unknown as HTMLSelectElement; const add = [...p.$$('button')].find((b) => b.textContent === 'إضافة ربط')!;
+    expect(p.$('#map-ref')).toBeNull(); expect(p.$('#seen-values')).toBeNull(); expect(p.doc.body.textContent).not.toContain('القيمة في اللعبة');
+    const kind = p.$('#map-kind') as HTMLSelectElement; const role = p.$('#map-role') as HTMLSelectElement; const add = p.$('#map-add') as HTMLButtonElement;
+    expect((p.$('#map-value') as HTMLSelectElement).closest('.field')!.hasAttribute('hidden')).toBe(true);        // nothing to choose for a plain role
     kind.value = 'party_role'; kind.dispatchEvent(new p.win.Event('change', { bubbles: true })); role.value = '900001';
-    expect([...p.$$('#seen-values button')].map((b) => b.textContent)).toEqual(['leader', 'treasurer']);
-    click(p, add); await waitFor(() => p.$('.toast.bad'), 'needs value'); expect(p.$('.toast.bad')!.textContent).toContain('يتطلب قيمة'); expect(p.calls.filter((x) => x.method === 'POST')).toHaveLength(0);
-    click(p, [...p.$$('#seen-values button')].find((b) => b.textContent === 'treasurer')!); expect((p.$('#map-ref') as HTMLInputElement).value).toBe('treasurer');
-    click(p, add); await waitFor(() => p.$$('tbody tr').length === 1, 'row'); expect(p.$('tbody tr')!.textContent).toContain('treasurer');
+    expect([...p.$$('#map-value option')].map((o) => o.getAttribute('value'))).toEqual(['', 'treasurer', 'council', 'officer']);
+    click(p, add); await waitFor(() => p.$('.toast.bad'), 'needs a position'); expect(p.calls.filter((x) => x.method === 'POST')).toHaveLength(0);
+    (p.$('#map-value') as HTMLSelectElement).value = 'treasurer';
+    click(p, add); await waitFor(() => p.$$('tbody tr').length === 1, 'row'); expect(p.$('tbody tr')!.textContent).toContain('أمين الصندوق'); expect(p.$('tbody tr')!.textContent).not.toMatch(/pr_|k_/);
+    const body = JSON.parse(String(p.calls.find((x) => x.method === 'POST')!.body)) as { gameRef?: string }; expect(body.gameRef).toBe('treasurer');
     const kind2 = p.$('#map-kind') as HTMLSelectElement;                                      // the page re-rendered after the add: use the new elements
+    kind2.value = 'government_role'; kind2.dispatchEvent(new p.win.Event('change', { bubbles: true }));       // offered because the game reported an office no dedicated role covers
+    expect([...p.$$('#map-value option')].map((o) => o.getAttribute('value'))).toEqual(['', 'ministerForeign']);
     kind2.value = 'minister_foreign'; kind2.dispatchEvent(new p.win.Event('change', { bubbles: true }));
-    expect([...p.$$('#seen-values button')]).toHaveLength(0);                                   // M2b: Foreign Affairs no longer needs a game value (its code is known), so no chips are offered
+    expect((p.$('#map-value') as HTMLSelectElement).closest('.field')!.hasAttribute('hidden')).toBe(true);
     expect([...p.$$('#map-kind option')].some((o) => o.getAttribute('value') === 'ministers')).toBe(true);   // the general Ministers role is offered for country servers
   });
   it('sensitive roles and roles already used as military ranks cannot be picked', async () => {
@@ -702,5 +707,55 @@ describe('server type change and country reservation (setup page)', () => {
     const opener = p.$('#release-country') as HTMLButtonElement; opener.focus(); click(p, opener); await waitFor(() => p.$('.dialog'), 'dialog');
     const bs = p.$$('.dialog button') as HTMLButtonElement[]; bs[bs.length - 1]!.focus(); p.doc.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })); expect(p.doc.activeElement).toBe(bs[0]);
     p.doc.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await waitFor(() => !p.$('.dialog'), 'closed'); expect(p.doc.activeElement).toBe(opener);
+  });
+});
+
+describe('Phase 3: rank names, labels, sidebar', () => {
+  const nameOf = (p: Page, key: string) => (rowOf(p, key).querySelector('input') as HTMLInputElement).value;
+  it('one localized name column: the Arabic dashboard shows the Arabic default, the English dashboard the English default', async () => {
+    const { c, l } = await setup(); const p = await openApp(c, l, `#/g/${G1}/ranks`);
+    await waitFor(() => p.$$('tr[data-key]').length === 17, 'rows');
+    expect(p.$$('thead th').map((h) => h.textContent)).not.toContain('الاسم بالإنجليزية');
+    expect(nameOf(p, 'soldier')).toBe('عسكري'); expect(nameOf(p, 'corporal')).toBe('عريف');
+    click(p, p.$('#lang-toggle')); await waitFor(() => p.doc.documentElement.dir === 'ltr', 'ltr'); await waitFor(() => p.$$('tr[data-key]').length === 17 && nameOf(p, 'soldier') === 'Soldier', 'English names');
+    expect(nameOf(p, 'soldier')).toBe('Soldier'); expect(nameOf(p, 'corporal')).toBe('Corporal');
+  });
+  it('a custom name is shown exactly as stored in BOTH languages; typing stores it for both; reset restores the localized defaults; legacy single-language edits are kept', async () => {
+    const { c, l } = await setup();
+    await c.db.query(`UPDATE military_ranks SET name_ar=$1, name_en=$1 WHERE guild_id=$2 AND key='soldier'`, ['الجنرال أحمد', G1]);
+    await c.db.query(`UPDATE military_ranks SET name_en=$1 WHERE guild_id=$2 AND key='corporal'`, ['Custom Corporal', G1]);                // older data: only the English field was customised
+    const p = await openApp(c, l, `#/g/${G1}/ranks`); await waitFor(() => p.$$('tr[data-key]').length === 17, 'rows');
+    expect(nameOf(p, 'soldier')).toBe('الجنرال أحمد'); expect(nameOf(p, 'corporal')).toBe('Custom Corporal');
+    click(p, p.$('#lang-toggle')); await waitFor(() => p.doc.documentElement.dir === 'ltr', 'ltr'); await waitFor(() => p.$$('tr[data-key]').length === 17 && nameOf(p, 'sergeant') === 'Sergeant', 'English page');
+    expect(nameOf(p, 'soldier')).toBe('الجنرال أحمد');                                                    // never translated or replaced
+    expect(nameOf(p, 'sergeant')).toBe('Sergeant');
+    const reset = rowOf(p, 'soldier').querySelector('button[title]') as HTMLButtonElement; expect(reset.disabled).toBe(false); click(p, reset);
+    await waitFor(() => nameOf(p, 'soldier') === 'Soldier', 'default restored');
+    expect((rowOf(p, 'sergeant').querySelector('button[title]') as HTMLButtonElement).disabled).toBe(true);        // already default: nothing to reset
+    const inp = rowOf(p, 'sergeant').querySelector('input') as HTMLInputElement; inp.value = 'الرقيب خالد'; inp.dispatchEvent(new p.win.Event('input', { bubbles: true }));
+    click(p, p.$$('button').find((b) => b.textContent === 'Save ranks' || b.className.includes('primary'))!); await waitFor(() => p.$('.dialog'), 'confirm');
+    click(p, p.$$('.dialog button').at(-1)!); await waitFor(() => p.calls.some((x) => x.method === 'PUT' && x.url.endsWith('/ranks') && x.status === 200), 'saved');
+    const row = (await getLadder(c.db, G1)).find((r) => r.key === 'sergeant')!; expect([row.nameAr, row.nameEn]).toEqual(['الرقيب خالد', 'الرقيب خالد']);
+    const soldier = (await getLadder(c.db, G1)).find((r) => r.key === 'soldier')!; expect([soldier.nameAr, soldier.nameEn]).toEqual(['عسكري', 'Soldier']);
+  });
+  it('the rank API ships the default names so the dashboard can tell defaults from custom names', async () => {
+    const { c, l } = await setup(); const r = await c.app.inject({ method: 'GET', url: `/api/guilds/${G1}/ranks`, headers: l.headers, cookies: l.cookies });
+    const j = r.json() as { defaults: { key: string; nameAr: string; nameEn: string }[] }; expect(j.defaults).toHaveLength(17); expect(j.defaults[0]).toEqual({ key: 'soldier', nameAr: 'عسكري', nameEn: 'Soldier' });
+  });
+  it('player link methods never show a raw translation key: pm_global_link is translated and unknown methods fall back to readable text', async () => {
+    for (const lang of ['ar', 'en'] as const) { const dict = readFileSync(join(__dirname, '../public/i18n.js'), 'utf8'); expect(dict.match(/pm_global_link:/g)!.length).toBe(2); void lang; }
+    const src = readFileSync(join(__dirname, '../public/app.js'), 'utf8'); expect(src).toContain("labelOf('pm', l.method)"); expect(src).not.toMatch(/t\(`pm_\$\{/);
+  });
+  it('sidebar: the navigation scrolls inside its own box and the account block never overlaps it (CSS contract)', () => {
+    const css = readFileSync(join(__dirname, '../public/app.css'), 'utf8');
+    const rule = (sel: string) => css.split('\n').find((x) => x.startsWith(`${sel} {`)) ?? '';
+    expect(rule('.sidebar')).toContain('overflow: hidden'); expect(rule('.nav')).toMatch(/overflow-y: auto/); expect(rule('.nav')).toMatch(/min-block-size: 0/);
+    expect(rule('.sidebar-foot')).toContain('flex: none'); expect(rule('.sidebar-foot')).not.toContain('sticky');
+  });
+  it('the Country Roles page offers only the shared Party President (no treasurer / council) and no raw-ID fallback', async () => {
+    const { c, l } = await setup(); await updateGuildSettings(c.db, G1, { community_type: 'country', country_id: 'eg', modules: { government: true, party: true, unit: true, alliance: false, ranks: false } }, null);
+    const p = await openApp(c, l, `#/g/${G1}/proxy`); await waitFor(() => p.$('#id-card'), 'identity card');
+    expect([...p.$$('#id-card [data-kind]')].map((e) => e.getAttribute('data-kind'))).toEqual(['country_party_president', 'country_unit_leader', 'country_unit_owner']);
+    await waitFor(() => p.$('#em-card-party'), 'party card'); expect(p.$$('.picker-manual').every((m) => m.hasAttribute('hidden'))).toBe(true);
   });
 });

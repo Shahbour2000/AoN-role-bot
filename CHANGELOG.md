@@ -1,5 +1,23 @@
 # Changelog
 
+## Phase 3: dashboard and role-management cleanup
+**No database migration.** Nothing was added to or removed from the schema; existing mappings and rank names are read as they are.
+**Party roles (country servers)**
+- Unchanged and now covered by tests: one membership role per party (a member gets only the role of their current party, switching removes the old one, leaving removes it) plus the ONE shared Party President role. A leader holds both; losing leadership removes only Party President.
+- Party Treasurer and Party Council are removed from country servers (`RETIRED_COUNTRY_KINDS`): not offered in the dashboard, refused by the identity-roles and mappings APIs, and never evaluated by the sync. A leftover row is inert: roles are not granted, not removed, not touched. They remain a party-server feature (`party_role`).
+**Game Value removed**
+- Role mapping no longer has a Game Value field or column. Party roles are chosen from a list (Treasurer, Council, Officer; the API validates it, `partyRoleValues`), party / unit mappings use the named picker, and `government_role` is offered only when the game reported an office no dedicated role covers (chosen from those observed codes). Existing mappings keep working; the table shows what each applies to inside the first column.
+- The raw-ID fallback of the pickers is hidden in the Country Roles and role-mapping forms.
+**Military ranks**
+- One localized name column. Untouched ranks show the default in the dashboard language; a name the administrator types is stored for both languages and shown exactly as written everywhere (dashboard and profile card, `rankDisplayName`). Per-row button restores the default. Older data with a single customised language is kept and shown. `GET /ranks` now also returns the default names.
+- Fixed: switching language no longer overwrites an untouched default name with the previous language's text.
+**Dashboard**
+- Sidebar: the navigation scrolls inside its own box and the account block no longer overlaps it (Sync, Audit log and Diagnostics stay reachable). Cause: `.nav` could shrink below its content and spill under a sticky footer.
+- Server rail: built once per server list instead of on every navigation; an icon that fails to load is retried once before falling back to initials.
+- `pm_global_link` is translated (EN/AR); status and kind labels fall back to readable text, never a raw key.
+- Party / unit / proxy forms and the mapping form share one aligned layout (input directly under its label, button level with the inputs, no height shifts when an item is selected).
+**Tests:** +8 core, +8 sync (party roles rewritten), +6 web UI, +1 web API; updated tests that assumed country-level Treasurer/Council. Typecheck clean in all packages; all suites pass on PostgreSQL 16 (db 244, sync 275, bot 189, web 438, core 168, client 74).
+
 ## Phase 2: citizenship approval
 Migration **0021** (additive; `0020` is unchanged from Phase 1). **Default OFF: with the setting off, verification behaves exactly as before.**
 **Added**

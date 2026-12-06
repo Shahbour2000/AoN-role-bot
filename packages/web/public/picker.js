@@ -19,7 +19,7 @@
   };
 
   /**
-   * opts: { type: 'country'|'party'|'unit', api, guildId, label, value, scoped?: boolean, getCountryId?: () => string|null, allowClear?: boolean, hint?: string }
+   * opts: { type: 'country'|'party'|'unit', api, guildId, label, value, scoped?: boolean, manual?: boolean (false hides the raw-ID fallback), getCountryId?: () => string|null, allowClear?: boolean, hint?: string }
    * returns { el, value(), refresh(), setValue(id, name?) }
    */
   function entityPicker(opts) {
@@ -38,6 +38,7 @@
     const manualBtn = el('button', { class: 'btn sm', type: 'button', text: t('pk_manual_apply') });
     const manualErr = el('p', { class: 'err', hidden: true, role: 'alert', text: t('pk_manual_bad') });
     const manual = el('details', { class: 'picker-manual' }, el('summary', { text: t('pk_manual') }), el('p', { class: 'muted hint', text: t('pk_manual_hint') }), el('div', { class: 'row' }, el('div', { class: 'field' }, el('label', { for: `${id}-manual`, text: t('pk_manual_id') }), manualId), manualBtn), manualErr);
+    if (opts.manual === false) manual.hidden = true;          // administrators pick by name; the raw-ID fallback is only offered where a form still needs it
     const root = el('div', { class: 'picker', 'data-type': opts.type }, el('label', { for: `${id}-in`, text: opts.label }), chip, el('div', { class: 'picker-box' }, input, list), status, el('div', { class: 'row picker-actions' }, more, retry), opts.hint ? el('p', { class: 'muted hint', text: opts.hint }) : null, manual, hidden);
 
     const optId = (i) => `${id}-o${i}`;

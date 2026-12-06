@@ -248,8 +248,8 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 .srv-ava img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; }
 .srv-ava.lg { inline-size: 42px; block-size: 42px; border-radius: 12px; }
 
-.sidebar { position: sticky; inset-block-start: 0; block-size: 100dvh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); background: var(--bg-2); border-inline-end: 1px solid var(--line); z-index: 40; }
-.switcher { position: relative; }
+.sidebar { position: sticky; inset-block-start: 0; block-size: 100dvh; overflow: hidden; display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); background: var(--bg-2); border-inline-end: 1px solid var(--line); z-index: 40; }
+.switcher { position: relative; flex: none; }
 .srv-head { appearance: none; position: relative; overflow: hidden; isolation: isolate; inline-size: 100%; display: flex; align-items: center; gap: .75rem; padding: .8rem .85rem; min-block-size: 76px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--panel); color: var(--text); font: inherit; text-align: start; cursor: pointer; transition: border-color .12s; }
 .srv-head:hover { border-color: var(--line-3); }
 .srv-banner { position: absolute; inset: -20%; inline-size: 140%; block-size: 140%; object-fit: cover; z-index: -2; filter: blur(22px) saturate(1.2); opacity: .5; }
@@ -264,7 +264,8 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 .menu a:hover { background: var(--panel-4); }
 .menu .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
 .menu .label bdi { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav { display: flex; flex-direction: column; gap: var(--sp-2); flex: 1; min-block-size: 0; padding-block-start: var(--sp-2); }
+/* The sidebar itself never scrolls: the switcher and the account block keep their height and the navigation takes the rest and scrolls inside its own box, so no item can sit under the account block. */
+.nav { display: flex; flex-direction: column; gap: var(--sp-2); flex: 1 1 auto; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-block-start: var(--sp-2); }
 .nav-group { display: grid; gap: 2px; padding-block-end: var(--sp-2); }
 .nav-group h4 { margin: 0; }
 .nav-title { appearance: none; display: flex; align-items: center; justify-content: space-between; inline-size: 100%; padding: .4rem .7rem; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: .8rem; font-weight: 600; cursor: pointer; border-radius: var(--r-xs); }
@@ -278,7 +279,7 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 .nav a:hover { color: var(--text); background: var(--panel-2); }
 .nav a[aria-current="page"] { color: #fff; background: var(--brand-strong); font-weight: 600; box-shadow: 0 6px 18px -8px rgb(109 40 217 / .8); }
 .nav a[aria-current="page"] .icon { opacity: 1; }
-.sidebar-foot { margin-block-start: auto; display: grid; gap: var(--sp-2); position: sticky; inset-block-end: calc(var(--sp-3) * -1); padding-block: var(--sp-2) var(--sp-1); background: linear-gradient(to top, var(--bg-2) 70%, transparent); }
+.sidebar-foot { flex: none; display: grid; gap: var(--sp-2); padding-block-start: var(--sp-2); border-block-start: 1px solid var(--line); }
 .user-pill { display: flex; align-items: center; gap: .65rem; padding: .5rem .5rem .5rem .6rem; border-radius: var(--r-md); background: var(--brand-strong); color: #fff; }
 .u-avatar { display: grid; place-items: center; inline-size: 32px; block-size: 32px; border-radius: 50%; background: #fff; color: #1b1030; font-weight: 700; font-size: .85rem; flex: none; }
 .user-pill .who { flex: 1; min-inline-size: 0; font-weight: 600; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; text-align: start; unicode-bidi: plaintext; }
@@ -543,7 +544,7 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
 
 /* ------------------------------------------------------------------ 8 scrollbar, motion, accessibility */
 * { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) var(--sb-track); }
-.sidebar:hover, .scroll:hover, .menu:hover, .picker-list:hover, .dialog:hover, textarea:hover, pre:hover { scrollbar-color: var(--sb-thumb-hover) var(--sb-track); }
+.sidebar:hover, .nav:hover, .scroll:hover, .menu:hover, .picker-list:hover, .dialog:hover, textarea:hover, pre:hover { scrollbar-color: var(--sb-thumb-hover) var(--sb-track); }
 @supports not (scrollbar-color: auto) {            /* engines without the standard properties (older Safari / Chromium before 121) */
   ::-webkit-scrollbar { inline-size: var(--sb-size); block-size: var(--sb-size); }
   ::-webkit-scrollbar-track { background: var(--sb-track); }
@@ -559,3 +560,18 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
 }
 @keyframes shimmer { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+
+/* Phase 3: forms and rows that must line up */
+.picker { display: flex; flex-direction: column; }
+.picker > * { order: 5; } .picker > label { order: 0; } .picker > .picker-box { order: 1; } .picker > .picker-selected { order: 2; } .picker > .picker-status { order: 3; }   /* the input stays directly under its label, a chosen item never pushes it down */
+.proxy-add .picker, .form-row .picker { margin: 0; max-inline-size: none; }
+.proxy-add { align-items: start; }
+.proxy-add > .btn, .form-action { margin-block-start: 1.65rem; }                 /* the height of a field label, so the button sits level with the inputs */
+.form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: var(--sp-3); align-items: start; }
+.form-row > .field { min-inline-size: 0; } .form-row select, .form-row input { inline-size: 100%; }
+.form-action .btn { inline-size: 100%; }
+.map-kind { display: grid; gap: 2px; min-inline-size: 0; } .map-kind > :not(strong) { color: var(--muted); font-size: .85rem; }
+.name-cell { display: flex; align-items: center; gap: var(--sp-2); min-inline-size: 0; } .name-cell input { flex: 1 1 auto; min-inline-size: 8rem; }
+td.notes { min-inline-size: 8rem; }
+@media (max-width: 720px) { .proxy-add > .btn, .form-action { margin-block-start: 0; } }

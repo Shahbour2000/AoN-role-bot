@@ -1,5 +1,5 @@
 import {
-  MINISTRY_KIND_OFFICE, SHARED_PARTY_ROLE_VALUE, isMinisterialOffice,
+  MINISTRY_KIND_OFFICE, SHARED_PARTY_ROLE_VALUE, isMinisterialOffice, isRetiredCountryKind,
   classifyBuild, computeRank, planNickname, evaluateRankRules, membershipFamilyOf, planRoleChanges, validateLadder,
   type BuildClass, type Fetched, type RankDefinition, type RuleEvaluation,
 } from '@aon/core';
@@ -313,7 +313,8 @@ async function syncMemberUnlocked(ctx: SyncContext, link: ActiveLink): Promise<U
   const buildMaps = ctx.mappings.filter((m) => m.kind.startsWith('build_'));
   // Legacy general "any party / any unit" membership rows (game_ref '') belong to the pre-M1 model: they are neither evaluated nor managed.
   const isLegacyGeneralMember = (m: RoleMapping) => (m.kind === 'country_party_member' || m.kind === 'country_unit_member') && m.gameRef === '';
-  const enabled = ctx.mappings.filter((m) => !m.kind.startsWith('build_') && !isLegacyGeneralMember(m) && cfg.modules[moduleOf(m.kind)]).concat(buildMaps);
+  // Phase 3: Party Treasurer / Council belong to PARTY servers (`party_role`). The retired country-wide kinds are neither evaluated nor managed: a stray row is inert and its Discord role is never touched.
+  const enabled = ctx.mappings.filter((m) => !m.kind.startsWith('build_') && !isLegacyGeneralMember(m) && !isRetiredCountryKind(m.kind) && cfg.modules[moduleOf(m.kind)]).concat(buildMaps);
   const rankOk = cfg.modules.ranks && validateLadder(ctx.ladder).ok;
   const activeLadder = rankOk ? ctx.ladder.filter((r) => r.enabled) : [];       // disabled ranks are completely unmanaged
   const rankRoles = activeLadder.filter((r) => r.discordRoleId);

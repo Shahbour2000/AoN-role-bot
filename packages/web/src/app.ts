@@ -4,7 +4,7 @@ import fastifyCookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, disallowedEnabledModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
-import { SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
+import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
@@ -509,7 +509,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     minDamage: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), discordRoleId: z.string().regex(SNOWFLAKE).nullable(), enabled: z.boolean(),
   }).strict()).min(1).max(100), reset: z.undefined().optional() }).strict();
 
-  app.get('/api/guilds/:guildId/ranks', async (req, reply) => { const a = await guard(req, reply); if (!a) return; return { ranks: await getLadder(db, a.guildId) }; });
+  app.get('/api/guilds/:guildId/ranks', async (req, reply) => { const a = await guard(req, reply); if (!a) return; return { ranks: await getLadder(db, a.guildId), defaults: DEFAULT_RANKS.map((r) => ({ key: r.key, nameAr: r.nameAr, nameEn: r.nameEn })) }; });
   app.put('/api/guilds/:guildId/ranks', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;
     const p = RankBody.safeParse(req.body);
@@ -538,7 +538,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
 
   // ------------------------------------------------------------------ role mappings
   const MappingBody = z.object({ kind: z.enum(ROLE_KINDS), gameRef: z.string().regex(/^[A-Za-z0-9_-]{0,80}$/).optional(), discordRoleId: z.string().regex(SNOWFLAKE) }).strict();
-  app.get('/api/guilds/:guildId/mappings', async (req, reply) => { const a = await guard(req, reply); if (!a) return; return { mappings: (await listRoleMappings(db, a.guildId)).filter((m) => !isBuildKind(m.kind) && !isProxyKind(m.kind) && !isIdentityKind(m.kind)) }; });
+  app.get('/api/guilds/:guildId/mappings', async (req, reply) => { const a = await guard(req, reply); if (!a) return; return { mappings: (await listRoleMappings(db, a.guildId)).filter((m) => !isBuildKind(m.kind) && !isProxyKind(m.kind) && !isIdentityKind(m.kind)), partyRoleValues: PARTY_ROLE_VALUES }; });   // partyRoleValues: the fixed choices for `party_role` (no typing of game values)
   app.post('/api/guilds/:guildId/mappings', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;
     const p = MappingBody.safeParse(req.body);
@@ -555,6 +555,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
       if (own.status !== 'ok') return fail(reply, 503, `game_${own.status}`);
       if (!own.data.some((o) => o.id === p.data.gameRef)) return fail(reply, 422, 'entity_not_in_country');
     }
+    if (p.data.kind === 'party_role' && p.data.gameRef && !(PARTY_ROLE_VALUES as readonly string[]).includes(p.data.gameRef)) return fail(reply, 422, 'invalid_party_role');   // chosen from the fixed list, never free text
     const roles = await rolesFor(a.guildId);
     if (!roles) return unavailable(reply);
     const role = roles.find((r) => r.id === p.data.discordRoleId);

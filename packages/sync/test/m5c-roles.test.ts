@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Fetched } from '@aon/core';
 import type { PartySummary, UnitSummary } from '@aon/client';
-import { setIdentityRole, updateGuildSettings } from '@aon/db';
+import { setEntityMemberRole, setIdentityRole, updateGuildSettings } from '@aon/db';
 import { syncOneUser } from '../src/index.js';
 import { FakeGame, link, map, profileOf, rosterOf, setup } from './harness.js';
 
-/** M5c — country-wide Party Treasurer / Council roles, Unit Owner (country-specific) and government roles, with the REAL API shapes. */
-const R = { pres: '600001', treas: '600002', council: '600003', owner: '600004', gPres: '600011', gVice: '600012', gDef: '600013', gEco: '600014', gFor: '600015', gCong: '600016', gMin: '600017', other: '999999' };
+/** M5c / Phase 3 — per-party membership roles, the shared Party President, Unit Owner (country-specific) and government roles, with the REAL API shapes. */
+const R = { pres: '600001', treas: '600002', council: '600003', owner: '600004', memA: '600021', memB: '600022', gPres: '600011', gVice: '600012', gDef: '600013', gEco: '600014', gFor: '600015', gCong: '600016', gMin: '600017', other: '999999' };
 class Game extends FakeGame {
   parties: Fetched<PartySummary[]> = { status: 'ok', data: [] }; units: Fetched<UnitSummary[]> = { status: 'ok', data: [] };
   async countryParties() { return this.parties; }
@@ -19,8 +19,9 @@ const inParty = (role: string | null, id = 'pty_a', extra: Record<string, unknow
 async function partyWorld(country = 'eg') {
   const h = await setup(); const game = new Game(); (h as { game: FakeGame }).game = game;
   await updateGuildSettings(h.db, 'A', { community_type: 'country', country_id: country, modules: { government: true, party: true, unit: true, alliance: false, ranks: false } }, null);
-  for (const [kind, role] of [['country_party_president', R.pres], ['country_party_treasurer', R.treas], ['country_party_council', R.council]] as const) expect((await setIdentityRole(h.db, { guildId: 'A', kind, discordRoleId: role, actor: null })).ok).toBe(true);
-  game.parties = { status: 'ok', data: [party('pty_a')] };
+  expect((await setIdentityRole(h.db, { guildId: 'A', kind: 'country_party_president', discordRoleId: R.pres, actor: null })).ok).toBe(true);        // ONE shared Party President role
+  for (const [id, role] of [['pty_a', R.memA], ['pty_b', R.memB]] as const) expect((await setEntityMemberRole(h.db, { guildId: 'A', kind: 'country_party_member', entityId: id, discordRoleId: role, actor: null })).ok).toBe(true);   // one membership role PER party
+  game.parties = { status: 'ok', data: [party('pty_a'), party('pty_b')] };
   await link(h.db, 'A', 'd1', 'p1'); h.discord.give('A', 'd1');
   return { ...h, game };
 }
@@ -29,37 +30,42 @@ const run = async (h: { db: W['db']; game: FakeGame; discord: W['discord'] }, g 
 const held = (h: W, u = 'd1') => [...h.discord.has('A', u)].sort();
 const set = (h: W, p: ReturnType<typeof profileOf>) => h.game.profiles.set('p1', p);
 
-describe('party roles come from the game party role (profile party.role)', () => {
-  it.each([['leader', [R.pres]], ['treasurer', [R.treas]], ['council', [R.council]], ['officer', []], ['member', []]] as const)('party role %s ⇒ exactly %j (the leader gets ONLY the president role)', async (role, want) => {
-    const h = await partyWorld(); set(h, inParty(role)); await run(h); expect(held(h)).toEqual([...want].sort());
+describe('Phase 3: party roles on a country server (one membership role per party + one shared Party President)', () => {
+  it('a member gets ONLY the membership role of their own party', async () => {
+    const h = await partyWorld(); set(h, inParty('member', 'pty_a')); await run(h); expect(held(h)).toEqual([R.memA]);
+    set(h, inParty('member', 'pty_b')); await run(h); expect(held(h)).toEqual([R.memB]);                 // never both, never a generic shared member role
   });
-  it('a position change swaps the roles in ONE sync (treasurer → council → leader → member), and each state is stable (zero Discord calls on re-run)', async () => {
-    const h = await partyWorld();
-    for (const [role, want] of [['treasurer', [R.treas]], ['council', [R.council]], ['leader', [R.pres]], ['member', []]] as const) {
-      set(h, inParty(role)); await run(h); expect(held(h)).toEqual([...want].sort());
-      h.discord.calls.length = 0; expect((await run(h)).outcome).toBe('unchanged'); expect(h.discord.calls).toEqual([]);
-    }
+  it('a party leader gets their own party membership role AND the shared Party President role', async () => {
+    const h = await partyWorld(); set(h, inParty('leader', 'pty_a')); await run(h); expect(held(h)).toEqual([R.memA, R.pres].sort());
+    set(h, inParty('leader', 'pty_b')); await run(h); expect(held(h)).toEqual([R.memB, R.pres].sort());      // the SAME president role for the leader of any party
   });
-  it('leaving the party removes the role; moving to a party of ANOTHER country removes it too; other roles stay', async () => {
-    const h = await partyWorld(); h.discord.give('A', 'd1', R.other); set(h, inParty('treasurer')); await run(h); expect(held(h)).toEqual([R.other, R.treas].sort());
+  it('losing leadership removes ONLY Party President; the party membership role stays while the player is still in the party', async () => {
+    const h = await partyWorld(); h.discord.give('A', 'd1', R.other); set(h, inParty('leader', 'pty_a')); await run(h); expect(held(h)).toEqual([R.memA, R.pres, R.other].sort());
+    set(h, inParty('member', 'pty_a')); await run(h); expect(held(h)).toEqual([R.memA, R.other].sort());
+    h.discord.calls.length = 0; expect((await run(h)).outcome).toBe('unchanged'); expect(h.discord.calls).toEqual([]);          // stable
+  });
+  it('switching parties removes the old party role and adds the new one in ONE sync; leaving removes the membership role; unrelated roles stay', async () => {
+    const h = await partyWorld(); h.discord.give('A', 'd1', R.other); set(h, inParty('member', 'pty_a')); await run(h);
+    set(h, inParty('member', 'pty_b')); const r = await run(h); expect(held(h)).toEqual([R.memB, R.other].sort()); expect(r.removed).toContain(R.memA); expect(r.added).toContain(R.memB);
     set(h, profileOf('p1', { party: null })); await run(h); expect(held(h)).toEqual([R.other]);
-    set(h, inParty('treasurer', 'pty_a')); await run(h); expect(held(h)).toContain(R.treas);
-    set(h, inParty('treasurer', 'pty_foreign')); await run(h); expect(held(h)).toEqual([R.other]);
   });
-  it('the profile roles.party value is used when party.role is absent; with neither, the member KEEPS what they have (never stripped on a gap)', async () => {
-    const h = await partyWorld(); set(h, inParty(null, 'pty_a', { roles: { offices: [], mu: null, party: 'council' } })); await run(h); expect(held(h)).toEqual([R.council]);
-    set(h, inParty(null)); h.discord.calls.length = 0; await run(h); expect(held(h)).toEqual([R.council]); expect(h.discord.calls).toEqual([]);
+  it('treasurer, council and officer are ordinary party members here: membership role only, never a role of their own', async () => {
+    for (const role of ['treasurer', 'council', 'officer']) { const h = await partyWorld(); set(h, inParty(role, 'pty_a')); await run(h); expect(held(h)).toEqual([R.memA]); }
   });
-  it('failed profile or unreadable party list changes nothing', async () => {
-    const h = await partyWorld(); set(h, inParty('treasurer')); await run(h);
-    h.game.profiles.set('p1', { status: 'error', message: 'x' }); h.discord.calls.length = 0; await run(h).catch(() => undefined); expect(held(h)).toEqual([R.treas]); expect(h.discord.calls).toEqual([]);
-    set(h, inParty('member')); h.game.parties = { status: 'error', message: 'down' }; await run(h); expect(held(h)).toEqual([R.treas]);      // cannot prove the party belongs to the country ⇒ unchanged
+  it('country isolation: a party of ANOTHER country never gets a role', async () => {
+    const h = await partyWorld(); set(h, inParty('leader', 'pty_foreign')); await run(h); expect(held(h)).toEqual([]);
   });
-  it('country isolation: with no party of this country in the list, nobody gets a party role', async () => {
-    const h = await partyWorld(); h.game.parties = { status: 'ok', data: [party('pty_other')] }; set(h, inParty('treasurer')); await run(h); expect(held(h)).toEqual([]);
+  it('a failed profile or an unreadable party list changes nothing (no role is revoked on a gap)', async () => {
+    const h = await partyWorld(); set(h, inParty('leader', 'pty_a')); await run(h);
+    h.game.profiles.set('p1', { status: 'error', message: 'x' }); h.discord.calls.length = 0; await run(h).catch(() => undefined); expect(held(h)).toEqual([R.memA, R.pres].sort()); expect(h.discord.calls).toEqual([]);
+    set(h, inParty('member', 'pty_a')); h.game.parties = { status: 'error', message: 'down' }; await run(h); expect(held(h)).toEqual([R.memA, R.pres].sort());
   });
-  it('nothing is hard-coded: another party id works the same', async () => {
-    const h = await partyWorld(); h.game.parties = { status: 'ok', data: [party('pty_zzz')] }; set(h, inParty('council', 'pty_zzz')); await run(h); expect(held(h)).toEqual([R.council]);
+  it('RETIRED kinds: a leftover country_party_treasurer / council row is inert: never granted, never removed, never touches the Discord role', async () => {
+    const h = await partyWorld();
+    for (const [kind, role] of [['country_party_treasurer', R.treas], ['country_party_council', R.council]] as const) await h.db.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ('A',$1,'',$2)`, [kind, role]);
+    set(h, inParty('treasurer', 'pty_a')); await run(h); expect(held(h)).toEqual([R.memA]);                  // treasurer gets nothing extra
+    h.discord.give('A', 'd1', R.treas, R.council, R.memA); set(h, inParty('member', 'pty_a')); h.discord.calls.length = 0; await run(h);
+    expect(held(h)).toEqual([R.council, R.memA, R.treas].sort());                                              // roles an administrator gave by hand are NOT removed
   });
 });
 

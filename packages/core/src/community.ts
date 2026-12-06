@@ -16,9 +16,18 @@ export const MODULE_KEYS = ['government', 'party', 'unit', 'ranks'] as const;
 export type ModuleKey = (typeof MODULE_KEYS)[number];
 
 /** Country-server identity roles: membership of ANY party / military unit that belongs to the server's country (not tied to one party or unit). */
-export const IDENTITY_KINDS = ['country_party_member', 'country_party_president', 'country_party_treasurer', 'country_party_council', 'country_unit_member', 'country_unit_leader', 'country_unit_owner'] as const;
+export const IDENTITY_KINDS = ['country_party_member', 'country_party_president', 'country_unit_member', 'country_unit_leader', 'country_unit_owner'] as const;
+/**
+ * Phase 3: Party Treasurer and Party Council belong to PARTY servers only (kind `party_role` with the game's own role value `treasurer` / `council`).
+ * These two country-wide kinds (added in 0017) are RETIRED: never configurable on a country server and never evaluated or managed by the sync.
+ * The kinds stay valid in the database (the CHECK constraint only grows) so a stray row cannot break anything; it is inert and the administrator can delete it.
+ */
+export const RETIRED_COUNTRY_KINDS = ['country_party_treasurer', 'country_party_council'] as const;
+export const isRetiredCountryKind = (k: string): boolean => (RETIRED_COUNTRY_KINDS as readonly string[]).includes(k);
+/** The game's own party-member role values a PARTY server can map with `party_role` (verified on the party API: leader | treasurer | council | officer | member). */
+export const PARTY_ROLE_VALUES = ['treasurer', 'council', 'officer'] as const;
 /** Country-wide roles shared by EVERY party / unit of the country: one Discord role per kind (Party President, Unit Leader, Unit Owner). */
-export const SHARED_IDENTITY_KINDS = ['country_party_president', 'country_party_treasurer', 'country_party_council', 'country_unit_leader', 'country_unit_owner'] as const;
+export const SHARED_IDENTITY_KINDS = ['country_party_president', 'country_unit_leader', 'country_unit_owner'] as const;
 /**
  * The game's own party-member role value each shared party role means (verified on the live party API: `members[].role` is exactly one of
  * leader | treasurer | council | officer | member, and the player profile carries it as `party.role`). A member has ONE role, so these are

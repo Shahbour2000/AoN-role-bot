@@ -19,6 +19,23 @@ export interface RankDefinition {
 }
 
 /**
+ * The name to SHOW for a rank in `lang`. Localized defaults and custom names live in the same two stored fields, told apart by comparing them with the
+ * shipped default of that rank key (no schema change, nothing to migrate):
+ *  - neither name differs from the default: the default for `lang` (Arabic dashboard shows Arabic, English shows English);
+ *  - an administrator customised a name: it is shown exactly as typed in EVERY language, never translated or replaced. If only the other language's
+ *    field was customised (older data), that custom name wins over the default of this language;
+ *  - both fields customised and different (older data): each language shows its own.
+ * A rank with no shipped default (added by the administrator) counts as fully custom.
+ */
+export function rankDisplayName(rank: Pick<RankDefinition, 'key' | 'nameAr' | 'nameEn'>, lang: 'ar' | 'en', defaults: readonly Pick<RankDefinition, 'key' | 'nameAr' | 'nameEn'>[] = DEFAULT_RANKS): string {
+  const def = defaults.find((d) => d.key === rank.key);
+  const arCustom = !def || rank.nameAr !== def.nameAr; const enCustom = !def || rank.nameEn !== def.nameEn;
+  const own = lang === 'ar' ? rank.nameAr : rank.nameEn; const other = lang === 'ar' ? rank.nameEn : rank.nameAr;
+  const ownCustom = lang === 'ar' ? arCustom : enCustom; const otherCustom = lang === 'ar' ? enCustom : arCustom;
+  return !ownCustom && otherCustom && other.trim() ? other : own;
+}
+
+/**
  * STARTER configuration (17 ranks, lifetime damage), exactly as specified by the project owner. Seeded for new guilds when they
  * enable the optional military-rank system, then fully editable per guild: add / remove / rename / re-order / re-threshold / disable /
  * map to any Discord role. Nothing depends on the count 17. Arabic names and thresholds are the owner's; English names are working
