@@ -5,6 +5,7 @@ import type { BotDeps, ButtonInvocation, Reply } from './handlers.js';
 import { t, type Lang } from './messages.js';
 import { esc } from './shared.js';
 import { finishCitizenship } from './verification.js';
+import { embassyCompleter as embassyCompleterOf } from '@aon/sync';
 
 const nowOf = (d: { now?: () => Date }): Date => (d.now ?? (() => new Date()))();
 
@@ -20,7 +21,8 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
   await inv.deferReply?.();
   const trusted = await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? []);
   const decision = parsed.action === 'approve' ? 'approved' : 'rejected';
-  const r = await reviewApplication(deps.db, { applicationId: parsed.applicationId, guildId: inv.guildId, decision, reviewerId: inv.userId, canManageGuild: inv.canManageGuild, hasTrustedRole: trusted, now: nowOf(deps) });
+  const r = await reviewApplication(deps.db, { applicationId: parsed.applicationId, guildId: inv.guildId, decision, reviewerId: inv.userId, canManageGuild: inv.canManageGuild, hasTrustedRole: trusted, now: nowOf(deps),
+    ...(deps.embassyGateway ? { context: { game: deps.game, embassyGateway: deps.embassyGateway } } : {}) });          // embassy approvals re-check the applicant against the game right now
   if (r.ok) {
     try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
     return reply({ content: decision === 'approved' ? t(lang, 'ap_done_approved', { name: esc(r.application.playerUsername ?? r.application.playerId) }) : t(lang, 'ap_done_rejected') });
@@ -30,6 +32,9 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
     case 'SELF_REVIEW': return reply({ content: t(lang, 'ap_self_review') });
     case 'EXPIRED': return reply({ content: t(lang, 'ap_expired_now') });
     case 'IDENTITY_CHANGED': return reply({ content: t(lang, 'ap_identity_changed') });
+    case 'NOT_ELIGIBLE': return reply({ content: t(lang, 'ap_not_eligible') });
+    case 'ELIGIBILITY_UNKNOWN': return reply({ content: t(lang, 'ap_eligibility_unknown') });
+    case 'EMBASSY_UNAVAILABLE': return reply({ content: t(lang, 'ap_embassy_unavailable') });
     case 'ALREADY_DECIDED': {
       const status = t(lang, `ap_st_${r.status}` as 'ap_st_approved');
       return reply({ content: r.decidedBy ? t(lang, 'ap_already', { status, by: r.decidedBy }) : t(lang, 'ap_already_system', { status }) });
@@ -47,12 +52,19 @@ export function citizenshipCompleter(deps: BotDeps): Completer {
   };
 }
 
+/** Completion of an approved embassy application: re-verifies the applicant against the game, then authorizes and grants the roles + channel access (see `embassyCompleter` in `@aon/sync`). */
+export function embassyApplicationCompleter(deps: BotDeps): Completer | undefined {
+  if (!deps.embassyGateway) return undefined;
+  const run = embassyCompleterOf({ db: deps.db, game: deps.game, discord: deps.discord, embassyGateway: deps.embassyGateway, ...(deps.now ? { now: deps.now } : {}) });
+  return async (app) => run(app);
+}
+
 export interface ApplicationWorker { kick(): void; stop(): void }
 /**
  * Runs the application engine's reconciler: at start, every minute, and shortly after `kick()` (a new application or a decision). Passes never overlap.
  * Orphan channels are swept once an hour. Every failure is logged and recorded on the rows; the worker itself never dies.
  */
-export function startApplicationWorker(o: { db: Db; gateway: ReviewGateway; completers: ApplicationDeps['completers']; log?: (m: string) => void; now?: () => Date; intervalMs?: number; sweepEveryMs?: number }): ApplicationWorker {
+export function startApplicationWorker(o: { db: Db; gateway: ReviewGateway; completers: ApplicationDeps['completers']; /** Extra pass run after every reconcile (embassy: finish pending ambassador grants). */ extra?: () => Promise<unknown>; log?: (m: string) => void; now?: () => Date; intervalMs?: number; sweepEveryMs?: number }): ApplicationWorker {
   const deps: ApplicationDeps = { db: o.db, gateway: o.gateway, ...(o.now ? { now: o.now } : {}), ...(o.log ? { log: o.log } : {}), ...(o.completers ? { completers: o.completers } : {}) };
   let running = false, again = false, stopped = false, lastSweep = 0; let timer: NodeJS.Timeout | undefined;
   const run = async (): Promise<void> => {
@@ -61,6 +73,7 @@ export function startApplicationWorker(o: { db: Db; gateway: ReviewGateway; comp
     running = true;
     try {
       const s = await reconcileApplications(deps);
+      if (o.extra) await o.extra().catch((e) => o.log?.(`application extra pass: ${e instanceof Error ? e.message : 'unknown'}`));
       if (s.channelsCreated || s.channelsDeleted || s.expired || s.noticesSent || s.completed || s.completionFailures || s.channelFailures) o.log?.(`applications: ${JSON.stringify(s)}`);
       const t = Date.now();
       if (t - lastSweep >= (o.sweepEveryMs ?? 3_600_000)) { lastSweep = t; await sweepAllOrphans(deps); }

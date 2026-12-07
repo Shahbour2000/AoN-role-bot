@@ -42,7 +42,7 @@ describe('citizenship requests page', () => {
     const link = row.querySelector('a[href^="https://app.ageofnations.world/player/"]') as HTMLAnchorElement; expect(link.href).toBe('https://app.ageofnations.world/player/usr_ann'); expect(link.rel).toContain('noopener');
     expect(p.doc.getElementById('tab-content')!.textContent).not.toMatch(RAW_KEY);
     expect(p.doc.documentElement.dir).toBe(lang === 'ar' ? 'rtl' : 'ltr');
-    expect(p.doc.querySelector('.page-head h2')!.textContent).toBe(lang === 'ar' ? 'طلبات المواطنة' : 'Citizenship requests');
+    expect(p.doc.querySelector('.page-head h2')!.textContent).toBe(lang === 'ar' ? 'الطلبات' : 'Applications');
     click(row.querySelector('[data-act="approve"]'));                                                    // asks first: nothing is decided yet
     const dlg = await waitFor(() => p.doc.querySelector('.overlay .dialog'), 'confirmation'); expect(dlg.textContent).toContain('Ann Lee');
     expect((await getApplication(c.db, app.id))!.status).toBe('pending');

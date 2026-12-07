@@ -34,11 +34,11 @@ async function event(t: Db, app: { id: string; guildId: string }, action: string
 
 // ---------------------------------------------------------------- per-server settings
 
-export interface ApprovalSettings { citizenshipApprovalRequired: boolean; embassyApprovalRequired: boolean; expiryDays: number; reviewCategoryId: string | null }
+export interface ApprovalSettings { citizenshipApprovalRequired: boolean; embassyApprovalRequired: boolean; expiryDays: number; reviewCategoryId: string | null; /** The general Ambassador role every approved ambassador receives (Phase 4; configured in the embassy registry). */ embassyGeneralRoleId: string | null }
 export async function getApprovalSettings(db: Db, guildId: string): Promise<ApprovalSettings | null> {
-  const r = (await db.query<{ citizenship_approval_required: boolean; embassy_approval_required: boolean; application_expiry_days: number; application_review_category_id: string | null }>(
-    'SELECT citizenship_approval_required, embassy_approval_required, application_expiry_days, application_review_category_id FROM guilds WHERE guild_id=$1', [guildId])).rows[0];
-  return r ? { citizenshipApprovalRequired: r.citizenship_approval_required, embassyApprovalRequired: r.embassy_approval_required, expiryDays: r.application_expiry_days, reviewCategoryId: r.application_review_category_id } : null;
+  const r = (await db.query<{ citizenship_approval_required: boolean; embassy_approval_required: boolean; application_expiry_days: number; application_review_category_id: string | null; embassy_general_role_id: string | null }>(
+    'SELECT citizenship_approval_required, embassy_approval_required, application_expiry_days, application_review_category_id, embassy_general_role_id FROM guilds WHERE guild_id=$1', [guildId])).rows[0];
+  return r ? { citizenshipApprovalRequired: r.citizenship_approval_required, embassyApprovalRequired: r.embassy_approval_required, expiryDays: r.application_expiry_days, reviewCategoryId: r.application_review_category_id, embassyGeneralRoleId: r.embassy_general_role_id } : null;
 }
 /** Partial update (undefined = keep). Audited with the previous values. Phase 2 / 4 expose it in the dashboard. */
 export async function setApprovalSettings(db: Db, a: { guildId: string; actor: string | null; citizenshipApprovalRequired?: boolean; embassyApprovalRequired?: boolean; expiryDays?: number; reviewCategoryId?: string | null }): Promise<ApprovalSettings | null> {
@@ -51,6 +51,7 @@ export async function setApprovalSettings(db: Db, a: { guildId: string; actor: s
       embassyApprovalRequired: a.embassyApprovalRequired ?? before.embassyApprovalRequired,
       expiryDays: a.expiryDays === undefined ? before.expiryDays : normalizeExpiryDays(a.expiryDays),
       reviewCategoryId: a.reviewCategoryId === undefined ? before.reviewCategoryId : a.reviewCategoryId,
+      embassyGeneralRoleId: before.embassyGeneralRoleId,        // changed only through setEmbassyGeneralRole (it checks the role is not an embassy role)
     };
     await t.query('UPDATE guilds SET citizenship_approval_required=$2, embassy_approval_required=$3, application_expiry_days=$4, application_review_category_id=$5, updated_at=now() WHERE guild_id=$1',
       [a.guildId, next.citizenshipApprovalRequired, next.embassyApprovalRequired, next.expiryDays, next.reviewCategoryId]);
@@ -302,13 +303,14 @@ export async function requeueCompletion(db: Db, id: string, guildId: string, act
     return true;
   });
 }
-export async function recordCompletion(db: Db, id: string, o: { ok: boolean; error?: string; now?: Date }): Promise<void> {
+/** `permanent`: the failure can never succeed by waiting (e.g. the applicant is no longer eligible): stop retrying; an administrator can still requeue it. */
+export async function recordCompletion(db: Db, id: string, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date }): Promise<void> {
   const now = o.now ?? new Date();
   await db.tx(async (t) => {
     const r = (await t.query<Row>(`SELECT * FROM applications WHERE id=$1 AND status='approved' FOR UPDATE`, [id])).rows[0];
     if (!r) return;
     if (o.ok) await t.query('UPDATE applications SET completed_at=$2, completion_error=NULL, updated_at=$2 WHERE id=$1 AND completed_at IS NULL', [id, now]);
-    else await t.query(`UPDATE applications SET completion_attempts=completion_attempts+1, completion_error=$2, completion_next_attempt_at=$3::timestamptz + ((completion_attempts + 1) * interval '2 minutes'), updated_at=$3 WHERE id=$1`, [id, clip(o.error, 300), now]);
+    else await t.query(`UPDATE applications SET completion_attempts=CASE WHEN $4::boolean THEN 99 ELSE completion_attempts+1 END, completion_error=$2, completion_next_attempt_at=$3::timestamptz + ((completion_attempts + 1) * interval '2 minutes'), updated_at=$3 WHERE id=$1`, [id, clip(o.error, 300), now, !!o.permanent]);
     await event(t, map(r), o.ok ? 'completed' : 'completion_failed', null, o.ok ? {} : { error: clip(o.error, 300) });
   });
 }

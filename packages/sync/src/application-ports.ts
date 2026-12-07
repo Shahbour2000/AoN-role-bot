@@ -44,3 +44,14 @@ export interface ReviewGateway {
   /** 'blocked' = the member's DMs are closed (normal; not an error). Other trouble throws a `GatewayError`. */
   sendDirectMessage(userId: string, notice: ApplicationNotice): Promise<'sent' | 'blocked'>;
 }
+
+/**
+ * What the embassy feature needs from Discord beyond roles (roles go through `DiscordGateway`). Every method either answers or throws a `GatewayError`:
+ * "false" is returned ONLY when Discord says the thing does not exist, never on a timeout or a permission problem (never guess "gone").
+ */
+export interface EmbassyGateway {
+  roleExists(guildId: string, roleId: string): Promise<boolean>;
+  channelExists(guildId: string, channelId: string): Promise<boolean>;
+  /** Lets one member see and write in the embassy channel (a user overwrite: View, Send, Read history). Idempotent. Nothing else about the channel changes. */
+  allowChannelAccess(guildId: string, channelId: string, userId: string, reason: string): Promise<void>;
+}

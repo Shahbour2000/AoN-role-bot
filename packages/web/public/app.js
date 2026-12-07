@@ -102,9 +102,9 @@
   }
 
   // ---------------------------------------------------------------- guild shell (sidebar nav, server switcher, page header)
-  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'applications', 'card', 'admins', 'sync', 'audit', 'diag'];
-  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, applications: applicationsPage, card: cardPage, admins: adminsPage, sync: syncPage, audit, diag };
-  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'applications', 'card', 'admins']], ['nav_ops', ['sync', 'audit', 'diag']]];
+  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'applications', 'embassies', 'card', 'admins', 'sync', 'audit', 'diag'];
+  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, applications: applicationsPage, embassies: embassiesPage, card: cardPage, admins: adminsPage, sync: syncPage, audit, diag };
+  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'applications', 'embassies', 'card', 'admins']], ['nav_ops', ['sync', 'audit', 'diag']]];
   const guildName = (g) => (state.guilds || []).find((x) => x.id === g)?.name || t('sw_unknown');
 
   /** Topbar breadcrumb: server › page. On phones only the page title stays (see CSS). */
@@ -560,23 +560,26 @@
     const cur = st.data.settings; const missing = st.data.missingPermissions;
 
     const req = el('input', { type: 'checkbox', id: 'ap-required', disabled: !canEdit }); req.checked = !!cur.citizenshipApprovalRequired;
+    const reqE = el('input', { type: 'checkbox', id: 'ap-embassy-required', disabled: !canEdit }); reqE.checked = !!cur.embassyApprovalRequired;
     const days = el('input', { type: 'number', min: 1, max: 60, id: 'ap-days', value: String(cur.expiryDays), disabled: !canEdit, 'aria-label': t('ap_days_label') });
     const cat = el('select', { id: 'ap-category', disabled: !canEdit, 'aria-label': t('ap_cat_label') }, el('option', { value: '', text: t('ap_cat_none') }),
       (cats.ok ? cats.data.categories : []).map((c) => el('option', { value: c.id, text: c.name })));
     cat.value = cur.reviewCategoryId && (cats.ok ? cats.data.categories : []).some((c) => c.id === cur.reviewCategoryId) ? cur.reviewCategoryId : '';
     const save = el('button', { class: 'btn primary', type: 'button', id: 'ap-save', text: t('save'), disabled: !canEdit, onclick: async () => {
-      const res = await api('PUT', `/api/guilds/${g}/applications/settings`, { citizenshipApprovalRequired: req.checked, expiryDays: Number(days.value), reviewCategoryId: cat.value || null });
+      const res = await api('PUT', `/api/guilds/${g}/applications/settings`, { citizenshipApprovalRequired: req.checked, embassyApprovalRequired: reqE.checked, expiryDays: Number(days.value), reviewCategoryId: cat.value || null });
       if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true);
     } });
     const perms = Array.isArray(missing) && missing.length ? el('div', { class: 'callout warn', role: 'status', id: 'ap-perms' }, el('p', { text: t('ap_perm_missing', { perms: missing.join(', ') }) }))
       : Array.isArray(missing) ? el('p', { class: 'muted', id: 'ap-perms', text: t('ap_perm_ok') }) : null;
     const settings = el('div', { class: 'card' }, el('h3', { text: t('ap_settings_t') }),
       el('label', { class: 'check' }, req, ' ', el('span', { text: t('ap_req_label') })), el('p', { class: 'muted hint', text: t('ap_req_hint') }),
+      el('label', { class: 'check' }, reqE, ' ', el('span', { text: t('ap_emb_req_label') })), el('p', { class: 'muted hint', text: t('ap_emb_req_hint') }),
       el('div', { class: 'row' }, field(t('ap_days_label'), days), field(t('ap_cat_label'), cat)),
       perms, canEdit ? null : el('p', { class: 'muted hint', text: t('ap_admin_only') }), el('div', { class: 'row' }, save));
 
     const filter = el('select', { id: 'ap-filter', 'aria-label': t('ap_filter') }, ['pending', 'approved', 'rejected', 'expired', 'cancelled', ''].map((s) => el('option', { value: s, text: s ? t(`ap_st_${s}`) : t('filter_all') })));
     filter.value = 'pending';
+    const typeSel = el('select', { id: 'ap-type', 'aria-label': t('ap_type') }, ['citizenship', 'embassy'].map((k) => el('option', { value: k, text: t(`ap_type_${k}`) })));
     const holder = el('div', { id: 'ap-queue' });
     const stateBadge = (a) => badge(labelOf('ap_st', a.status), a.status === 'pending' ? 'warn' : a.status === 'approved' ? 'ok' : 'bad');
 
@@ -605,18 +608,18 @@
     let seq = 0;
     async function load() {
       const my = ++seq;
-      const r = await api('GET', `/api/guilds/${g}/applications${filter.value ? `?status=${filter.value}` : ''}`);
+      const r = await api('GET', `/api/guilds/${g}/applications?type=${typeSel.value}${filter.value ? `&status=${filter.value}` : ''}`);
       if (my !== seq) return;
       if (!r.ok) return holder.replaceChildren(el('p', { class: 'err', text: errText(r) }));
       const items = r.data.items;
       await loadNames(g, { user: items.flatMap((i) => [i.applicantDiscordId, i.decidedBy].filter(Boolean)), player: items.filter((i) => !i.playerUsername).map((i) => i.playerId) });
       if (my !== seq) return;
-      holder.replaceChildren(items.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['ap_col_applicant', 'ap_col_player', 'ap_col_proof', 'ap_col_when', 'ap_col_state', 'ap_col_actions'].map((k) => el('th', { text: t(k) })))),
+      holder.replaceChildren(items.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['ap_col_applicant', 'ap_col_player', typeSel.value === 'embassy' ? 'ap_col_represents' : 'ap_col_proof', 'ap_col_when', 'ap_col_state', 'ap_col_actions'].map((k) => el('th', { text: t(k) })))),
         el('tbody', {}, items.map((a) => el('tr', { 'data-application': a.id },
           el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'user', a.applicantDiscordId), idChip(a.applicantDiscordId, { compact: true }))),
           el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'player', a.playerId, a.playerUsername), idChip(a.playerId, { compact: true })), ' ',
             el('a', { href: a.profileUrl, target: '_blank', rel: 'noopener noreferrer', text: t('ap_open_profile') })),
-          el('td', {}, a.proof === 'company_verified' ? badge(t('ap_proof_ok'), 'ok') : badge(t('ap_proof_weak'), 'warn')),
+          el('td', {}, a.type === 'embassy' ? el('div', { class: 'map-kind' }, el('strong', { text: a.countryName || a.subject }), el('span', { text: labelOf('em_office', a.office) })) : a.proof === 'company_verified' ? badge(t('ap_proof_ok'), 'ok') : badge(t('ap_proof_weak'), 'warn')),
           el('td', {}, timeNode(a.createdAt), a.status === 'pending' ? el('div', { class: 'muted hint' }, t('ap_expires'), ' ', timeNode(a.expiresAt)) : null),
           el('td', {}, stateBadge(a),
             a.decidedBy ? el('div', { class: 'muted hint' }, t('ap_decided_by'), ' ', nameNode(g, 'user', a.decidedBy)) : null,
@@ -631,8 +634,77 @@
                ['rejected', 'expired', 'cancelled'].includes(a.status) ? el('button', { class: 'btn', type: 'button', 'data-act': 'reopen', text: t('ap_reopen'), onclick: () => reopen(a) }) : null]))))))
         : el('p', { class: 'muted', text: t('ap_empty') }));
     }
-    filter.addEventListener('change', load); load();
-    return [settings, el('div', { class: 'card' }, el('h3', { text: t('ap_queue_t') }), el('div', { class: 'row' }, field(t('ap_filter'), filter)), holder)];
+    filter.addEventListener('change', load); typeSel.addEventListener('change', load); load();
+    return [settings, el('div', { class: 'card' }, el('h3', { text: t('ap_queue_t') }), el('div', { class: 'form-row' }, field(t('ap_type'), typeSel), field(t('ap_filter'), filter)), holder)];
+  }
+
+
+  // ---------------------------------------------------------------- embassies (Phase 4): the registry of embassies this country server hosts
+  async function embassiesPage(g) {
+    const [r, roles, chans, cats] = await Promise.all([api('GET', `/api/guilds/${g}/embassies`), api('GET', `/api/guilds/${g}/roles`), api('GET', `/api/guilds/${g}/channels`), api('GET', `/api/guilds/${g}/categories`)]);
+    if (!r.ok) return [failPanel(errText(r), route)];
+    const d = r.data; const canEdit = d.canEdit === true; const canConfigure = d.canConfigure === true;
+    if (!d.enabled) return [el('div', { class: 'empty', id: 'em-disabled', text: t('emb_not_country') })];
+    const roleList = roles.ok ? roles.data.roles : []; const chanList = chans.ok ? chans.data.channels : []; const catList = cats.ok ? cats.data.categories : [];
+    const problemText = (p) => labelOf('emb_prob', p);
+
+    // general Ambassador role
+    const general = roleSelect(roleList, d.settings.generalRoleId || '', true, new Set(d.embassies.map((e) => e.roleId))); general.id = 'em-general'; general.disabled = !canConfigure;
+    const saveGeneral = el('button', { class: 'btn primary', type: 'button', id: 'em-general-save', text: t('save'), disabled: !canConfigure, onclick: async () => {
+      const res = await api('PUT', `/api/guilds/${g}/embassies-settings/general-role`, { roleId: general.value || null }); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true);
+    } });
+    const generalCard = el('div', { class: 'card' }, el('h3', { text: t('emb_general_t') }),
+      el('div', { class: 'form-row' }, field(t('emb_general_label'), general), el('div', { class: 'form-action' }, saveGeneral)),
+      d.settings.generalRoleMissing ? el('p', { class: 'err', text: problemText('general_role_missing') }) : !d.settings.generalRoleId ? el('p', { class: 'muted hint', text: problemText('general_role_not_set') }) : null,
+      el('p', { class: 'muted hint' }, t(d.settings.embassyApprovalRequired ? 'emb_mode_review' : 'emb_mode_auto'), ' ', el('a', { href: `#/g/${g}/applications`, text: t('emb_mode_change') })), canConfigure ? null : el('p', { class: 'muted hint', text: t('ap_admin_only') }));
+
+    // add / edit form
+    let editing = null;
+    const countryPick = AON.entityPicker({ type: 'country', manual: false, api, guildId: g, label: t('emb_country'), allowClear: false });
+    const countryFixed = el('div', { class: 'field', hidden: true }, el('label', { text: t('emb_country') }), el('strong', { id: 'em-country-fixed' }));
+    const role = roleSelect(roleList, '', false, new Set(), t('emb_role')); role.id = 'em-role';
+    const channel = el('select', { id: 'em-channel', 'aria-label': t('emb_channel') }, el('option', { value: '', text: t('emb_pick') }), chanList.map((c) => el('option', { value: c.id, text: `#${c.name}` })));
+    const category = el('select', { id: 'em-category', 'aria-label': t('emb_category') }, el('option', { value: '', text: t('emb_no_category') }), catList.map((c) => el('option', { value: c.id, text: c.name })));
+    const active = el('input', { type: 'checkbox', id: 'em-active' });
+    const submit = el('button', { class: 'btn primary', type: 'button', id: 'em-submit', text: t('emb_add'), onclick: async () => {
+      const body = { roleId: role.value, channelId: channel.value, categoryId: category.value || null, status: active.checked ? 'active' : 'inactive' };
+      if (!body.roleId || !body.channelId) { toast(t('emb_need_resources'), true); return; }
+      let res;
+      if (editing) res = await api('PUT', `/api/guilds/${g}/embassies/${editing.id}`, body);
+      else { const cid = countryPick.value(); if (!cid) { toast(t('emb_need_country'), true); return; } res = await api('POST', `/api/guilds/${g}/embassies`, { countryId: cid, ...body }); }
+      if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true);
+    } });
+    const cancel = el('button', { class: 'btn', type: 'button', id: 'em-cancel', text: t('cancel'), hidden: true, onclick: () => route() });
+    const startEdit = (e) => {
+      editing = e; countryPick.el.hidden = true; countryFixed.hidden = false; countryFixed.querySelector('strong').textContent = e.countryName || e.countryId;
+      role.value = e.roleId; channel.value = e.channelId; category.value = e.categoryId || ''; active.checked = e.status === 'active'; submit.textContent = t('save'); cancel.hidden = false; formCard.scrollIntoView?.({ block: 'center' });
+    };
+    const formCard = el('div', { class: 'card', id: 'em-form' }, el('h3', { text: t('emb_register_t') }), el('p', { class: 'muted hint', text: t('emb_register_hint') }),
+      el('div', { class: 'form-row' }, countryPick.el, countryFixed, field(t('emb_role'), role), field(t('emb_channel'), channel), field(t('emb_category'), category)),
+      el('div', { class: 'form-row' }, el('label', { class: 'check' }, active, ' ', el('span', { text: t('emb_active_label') })), el('div', { class: 'form-action' }, submit, ' ', cancel)),
+      el('p', { class: 'muted hint', text: t('emb_create_hint') }));
+
+    const toggle = async (e) => { const res = await api('PUT', `/api/guilds/${g}/embassies/${e.id}`, { status: e.status === 'active' ? 'inactive' : 'active' }); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true); };
+    const remove = async (e) => {
+      if (!(await confirmDialog(t('emb_remove_t'), t('emb_remove_msg', { country: e.countryName || e.countryId }), true))) return;
+      const res = await api('DELETE', `/api/guilds/${g}/embassies/${e.id}`); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true);
+    };
+    const statusCell = (e) => [badge(t(e.status === 'active' ? 'emb_active' : 'emb_inactive'), e.status === 'active' ? 'ok' : ''),
+      ...(!e.checked ? [badge(t('emb_unchecked'), 'warn')] : e.problems.length ? e.problems.map((p) => badge(problemText(p), 'bad')) : e.status === 'active' ? [badge(t('emb_valid'), 'ok')] : [])];
+    const table = d.embassies.length ? el('div', { class: 'scroll' }, el('table', { id: 'em-table' }, el('thead', {}, el('tr', {}, ['emb_country', 'emb_role', 'emb_channel', 'emb_category', 'emb_status', 'emb_ambassadors', ''].map((k) => el('th', { text: k ? t(k) : '' })))),
+      el('tbody', {}, d.embassies.map((e) => el('tr', { 'data-embassy': e.id },
+        el('td', {}, el('strong', { text: e.countryName || e.countryId })),
+        el('td', {}, e.roleName ? el('span', { text: `@${e.roleName}` }) : el('span', { class: 'muted', text: t('emb_missing') })),
+        el('td', {}, e.channelName ? el('span', { text: `#${e.channelName}` }) : el('span', { class: 'muted', text: t('emb_missing') })),
+        el('td', {}, e.categoryName ? el('span', { text: e.categoryName }) : el('span', { class: 'muted', text: e.categoryId ? t('emb_missing') : '-' })),
+        el('td', {}, el('div', { class: 'badges' }, statusCell(e))),
+        el('td', { class: 'num', text: String(e.ambassadors) }),
+        el('td', {}, canEdit ? el('div', { class: 'row-actions' }, el('button', { class: 'btn', type: 'button', 'data-act': 'toggle', text: t(e.status === 'active' ? 'emb_deactivate' : 'emb_activate'), onclick: () => toggle(e) }),
+          el('button', { class: 'btn', type: 'button', 'data-act': 'edit', text: t('edit'), onclick: () => startEdit(e) }), el('button', { class: 'btn danger', type: 'button', 'data-act': 'remove', text: t('remove'), onclick: () => remove(e) })) : null))))))
+      : el('div', { class: 'empty', id: 'em-empty', text: t('emb_empty') });
+    const grants = d.pendingGrants.length ? el('div', { class: 'callout warn', id: 'em-grants', role: 'status' }, el('p', { text: t('emb_grants_pending') }),
+      d.pendingGrants.map((x) => el('div', { class: 'row' }, el('span', { class: 'muted', text: `${x.countryId}: ${x.error || '...'}` }), canEdit ? el('button', { class: 'btn', type: 'button', 'data-act': 'retry-grant', text: t('ap_retry'), onclick: async () => { const res = await api('POST', `/api/guilds/${g}/embassies/grants/${x.id}/retry`, {}); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true); } }) : null))) : null;
+    return [d.discordAvailable ? null : el('div', { class: 'callout warn', text: t('emb_discord_unavailable') }), generalCard, grants, el('div', { class: 'card' }, el('h3', { text: t('emb_list_t') }), table), canEdit ? formCard : null];
   }
 
   // ---------------------------------------------------------------- players

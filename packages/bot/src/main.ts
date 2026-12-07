@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { Client, Events, GatewayIntentBits, REST, Routes } from 'discord.js';
 import { AonClient } from '@aon/client';
 import { createPgDb, migrate, recoverStaleJobs } from '@aon/db';
-import { previewOneUser, syncGuild, syncOneUser } from '@aon/sync';
+import { previewOneUser, retryPendingGrants, syncGuild, syncOneUser } from '@aon/sync';
 import { buildApp, createDiscordBotRest, createDiscordOAuth, loadWebConfig } from '@aon/web';
 import { purgeExpiredSessions } from '@aon/db';
 import { buildCommands } from './commands.js';
@@ -11,7 +11,8 @@ import { loadConfig } from './config.js';
 import { DiscordJsGateway } from './discord-gateway.js';
 import { handleButton, handleCommand, handleModal, onGuildInstalled, type BotDeps } from './handlers.js';
 import { createDiscordPanelPublisher } from './panel-publisher.js';
-import { citizenshipCompleter, startApplicationWorker } from './applications.js';
+import { citizenshipCompleter, embassyApplicationCompleter, startApplicationWorker } from './applications.js';
+import { DiscordEmbassyGateway } from './embassy-gateway.js';
 import { DiscordReviewGateway } from './review-gateway.js';
 import { toButtonInvocation, toInvocation, toModalInvocation } from './interactions.js';
 import { startScheduler } from './scheduler.js';
@@ -33,8 +34,9 @@ async function main() {
   const discord = new DiscordJsGateway(client);
   const panelPublisher = createDiscordPanelPublisher(client);        // one publisher for the /admin verify-panel command AND the dashboard
   const reviewGateway = new DiscordReviewGateway(client, db);          // review channels + applicant DMs (application engine)
+  const embassyGateway = new DiscordEmbassyGateway(client);            // embassy role / channel checks and channel access
   const deps: BotDeps = { db, game, discord,
-    panelPublisher, reviewGateway,
+    panelPublisher, reviewGateway, embassyGateway,
     httpStats: () => ({ ...game.http.stats }), log, ...(cfg.mediaBaseUrl ? { mediaBaseUrl: cfg.mediaBaseUrl } : {}) };
 
   client.on(Events.GuildCreate, (g) => { onGuildInstalled(db, g.id, g.name).catch((e) => log(`guildCreate failed: ${e instanceof Error ? e.message : e}`)); });
@@ -58,7 +60,8 @@ async function main() {
   const logSink = createDiscordVerificationLogSink(client);
   const vlog = startVerificationLogWorker({ db, sink: logSink, log });   // durable outbox: events are in the database first, delivered (and retried) from here
   deps.onVerificationEvent = vlog.kick;
-  const applications = startApplicationWorker({ db, gateway: reviewGateway, completers: { citizenship: citizenshipCompleter(deps) }, log });   // reconciles review channels, DMs and approvals (crash safe)
+  const applications = startApplicationWorker({ db, gateway: reviewGateway, completers: { citizenship: citizenshipCompleter(deps), ...(embassyApplicationCompleter(deps) ? { embassy: embassyApplicationCompleter(deps)! } : {}) },
+    extra: () => retryPendingGrants({ db, discord, embassyGateway }), log });   // reconciles review channels, DMs and approvals (crash safe)
   deps.onApplicationChange = applications.kick;
   const scheduler = startScheduler(db, (guildId) => syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }), log);
 
@@ -75,7 +78,7 @@ async function main() {
       syncUser: (guildId, userId) => syncOneUser({ db, game, discord, log }, guildId, userId),
       explainUser: (guildId, userId) => previewOneUser({ db, game, discord, log }, guildId, userId),
       onUnlinked: async (guildId, userId, roleIds) => { const ok = await discord.assignableRoles(guildId); for (const r of roleIds) if (ok.has(r)) await discord.removeRole(guildId, userId, r, 'AoN role bot: account unlinked').catch(() => undefined); },
-      panelPublisher, verificationLog: { sink: logSink, kick: vlog.kick }, onApplicationChange: applications.kick, reviewGateway, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
+      panelPublisher, verificationLog: { sink: logSink, kick: vlog.kick }, onApplicationChange: applications.kick, reviewGateway, embassy: { game, gateway: embassyGateway }, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
     });
     await app.listen({ port: cfg.port, host: '0.0.0.0' });
     log(`dashboard + health on :${cfg.port} (${web.appBaseUrl})`);

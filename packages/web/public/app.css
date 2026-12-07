@@ -575,3 +575,7 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
 .name-cell { display: flex; align-items: center; gap: var(--sp-2); min-inline-size: 0; } .name-cell input { flex: 1 1 auto; min-inline-size: 8rem; }
 td.notes { min-inline-size: 8rem; }
 @media (max-width: 720px) { .proxy-add > .btn, .form-action { margin-block-start: 0; } }
+
+/* Phase 4: embassy registry */
+.badges { display: flex; flex-wrap: wrap; gap: var(--sp-1); align-items: center; }
+.row-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: flex-end; }

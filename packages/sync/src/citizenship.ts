@@ -10,7 +10,8 @@
  */
 import { canReview, type ApplicationType } from '@aon/core';
 import { createApplication, decideApplication, getApplication, getApprovalSettings, getGlobalLinkForUser, type Application, type Db } from '@aon/db';
-import { GatewayError, type ReviewGateway } from './application-ports.js';
+import { GatewayError, type EmbassyGateway, type ReviewGateway } from './application-ports.js';
+import { embassyPrecondition, type EmbassyGame } from './embassy.js';
 
 export type RequestCitizenshipResult =
   | { status: 'not_required' }
@@ -41,29 +42,34 @@ export async function requestCitizenship(deps: { db: Db; gateway: ReviewGateway;
 
 export type ReviewResult =
   | { ok: true; application: Application }
-  | { ok: false; code: 'NOT_FOUND' | 'NOT_AUTHORIZED' | 'SELF_REVIEW' | 'EXPIRED' | 'IDENTITY_CHANGED' }
+  | { ok: false; code: 'NOT_FOUND' | 'NOT_AUTHORIZED' | 'SELF_REVIEW' | 'EXPIRED' | ApprovalFailure }
   | { ok: false; code: 'ALREADY_DECIDED'; status: Application['status']; decidedBy: string | null };
 
 /** Facts about the applicant that must still hold at the moment of APPROVAL. Returns the failure code, or null when approval may proceed. */
-export type ApprovalPrecondition = (db: Db, app: Application) => Promise<'IDENTITY_CHANGED' | null>;
+export type ApprovalFailure = 'IDENTITY_CHANGED' | 'NOT_ELIGIBLE' | 'ELIGIBILITY_UNKNOWN' | 'EMBASSY_UNAVAILABLE';
+/** `ctx` carries what a context can ask of the outside world (the game, Discord). Embassy approval needs it and is refused without it. */
+export interface ApprovalContext { game?: EmbassyGame; embassyGateway?: EmbassyGateway }
+export type ApprovalPrecondition = (db: Db, app: Application, ctx?: ApprovalContext) => Promise<ApprovalFailure | null>;
 const citizenshipPrecondition: ApprovalPrecondition = async (db, app) => {
   const g = await getGlobalLinkForUser(db, app.applicantDiscordId);
   return g && g.playerId === app.playerId ? null : 'IDENTITY_CHANGED';        // unlinked, or relinked to another game account since they applied
 };
 /** Per-type approval preconditions. Embassy (a later phase) adds its own: eligibility is re-checked against live game data before anything is granted. */
-export const approvalPreconditions: Partial<Record<ApplicationType, ApprovalPrecondition>> = { citizenship: citizenshipPrecondition };
+export const approvalPreconditions: Partial<Record<ApplicationType, ApprovalPrecondition>> = { citizenship: citizenshipPrecondition, embassy: embassyPrecondition() };
 
 export async function reviewApplication(db: Db, a: {
   applicationId: string; guildId: string; decision: 'approved' | 'rejected'; reviewerId: string; reason?: string;
   /** From Discord / the dashboard session for THIS request, never from the request body. */
   canManageGuild: boolean; hasTrustedRole: boolean; now?: Date;
+  /** Game / Discord access for the approval re-check (embassy). Omitted => embassy approvals are refused with ELIGIBILITY_UNKNOWN. */
+  context?: ApprovalContext;
 }): Promise<ReviewResult> {
   const app = await getApplication(db, a.applicationId, a.guildId);
   if (!app) return { ok: false, code: 'NOT_FOUND' };
   const auth = canReview({ reviewerId: a.reviewerId, applicantId: app.applicantDiscordId, canManageGuild: a.canManageGuild, hasTrustedRole: a.hasTrustedRole });
   if (!auth.ok) return { ok: false, code: auth.reason === 'self_review' ? 'SELF_REVIEW' : 'NOT_AUTHORIZED' };
   if (app.status === 'pending' && a.decision === 'approved') {
-    const why = await approvalPreconditions[app.type]?.(db, app);
+    const why = await approvalPreconditions[app.type]?.(db, app, a.context);
     if (why) return { ok: false, code: why };
   }
   const r = await decideApplication(db, { id: a.applicationId, guildId: a.guildId, decision: a.decision, reviewerId: a.reviewerId, ...(a.reason ? { reason: a.reason } : {}), ...(a.now ? { now: a.now } : {}) });

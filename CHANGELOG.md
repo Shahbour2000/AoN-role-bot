@@ -1,5 +1,21 @@
 # Changelog
 
+## Phase 4: embassy registry and embassy applications
+**Migration 0022 (additive, forward-only):** `guilds.embassy_general_role_id`, tables `embassies` and `embassy_authorizations`. Nothing existing changes; a server that registers no embassy behaves as before. Tested by upgrading a database that already held Phase 1/2/3 data.
+**Embassy registry (dashboard "Embassies")**
+- Register an EXISTING embassy: represented country (picked by name from the game), ambassador role, embassy channel, optional category, active / inactive. Edit, deactivate and remove. One embassy per country and server; a role or channel serves one embassy; the general Ambassador role can never be an embassy role.
+- Every write is validated against Discord for this server (role exists, is not managed / @everyone / above the bot; channel is a text channel of this server; category is a category of this server). An unreadable Discord refuses the write (503) and is shown as "could not check", never as "missing". Deleted resources are reported live. An embassy can only be activated when everything it needs exists. An embassy with live ambassadors cannot swap role or channel or be removed (deactivate it instead).
+- A country server only; an embassy cannot represent the server's own country.
+- Creating a new role and channel automatically is NOT included (see docs/EMBASSIES.md for what is needed to do it safely).
+**Applying (`/embassy`)**
+- Uses the existing global identity (a company-verified link only; forced / self-claimed links do not qualify). Eligibility comes only from the game: profile (country) + that country's government roster. President, Vice President and Minister of Foreign Affairs qualify; other ministers, Congress and anything uncertain (API error, missing country, profile and roster disagreeing, unknown office) do not. The country is derived, never chosen.
+- Checked at start (`/embassy`), at submit (button), when a reviewer approves, and immediately before access is granted.
+- Approval OFF: authorized at once (recorded in the database first), roles and channel access granted idempotently. Approval ON: an `embassy` application on the shared engine (same review channel, buttons, reviewer rules, expiry, duplicate and race protection as citizenship). Approval needs live game access; the dashboard refuses an embassy approval it cannot verify.
+- Granting: general Ambassador role + the country role + one user overwrite on the embassy channel. Idempotent; the authorization is `active` only when all of it succeeded; failures are stored, retried with back-off by the worker and can be retried from the dashboard.
+- The Applications page now shows citizenship or embassy requests and has the embassy approval switch.
+**Phase 3 correction: Treasurer and Council** are invisible to every country-server consumer: `listRoleMappings` no longer returns the retired kinds, so the dashboard, APIs and sync can neither show nor act on a leftover row (the row and its Discord role are untouched). Party servers are unchanged.
+**Tests:** +21 sync, +10 web API, +6 web UI, +7 bot, +7 db. Typecheck clean; all suites pass on PostgreSQL 16 (core 168, client 74, sync 296, bot 196, db 251, web 453). Mocked Discord and game only.
+
 ## Phase 3: dashboard and role-management cleanup
 **No database migration.** Nothing was added to or removed from the schema; existing mappings and rank names are read as they are.
 **Party roles (country servers)**

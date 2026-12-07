@@ -26,9 +26,9 @@ describe('approval settings', () => {
   it('default OFF; an administrator can turn it on, set the expiry and a category of THIS server; every change is audited', async () => {
     const { c, admin } = await ctx();
     const g0 = (await get(c, admin, `/api/guilds/${G1}/applications/settings`)).json();
-    expect(g0.settings).toEqual({ citizenshipApprovalRequired: false, expiryDays: 7, reviewCategoryId: null }); expect(g0.canEdit).toBe(true); expect(g0.missingPermissions).toBeNull(); expect(g0.pending).toBe(0);
+    expect(g0.settings).toEqual({ citizenshipApprovalRequired: false, embassyApprovalRequired: false, expiryDays: 7, reviewCategoryId: null }); expect(g0.canEdit).toBe(true); expect(g0.missingPermissions).toBeNull(); expect(g0.pending).toBe(0);
     const r = await mut(c, admin, 'PUT', `/api/guilds/${G1}/applications/settings`, { citizenshipApprovalRequired: true, expiryDays: 3, reviewCategoryId: '710000000000000001' });
-    expect(r.statusCode).toBe(200); expect(r.json().settings).toEqual({ citizenshipApprovalRequired: true, expiryDays: 3, reviewCategoryId: '710000000000000001' });
+    expect(r.statusCode).toBe(200); expect(r.json().settings).toEqual({ citizenshipApprovalRequired: true, embassyApprovalRequired: false, expiryDays: 3, reviewCategoryId: '710000000000000001' });
     expect(await getApprovalSettings(c.db, G1)).toMatchObject({ citizenshipApprovalRequired: true, expiryDays: 3 });
     expect((await c.db.query<{ action: string }>(`SELECT action FROM audit_events WHERE guild_id=$1`, [G1])).rows.map((x) => x.action)).toContain('applications.settings.set');
     expect((await getApprovalSettings(c.db, G2))?.citizenshipApprovalRequired).toBe(false);          // another server untouched
@@ -37,7 +37,7 @@ describe('approval settings', () => {
     const { c, admin } = await ctx(); const put = (b: unknown) => mut(c, admin, 'PUT', `/api/guilds/${G1}/applications/settings`, b);
     expect((await put({ reviewCategoryId: '710000000000000002' })).json().error).toBe('category_invalid');       // a text channel, not a category
     expect((await put({ reviewCategoryId: '720000000000000001' })).json().error).toBe('category_invalid');       // a category of another server
-    for (const bad of [{ expiryDays: 0 }, { expiryDays: 61 }, { expiryDays: 1.5 }, { citizenshipApprovalRequired: 'yes' }, { reviewCategoryId: 'abc' }, { embassyApprovalRequired: true }]) expect((await put(bad)).statusCode).toBe(422);
+    for (const bad of [{ expiryDays: 0 }, { expiryDays: 61 }, { expiryDays: 1.5 }, { citizenshipApprovalRequired: 'yes' }, { reviewCategoryId: 'abc' }, { embassyApprovalRequired: 'yes' }, { unknownField: true }]) expect((await put(bad)).statusCode).toBe(422);
     expect(await getApprovalSettings(c.db, G1)).toMatchObject({ citizenshipApprovalRequired: false, expiryDays: 7, reviewCategoryId: null });
     c.bot.down = true; expect((await put({ reviewCategoryId: '710000000000000001' })).statusCode).toBe(503);     // cannot verify the category: refuse rather than guess
     expect((await put({ reviewCategoryId: null })).statusCode).toBe(200);

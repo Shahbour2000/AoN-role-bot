@@ -59,7 +59,9 @@ export async function getGuildConfig(db: Db, guildId: string): Promise<GuildConf
 }
 
 export async function listRoleMappings(db: Db, guildId: string): Promise<RoleMapping[]> {
-  const { rows } = await db.query<{ id: string; guild_id: string; kind: RoleKind; game_ref: string; discord_role_id: string }>('SELECT * FROM role_mappings WHERE guild_id=$1 ORDER BY kind, game_ref', [guildId]);
+  const { rows } = await db.query<{ id: string; guild_id: string; kind: RoleKind; game_ref: string; discord_role_id: string }>(// Phase 4: the retired country-wide Treasurer / Council kinds (migration 0017) are not part of any server's configuration any more. A leftover row is invisible here, so no
+  // consumer (sync, dashboard, panels) can see or act on it; the row itself and its Discord role are left untouched.
+  `SELECT * FROM role_mappings WHERE guild_id=$1 AND kind NOT IN ('country_party_treasurer','country_party_council') ORDER BY kind, game_ref`, [guildId]);
   return rows.map((r) => ({ id: r.id, guildId: r.guild_id, kind: r.kind, gameRef: r.game_ref, discordRoleId: r.discord_role_id }));
 }
 

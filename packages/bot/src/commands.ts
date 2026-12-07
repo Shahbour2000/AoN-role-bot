@@ -29,6 +29,7 @@ export function buildCommands(): RESTPostAPIChatInputApplicationCommandsJSONBody
     .addSubcommand((s) => s.setName('unlink').setDescription('Remove a member\'s link').addUserOption((o) => o.setName('user').setDescription('Member').setRequired(true)))
     .addSubcommand((s) => s.setName('verify-panel').setDescription('Post the verification ticket panel in the configured channel'))
     .addSubcommand((s) => s.setName('diagnostics').setDescription('Show bot status for this server'));
+  const embassy = new SlashCommandBuilder().setName('embassy').setDescription('Apply for your country\'s embassy in this server (President, Vice President, Foreign Minister)').setDMPermission(false);
   const help = new SlashCommandBuilder().setName('help').setDescription('How to use this bot');
-  return [link, verify, unlink, linkStatus, profile, sync, force, admin, help].map((c) => c.toJSON());
+  return [link, verify, unlink, linkStatus, profile, sync, force, admin, embassy, help].map((c) => c.toJSON());
 }

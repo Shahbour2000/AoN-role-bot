@@ -15,6 +15,17 @@ export interface ReviewMessage { content: string; embed: EmbedJson; buttons: { i
  * The message an administrator decides from. Everything shown is public game data plus the applicant's Discord mention; no secret, no code, no hash.
  * `discordUsername` is looked up by the adapter (display only, best effort).
  */
+/** Embassy requests: the represented country, the verified office and the embassy, all snapshots taken when the request was submitted (re-verified when it is approved). */
+function embassyFields(lang: Lang, d: ReviewMessageData): { name: string; value: string; inline?: boolean }[] {
+  const country = typeof d.payload['countryName'] === 'string' ? (d.payload['countryName'] as string) : d.subject;
+  const office = typeof d.payload['office'] === 'string' ? t(lang, `em_office_${d.payload['office']}` as 'em_office_president') : '?';
+  return [
+    { name: t(lang, 'ap_f_country'), value: rtl(lang, esc(country)), inline: true },
+    { name: t(lang, 'ap_f_office'), value: rtl(lang, office), inline: true },
+    { name: t(lang, 'ap_f_eligibility'), value: rtl(lang, `✅ ${t(lang, 'ap_eligible_ok')}`) },
+  ];
+}
+
 export function renderReviewMessage(lang: Lang, d: ReviewMessageData, o: { discordUsername?: string | null } = {}): ReviewMessage {
   const proof = typeof d.payload['proof'] === 'string' ? (d.payload['proof'] as string) : '';
   const status = proof === 'company_verified' ? t(lang, 'ap_proof_company') : t(lang, 'ap_proof_other', { method: proof || '?' });
@@ -24,6 +35,7 @@ export function renderReviewMessage(lang: Lang, d: ReviewMessageData, o: { disco
     description: rtl(lang, status),
     color: proof === 'company_verified' ? COLORS.info : COLORS.warning,
     fields: [
+      ...(d.type === 'embassy' ? embassyFields(lang, d) : []),
       { name: t(lang, 'ap_f_applicant'), value: rtl(lang, applicant), inline: true },
       { name: t(lang, 'ap_f_player'), value: rtl(lang, esc(d.playerUsername ?? d.playerId)), inline: true },
       { name: t(lang, 'ap_f_player_id'), value: `\`${d.playerId.replace(/`/g, '')}\``, inline: true },

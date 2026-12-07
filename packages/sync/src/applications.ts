@@ -15,7 +15,8 @@ import {
 } from '@aon/db';
 import { GatewayError, type ReviewGateway, type ReviewMessageData } from './application-ports.js';
 
-export type Completer = (app: Application) => Promise<{ ok: true } | { ok: false; error: string }>;
+/** `permanent`: waiting cannot fix it (e.g. the applicant is no longer eligible): the reconciler stops retrying and the dashboard shows the reason. */
+export type Completer = (app: Application) => Promise<{ ok: true } | { ok: false; error: string; permanent?: boolean }>;
 export interface ApplicationDeps {
   db: Db; gateway: ReviewGateway; now?: () => Date; log?: (m: string) => void;
   /** Type specific work that must follow an approval. MUST be idempotent: it can run again after a crash. Registered by Phase 2 (citizenship) and Phase 4 (embassy). */
@@ -176,7 +177,7 @@ export async function reconcileApplications(deps: ApplicationDeps, o: { limit?: 
     if (!completer) continue;                                   // nothing registered for this type yet: leave it, it is picked up as soon as one is
     try {
       const r = await completer(app);
-      await recordCompletion(deps.db, app.id, r.ok ? { ok: true, now } : { ok: false, error: r.error, now });
+      await recordCompletion(deps.db, app.id, r.ok ? { ok: true, now } : { ok: false, error: r.error, ...(r.permanent ? { permanent: true } : {}), now });
       if (r.ok) s.completed++; else s.completionFailures++;
     } catch (e) { await recordCompletion(deps.db, app.id, { ok: false, error: errText(e), now }); s.completionFailures++; }
   }
