@@ -17,12 +17,13 @@ export const isDangerousRole = (r: Pick<DiscordRole, 'permissions'>): boolean =>
   try { return (BigInt(r.permissions) & (ADMINISTRATOR | MANAGE_GUILD | MANAGE_ROLES)) !== 0n; } catch { return true; }
 };
 
-/** Can the bot manage this role? (not @everyone, not integration-managed, strictly below the bot, not admin-like) */
+
+/** Can the bot manage this role? (not @everyone, not integration-managed, strictly below the bot) */
 export function roleManageability(guildId: string, r: DiscordRole, botTop: number | null): { manageable: boolean; reason: string | null } {
   if (r.id === guildId) return { manageable: false, reason: 'everyone_role' };
   if (r.managed) return { manageable: false, reason: 'integration_managed' };
-  if (isDangerousRole(r)) return { manageable: false, reason: 'dangerous_permissions' };
   if (botTop === null) return { manageable: false, reason: 'bot_position_unknown' };
   if (r.position >= botTop) return { manageable: false, reason: 'above_bot_role' };
   return { manageable: true, reason: null };
 }
+
