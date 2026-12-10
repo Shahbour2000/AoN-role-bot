@@ -1,5 +1,17 @@
 # AoN Role Bot — project status
 
+## Phase 5 — embassy ticket, lifecycle, template engine (this delivery)
+| Item | Evidence level |
+|---|---|
+| Embassy ticket via panel button, always manual approval, DB-enforced | mock Discord/game + PGlite + real PostgreSQL 16 (bot, sync, web, db) |
+| Embassy role/channel provisioning (registered reuse, new country, conflicts, flag name, private overwrites) | mock Discord (the Discord adapter itself is NOT tested against real Discord) |
+| Lifecycle: per scheduled sync run, two consecutive negatives, unknown breaks chain, revocation + Unverified restore | mock + PGlite + PostgreSQL 16 |
+| Review message wording from dashboard | mock + UI (jsdom) |
+| Template engine, creation-only, no definitions shipped | mock Discord gateway + PGlite + PostgreSQL 16 |
+| Multi-process safety (leases + fences) | simulated callers on PGlite and pooled connections on PostgreSQL 16; NOT several OS processes, NOT production |
+| Real Discord / live game API / real browser | **not performed** |
+Waiting for the owner: the three template definitions; absolute role-position rules; confirmation of the game's country names for flags. Known limitation: the panel publish guard is still per process. Details: docs/EMBASSIES.md, docs/SERVER_TEMPLATES.md, docs/CONCURRENCY.md, docs/MIGRATION_0023.md.
+
 Updated for **M5c (see "M5c — this delivery")** on top of **M5b (skill-point War / Economy / Hybrid classification; section "M5b — this delivery")**, on top of **M4 (dashboard redesign + scrollbar; section "M4 — this delivery")**, on top of **M3 (names instead of IDs, verification history search; section "M3 — this delivery")**, on top of **M2b (verification log + outbox, sync-result embeds, Ministers role, Dashboard reliability; in production)**, on top of **M2a (optional Unverified-role removal)**, on top of **M1.1 (strict one-party / one-unit membership + API data probe)**, on top of **M1 (role-system corrections)**, on top of **Delivery B: proxy countries, country-wide party/unit roles, searchable role & entity pickers, trusted bot administrators, guild-lock concurrency fix** (on top of Delivery A, which the owner tested on the live server and accepted, and Phase 1). Base: the repository as uploaded after the dashboard hotfix
 (no `.git` metadata in the upload, so no commit hash can be stated). Statuses: **COMPLETE** implemented and verified · **PARTIAL** implemented but
 incomplete · **UNVERIFIED** implemented but not sufficiently tested (see "Evidence") · **BLOCKED** genuine external limitation · **NOT STARTED**.

@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { addAdminRole, authorizeAmbassador, createApplication, getApplication, getEmbassy, listEmbassies, setApprovalSettings, updateGuildSettings } from '@aon/db';
-import type { EmbassyGame } from '@aon/sync';
+import type { EmbassyGame, EmbassyGateway } from '@aon/sync';
+import { FakeEmbassyGateway } from '../../sync/test/embassy-fakes.js';
 import { ADMIN, SEND_ONLY, get, guildInfo, login, makeApp, mut, role } from './harness.js';
 
 const G1 = '100000001', G2 = '100000002', MOD_ROLE = '900000000000000001', OWNER = '42', MOD = '55';
 const R = { general: '800000000000000001', poland: '800000000000000002', germany: '800000000000000003', foreign: '800000000000000009', managed: '800000000000000008' };
 const C = { poland: '810000000000000001', germany: '810000000000000002', foreign: '820000000000000001', voice: '810000000000000005', cat: '810000000000000004' };
 
-async function ctx(over: { embassy?: { game: EmbassyGame } } = {}) {
-  const c = await makeApp({ ...(over.embassy ? { deps: { embassy: { game: over.embassy.game, gateway: { roleExists: async () => true, channelExists: async () => true, allowChannelAccess: async () => undefined } } } } : {}) });
+/** Phase 4 behaviour: every role / channel / category the dashboard checks exists. Phase 5 tests pass a real FakeEmbassyGateway instead. */
+class PermissiveGateway extends FakeEmbassyGateway { override async roleExists() { return true; } override async channelExists() { return true; } override async categoryExists() { return true; } }
+async function ctx(over: { embassy?: { game: EmbassyGame; gateway?: EmbassyGateway } } = {}) {
+  const c = await makeApp({ ...(over.embassy ? { deps: { embassy: { game: over.embassy.game, gateway: over.embassy.gateway ?? new PermissiveGateway() } } } : {}) });
   const admin = await login(c, OWNER, [guildInfo(G1, ADMIN), guildInfo(G2, ADMIN)]);
   await updateGuildSettings(c.db, G1, { community_type: 'country', country_id: 'eg', modules: { government: true, party: true, unit: true, alliance: false, ranks: false } }, null);
   const r = (id: string, pos: number, extra: Partial<ReturnType<typeof role>> = {}) => ({ ...role(id, pos), ...extra });
@@ -69,7 +72,7 @@ describe('embassy registry API', () => {
   });
   it('an embassy with live ambassadors cannot swap its role / channel or be removed; one without can', async () => {
     const x = await ctx(); const id = (await reg(x)).json().id as string;
-    await authorizeAmbassador(x.c.db, { guildId: G1, embassyId: id, discordUserId: '300000000000000001', playerId: 'p1', countryId: 'pl', office: 'president', decidedBy: 'system' });
+    await authorizeAmbassador(x.c.db, { guildId: G1, embassyId: id, discordUserId: '300000000000000001', playerId: 'p1', countryId: 'pl', office: 'president', decidedBy: 'rev1' });
     expect((await mut(x.c, x.admin, 'PUT', `/api/guilds/${G1}/embassies/${id}`, { roleId: R.germany })).json().error).toBe('has_authorizations');
     expect((await mut(x.c, x.admin, 'DELETE', `/api/guilds/${G1}/embassies/${id}`)).json().error).toBe('has_authorizations');
     const id2 = (await reg(x, 'de')).json().id as string; expect((await mut(x.c, x.admin, 'DELETE', `/api/guilds/${G1}/embassies/${id2}`)).statusCode).toBe(200);
@@ -84,6 +87,7 @@ describe('embassy registry API', () => {
     expect((await mut(x.c, x.mod, 'PUT', `/api/guilds/${G1}/embassies-settings/general-role`, { roleId: R.general })).statusCode).toBe(403);
     expect((await mut(x.c, x.mod, 'PUT', `/api/guilds/${G1}/applications/settings`, { embassyApprovalRequired: true })).statusCode).toBe(403);
     expect((await mut(x.c, x.admin, 'PUT', `/api/guilds/${G1}/applications/settings`, { embassyApprovalRequired: true })).json().settings.embassyApprovalRequired).toBe(true);
+    expect((await mut(x.c, x.admin, 'PUT', `/api/guilds/${G1}/applications/settings`, { embassyApprovalRequired: false })).json().error).toBe('embassy_approval_mandatory');          // embassy applications are always reviewed
     expect((await get(x.c, x.admin, `/api/guilds/${G1}/embassies`)).json().settings.embassyApprovalRequired).toBe(true);
     const anon = await x.c.app.inject({ method: 'GET', url: `/api/guilds/${G1}/embassies` }); expect(anon.statusCode).toBe(401);
   });

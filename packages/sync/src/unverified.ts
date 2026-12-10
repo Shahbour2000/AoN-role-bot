@@ -5,7 +5,7 @@
  * server configured, never anything else, and it can never fail the verification: every outcome is returned (and audited) instead of thrown.
  * Idempotent: a member who no longer holds the role costs no Discord write and is not an error.
  */
-import { audit, getGuildConfig, roleIsManagedByBot, type Db } from '@aon/db';
+import { audit, getActiveLinkForUser, getGuildConfig, roleIsManagedByBot, type Db } from '@aon/db';
 import { classifyDiscordError } from './member-sync.js';
 import type { DiscordGateway } from './ports.js';
 
@@ -53,4 +53,35 @@ export async function removeUnverifiedRole(deps: UnverifiedDeps, a: { guildId: s
   }
   await note('verification.unverified_removed', { attempts });
   return { status: 'removed', roleId, attempts };
+}
+
+export type RestoreOutcome =
+  | { status: 'disabled' } | { status: 'present'; roleId: string }
+  | { status: 'restored'; roleId: string }
+  | { status: 'skipped'; roleId: string; reason: 'member_verified_here' | 'role_managed_by_bot' | 'role_not_assignable' | 'member_absent' }
+  | { status: 'failed'; roleId: string; reason: string };
+
+/**
+ * After an ambassador's authorization ended: give the member the server's "Unverified" role back, following the same identity rules as the rest of the bot. The role is
+ * given back only when the server uses it, the member has NO verified (activated) account in THIS server (a citizen keeps the verified state), the role is not one the bot
+ * manages and is assignable. It never removes anything and never fails the revocation: a problem is reported and audited, a transient one is retried by the caller.
+ */
+export async function restoreUnverifiedRole(deps: UnverifiedDeps, a: { guildId: string; userId: string; actor: string }): Promise<RestoreOutcome> {
+  const cfg = await getGuildConfig(deps.db, a.guildId);
+  if (!cfg || !cfg.unverifiedRoleEnabled || !cfg.unverifiedRoleId) return { status: 'disabled' };
+  const roleId = cfg.unverifiedRoleId;
+  const note = (action: string, details: Record<string, unknown>) => audit(deps.db, { guildId: a.guildId, actor: a.actor, action, target: a.userId, details: { roleId, ...details } }).catch(() => undefined);
+  const skip = async (reason: Extract<RestoreOutcome, { status: 'skipped' }>['reason']): Promise<RestoreOutcome> => { await note('embassy.unverified_restore_skipped', { reason }); return { status: 'skipped', roleId, reason }; };
+  if (await getActiveLinkForUser(deps.db, a.guildId, a.userId)) return skip('member_verified_here');
+  if (await roleIsManagedByBot(deps.db, a.guildId, roleId)) return skip('role_managed_by_bot');
+  try {
+    const member = await deps.discord.getMemberRoles(a.guildId, a.userId);
+    if (member.status === 'absent') return skip('member_absent');
+    if (member.status === 'error') return { status: 'failed', roleId, reason: 'member_lookup_failed' };
+    if (member.roleIds.has(roleId)) return { status: 'present', roleId };
+    if (!(await deps.discord.assignableRoles(a.guildId)).has(roleId)) return skip('role_not_assignable');
+    await deps.discord.addRole(a.guildId, a.userId, roleId, 'AoN role bot: ambassador authorization ended, unverified role restored');
+  } catch (e) { const c = classifyDiscordError(e); if (c.kind === 'role_deleted') return skip('role_not_assignable'); if (c.kind === 'member_left') return skip('member_absent'); await note('embassy.unverified_restore_failed', { reason: c.kind }); return { status: 'failed', roleId, reason: c.kind }; }
+  await note('embassy.unverified_restored', {});
+  return { status: 'restored', roleId };
 }

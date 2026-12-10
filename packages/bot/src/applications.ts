@@ -1,6 +1,6 @@
 import { parseApplicationButtonId } from '@aon/core';
 import { getApplication, hasAdminRole, type Db } from '@aon/db';
-import { reconcileApplications, reviewApplication, sweepAllOrphans, type ApplicationDeps, type Completer, type ReviewGateway } from '@aon/sync';
+import { noChannelGateway, reconcileApplications, reviewApplication, sweepAllOrphans, type ApplicationDeps, type Completer, type ReviewGateway } from '@aon/sync';
 import type { BotDeps, ButtonInvocation, Reply } from './handlers.js';
 import { t, type Lang } from './messages.js';
 import { esc } from './shared.js';
@@ -55,7 +55,7 @@ export function citizenshipCompleter(deps: BotDeps): Completer {
 /** Completion of an approved embassy application: re-verifies the applicant against the game, then authorizes and grants the roles + channel access (see `embassyCompleter` in `@aon/sync`). */
 export function embassyApplicationCompleter(deps: BotDeps): Completer | undefined {
   if (!deps.embassyGateway) return undefined;
-  const run = embassyCompleterOf({ db: deps.db, game: deps.game, discord: deps.discord, embassyGateway: deps.embassyGateway, ...(deps.now ? { now: deps.now } : {}) });
+  const run = embassyCompleterOf({ db: deps.db, game: deps.game, discord: deps.discord, embassyGateway: deps.embassyGateway, reviewGateway: deps.reviewGateway ?? noChannelGateway, ...(deps.game.countryName ? { countryName: (id: string) => deps.game.countryName!(id) } : {}), ...(deps.now ? { now: deps.now } : {}), ...(deps.log ? { log: deps.log } : {}) });
   return async (app) => run(app);
 }
 

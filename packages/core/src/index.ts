@@ -10,3 +10,7 @@ export * from './names.js';
 export * from './nickname.js';
 export * from './profile-card-settings.js';
 export * from './applications.js';
+export * from './embassy.js';
+export * from './templates.js';
+export * from './template-definitions.js';
+export * from './countries.js';

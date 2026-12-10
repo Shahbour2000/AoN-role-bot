@@ -56,7 +56,7 @@
     external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5H5V6h5'],
     crown: ['M3 8l4 4 5-7 5 7 4-4-2 11H5z'],
   };
-  ICONS.proxy = ICONS.flag; ICONS.admins = ICONS.shield; ICONS.embassies = ICONS.flag;          // new dashboard pages reuse existing glyphs
+  ICONS.proxy = ICONS.flag; ICONS.admins = ICONS.shield; ICONS.embassies = ICONS.flag; ICONS.templates = ICONS.server;          // new dashboard pages reuse existing glyphs
   const SVG = 'http://www.w3.org/2000/svg';
   const icon = (name, cls = '') => {
     const s = document.createElementNS(SVG, 'svg');

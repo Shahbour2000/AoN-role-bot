@@ -34,11 +34,12 @@ async function event(t: Db, app: { id: string; guildId: string }, action: string
 
 // ---------------------------------------------------------------- per-server settings
 
-export interface ApprovalSettings { citizenshipApprovalRequired: boolean; embassyApprovalRequired: boolean; expiryDays: number; reviewCategoryId: string | null; /** The general Ambassador role every approved ambassador receives (Phase 4; configured in the embassy registry). */ embassyGeneralRoleId: string | null }
+export interface ApprovalSettings { citizenshipApprovalRequired: boolean; embassyApprovalRequired: boolean; expiryDays: number; reviewCategoryId: string | null; /** The general Ambassador role every approved ambassador receives (Phase 4; configured in the embassy registry). */ embassyGeneralRoleId: string | null;
+  /** Phase 5: the category (existing, named by an administrator) in which automatically created embassy channels are placed. */ embassyCategoryId: string | null }
 export async function getApprovalSettings(db: Db, guildId: string): Promise<ApprovalSettings | null> {
-  const r = (await db.query<{ citizenship_approval_required: boolean; embassy_approval_required: boolean; application_expiry_days: number; application_review_category_id: string | null; embassy_general_role_id: string | null }>(
-    'SELECT citizenship_approval_required, embassy_approval_required, application_expiry_days, application_review_category_id, embassy_general_role_id FROM guilds WHERE guild_id=$1', [guildId])).rows[0];
-  return r ? { citizenshipApprovalRequired: r.citizenship_approval_required, embassyApprovalRequired: r.embassy_approval_required, expiryDays: r.application_expiry_days, reviewCategoryId: r.application_review_category_id, embassyGeneralRoleId: r.embassy_general_role_id } : null;
+  const r = (await db.query<{ citizenship_approval_required: boolean; embassy_approval_required: boolean; application_expiry_days: number; application_review_category_id: string | null; embassy_general_role_id: string | null; embassy_category_id: string | null }>(
+    'SELECT citizenship_approval_required, embassy_approval_required, application_expiry_days, application_review_category_id, embassy_general_role_id, embassy_category_id FROM guilds WHERE guild_id=$1', [guildId])).rows[0];
+  return r ? { citizenshipApprovalRequired: r.citizenship_approval_required, embassyApprovalRequired: r.embassy_approval_required, expiryDays: r.application_expiry_days, reviewCategoryId: r.application_review_category_id, embassyGeneralRoleId: r.embassy_general_role_id, embassyCategoryId: r.embassy_category_id } : null;
 }
 /** Partial update (undefined = keep). Audited with the previous values. Phase 2 / 4 expose it in the dashboard. */
 export async function setApprovalSettings(db: Db, a: { guildId: string; actor: string | null; citizenshipApprovalRequired?: boolean; embassyApprovalRequired?: boolean; expiryDays?: number; reviewCategoryId?: string | null }): Promise<ApprovalSettings | null> {
@@ -51,7 +52,7 @@ export async function setApprovalSettings(db: Db, a: { guildId: string; actor: s
       embassyApprovalRequired: a.embassyApprovalRequired ?? before.embassyApprovalRequired,
       expiryDays: a.expiryDays === undefined ? before.expiryDays : normalizeExpiryDays(a.expiryDays),
       reviewCategoryId: a.reviewCategoryId === undefined ? before.reviewCategoryId : a.reviewCategoryId,
-      embassyGeneralRoleId: before.embassyGeneralRoleId,        // changed only through setEmbassyGeneralRole (it checks the role is not an embassy role)
+      embassyGeneralRoleId: before.embassyGeneralRoleId, embassyCategoryId: before.embassyCategoryId,        // changed only through setEmbassyGeneralRole (it checks the role is not an embassy role)
     };
     await t.query('UPDATE guilds SET citizenship_approval_required=$2, embassy_approval_required=$3, application_expiry_days=$4, application_review_category_id=$5, updated_at=now() WHERE guild_id=$1',
       [a.guildId, next.citizenshipApprovalRequired, next.embassyApprovalRequired, next.expiryDays, next.reviewCategoryId]);

@@ -15,3 +15,5 @@ export * from './names-repo.js';
 export * from './community-repo.js';
 export * from './applications-repo.js';
 export * from './embassies-repo.js';
+export * from './embassy-panel-repo.js';
+export * from './templates-repo.js';

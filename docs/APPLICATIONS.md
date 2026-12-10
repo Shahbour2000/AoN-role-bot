@@ -108,3 +108,6 @@ decisions (`missing_permission` is stored on the application).
 
 Embassy applications (Phase 4) reuse this engine with their own preconditions and completer. The discord.js adapter has been exercised only against
 fakes of the discord.js objects it uses, never against real Discord.
+
+## Embassy applications (Phase 5)
+Embassy applications are opened from the embassy panel button, are **always** decided by a reviewer (no automatic approval; enforced in the database) and use this engine unchanged: numbering, private review channel, Approve / Reject, expiry, duplicate / race protection. The review message wording is configurable (`embassy_panels.review_*`). See docs/EMBASSIES.md.

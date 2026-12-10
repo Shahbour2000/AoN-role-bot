@@ -1,4 +1,4 @@
-import { applicationButtonId } from '@aon/core';
+import { applicationButtonId, fillReviewTemplate } from '@aon/core';
 import type { ApplicationNotice, ReviewMessageData } from '@aon/sync';
 import { COLORS, fitEmbed, rtl } from './embed-kit.js';
 import { t, type Lang } from './messages.js';
@@ -30,10 +30,18 @@ export function renderReviewMessage(lang: Lang, d: ReviewMessageData, o: { disco
   const proof = typeof d.payload['proof'] === 'string' ? (d.payload['proof'] as string) : '';
   const status = proof === 'company_verified' ? t(lang, 'ap_proof_company') : t(lang, 'ap_proof_other', { method: proof || '?' });
   const applicant = `<@${d.applicantDiscordId}>${o.discordUsername ? ` (@${esc(o.discordUsername)})` : ''}`;
+  // Embassy tickets: the wording is the administrators' (dashboard). Every value they can place is made safe first; the verified facts below are always shown.
+  const tpl = d.type === 'embassy' ? d.template : undefined;
+  const country = typeof d.payload['countryName'] === 'string' ? (d.payload['countryName'] as string) : d.subject;
+  const office = typeof d.payload['office'] === 'string' ? t(lang, `em_office_${d.payload['office']}` as 'em_office_president') : '?';
+  const values: Record<string, string> = {
+    applicant, player: esc(d.playerUsername ?? d.playerId), playerId: d.playerId.replace(/[`{}]/g, ''), country: esc(country), office, number: String(d.seq), submitted: ts(d.createdAt, 'F'), expires: ts(d.expiresAt, 'R'),
+    profile: `[${t(lang, 'ap_open_profile')}](${playerProfileUrl(d.playerId)})`,
+  };
   const embed = fitEmbed({
-    title: t(lang, 'ap_review_title', { type: t(lang, d.type === 'citizenship' ? 'ap_type_citizenship' : 'ap_type_embassy'), n: d.seq }),
-    description: rtl(lang, status),
-    color: proof === 'company_verified' ? COLORS.info : COLORS.warning,
+    title: tpl?.title ? fillReviewTemplate(tpl.title, values) : t(lang, 'ap_review_title', { type: t(lang, d.type === 'citizenship' ? 'ap_type_citizenship' : 'ap_type_embassy'), n: d.seq }),
+    description: tpl?.description ? rtl(lang, fillReviewTemplate(tpl.description, values)) : rtl(lang, status),
+    color: tpl?.color ?? (proof === 'company_verified' ? COLORS.info : COLORS.warning),
     fields: [
       ...(d.type === 'embassy' ? embassyFields(lang, d) : []),
       { name: t(lang, 'ap_f_applicant'), value: rtl(lang, applicant), inline: true },
@@ -43,7 +51,7 @@ export function renderReviewMessage(lang: Lang, d: ReviewMessageData, o: { disco
       { name: t(lang, 'ap_f_submitted'), value: ts(d.createdAt, 'F'), inline: true },
       { name: t(lang, 'ap_f_expires'), value: ts(d.expiresAt, 'R'), inline: true },
     ],
-    footer: { text: t(lang, 'ap_review_hint') },
+    footer: { text: tpl?.footer ? fillReviewTemplate(tpl.footer, values) : t(lang, 'ap_review_hint') },
   });
   return {
     content: '',   // nobody is pinged: reviewers already see the channel, and the applicant is mentioned inside the embed only

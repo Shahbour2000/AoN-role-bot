@@ -82,3 +82,10 @@ as fallback. No claims are made here until checked. No keep-alive pinging.
 - Migrations: 0001 schema, 0002 raw government roles, 0003 rank `enabled` + role uniqueness + Arabic default, 0004 dashboard sessions.
 - Authorization model: dashboard access = Discord owner / Administrator / Manage Server, re-read from Discord (30 s cache) on every guild-scoped request, plus the bot being installed in that guild.
 - Remaining checklist: hosting research ($0 options), Docker verification, deployment/rollback docs, custom rules, real-Discord verification.
+
+## Phase 5 additions
+- `core/embassy.ts`, `core/countries.ts`, `core/templates.ts`: pure rules (naming + flags, lifecycle decision, template schema / validation / ordering / classification).
+- `db/embassies-repo.ts`, `embassy-panel-repo.ts`, `templates-repo.ts`: leases, fences, intents, history.
+- `sync/embassy.ts` (ticket, provisioning, completion), `sync/embassy-lifecycle.ts` (checks per scheduled sync run, revocation, health, notices), `sync/templates.ts` (engine), `sync/unverified.ts` (restore).
+- `bot/embassy*.ts`, `bot/template-gateway.ts`, `bot/periodic.ts`; web: embassy + template endpoints and pages.
+- Coordination across processes: docs/CONCURRENCY.md.

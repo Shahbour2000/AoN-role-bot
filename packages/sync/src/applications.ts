@@ -9,7 +9,7 @@
  */
 import { REVIEW_CHANNEL_PERMISSIONS, applicationChannelName, channelMarker, type ApplicationType } from '@aon/core';
 import {
-  expireDueApplications, getApplication, guildsWithApplicationActivity, listAdminRoles, listAwaitingCompletion, listChannelHealthChecks, listChannelWork, listNoticesDue,
+  expireDueApplications, getApplication, guildsWithApplicationActivity, getEmbassyReviewTemplate, listAdminRoles, listAwaitingCompletion, listChannelHealthChecks, listChannelWork, listNoticesDue,
   markChannelMissing, recordChannelCreated, recordChannelDeleted, recordChannelFailure, recordCompletion, recordMessagePosted, recordNotice, scheduleChannelCheck,
   type Application, type Db,
 } from '@aon/db';
@@ -79,7 +79,10 @@ export async function provisionReviewChannel(deps: ApplicationDeps, applicationI
 
 async function postMessage(deps: ApplicationDeps, app: Application): Promise<void> {
   if (!app.reviewChannelId) return;
-  try { const m = await deps.gateway.postReviewMessage(app.guildId, app.reviewChannelId, dataOf(app)); await recordMessagePosted(deps.db, app.id, m.id); }
+  try {
+    const template = app.type === 'embassy' ? await getEmbassyReviewTemplate(deps.db, app.guildId) : null;
+    const m = await deps.gateway.postReviewMessage(app.guildId, app.reviewChannelId, { ...dataOf(app), ...(template ? { template } : {}) }); await recordMessagePosted(deps.db, app.id, m.id);
+  }
   catch (e) { deps.log?.(`application ${app.id}: review message not posted (${errText(e)})`); }
 }
 /** True when the channel is gone afterwards ("already gone" counts); false when Discord refused (logged, retried by a later pass). */

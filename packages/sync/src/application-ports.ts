@@ -23,6 +23,8 @@ export interface ReviewMessageData {
   applicationId: string; guildId: string; type: ApplicationType; seq: number;
   applicantDiscordId: string; playerId: string; playerUsername: string | null; subject: string; payload: Record<string, unknown>;
   createdAt: Date; expiresAt: Date;
+  /** Embassy tickets: the wording administrators configured in the dashboard (null fields = built-in text). */
+  template?: { title: string | null; description: string | null; footer: string | null; color: number | null };
 }
 export interface ApplicationNotice { guildId: string; applicationId: string; type: ApplicationType; seq: number; outcome: 'approved' | 'rejected' | 'expired'; reason: string | null }
 
@@ -45,13 +47,36 @@ export interface ReviewGateway {
   sendDirectMessage(userId: string, notice: ApplicationNotice): Promise<'sent' | 'blocked'>;
 }
 
+/** What a revoked ambassador is told (rendered in the server's language by the adapter). */
+export interface EmbassyNotice { guildId: string; kind: 'revoked'; countryId: string; reason: string }
+export interface FoundEmbassyChannel { id: string; parentId: string | null; /** The topic carries the marker of this embassy's own id (the bot made it). */ marked: boolean }
+export interface EmbassyChannelSpec {
+  /** `🇸🇦│saudi-embassy`. */ name: string; /** Contains the hidden `aon-embassy:<embassy id>` marker. */ topic: string; categoryId: string;
+  /** The country's ambassador role may see and write. */ ambassadorRoleId: string;
+  /** The roles of the SERVER country's President, Vice President and Foreign Minister (the only other roles that may see the channel). */ governmentRoleIds: readonly string[]; reason: string;
+}
+
 /**
  * What the embassy feature needs from Discord beyond roles (roles go through `DiscordGateway`). Every method either answers or throws a `GatewayError`:
  * "false" is returned ONLY when Discord says the thing does not exist, never on a timeout or a permission problem (never guess "gone").
+ * There is deliberately NO delete here: the embassy feature never removes a role or a channel.
  */
 export interface EmbassyGateway {
   roleExists(guildId: string, roleId: string): Promise<boolean>;
   channelExists(guildId: string, channelId: string): Promise<boolean>;
   /** Lets one member see and write in the embassy channel (a user overwrite: View, Send, Read history). Idempotent. Nothing else about the channel changes. */
   allowChannelAccess(guildId: string, channelId: string, userId: string, reason: string): Promise<void>;
+  // ---- Phase 5
+  /** Removes ONLY the user overwrite of that member on that channel. A channel / overwrite / member that is already gone is success. */
+  revokeChannelAccess(guildId: string, channelId: string, userId: string, reason: string): Promise<void>;
+  /** True when the id is a category of THIS server. */
+  categoryExists(guildId: string, categoryId: string): Promise<boolean>;
+  /** Roles with exactly this name (case-insensitive), `managed` = belongs to an integration (never reusable). */
+  findRolesByName(guildId: string, name: string): Promise<{ id: string; managed: boolean }[]>;
+  createRole(guildId: string, spec: { name: string; reason: string }): Promise<{ id: string }>;
+  /** Text channels that could be this embassy's: carrying a marker with THIS embassy's id (`marked`), or with this exact name in the category (a name clash, never adopted). */
+  findEmbassyChannels(guildId: string, q: { embassyId: string; name: string; categoryId: string }): Promise<FoundEmbassyChannel[]>;
+  createEmbassyChannel(guildId: string, spec: EmbassyChannelSpec): Promise<{ id: string }>;
+  /** 'blocked' = the member's DMs are closed (normal, recorded). */
+  sendDirectMessage(userId: string, notice: EmbassyNotice): Promise<'sent' | 'blocked'>;
 }

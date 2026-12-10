@@ -9,7 +9,7 @@ import { t, type Lang, type MsgKey } from './messages.js';
 import { buildProfileEmbed, type EmbedJson } from './profile-card.js';
 import { awaitingApprovalNote, checkTicket, closeTicket, newCode, openTicket } from './verification.js';
 import { handleApplicationButton } from './applications.js';
-import { handleEmbassyButton, handleEmbassyCommand } from './embassy.js';
+import { EMBASSY_OPEN_BUTTON, handleEmbassyOpen, handleLegacyEmbassyButton } from './embassy.js';
 import { describeSync, esc, gameFailure, removeGrantedRoles, syncDeps } from './shared.js';
 import { buildGuildSyncEmbed, buildUserSyncEmbed, guildSyncFallbackText, type GuildSyncView } from './sync-embed.js';
 
@@ -67,7 +67,7 @@ export interface BotDeps {
   verifier?: OwnershipVerifier;
   /** Discord side of the application engine (review channels, DMs). Absent => applications are created dashboard-only. */
   reviewGateway?: import('@aon/sync').ReviewGateway;
-  /** Discord side of the embassy feature (role / channel checks, channel access). Absent => `/embassy` answers that it is unavailable and nothing is granted. */
+  /** Discord side of the embassy feature (role / channel checks, channel access). Absent => the embassy ticket answers that it is unavailable and nothing is granted. */
   embassyGateway?: import('@aon/sync').EmbassyGateway;
   /** Wakes the application worker right after something changed (a new application, a decision) so Discord catches up in seconds, not minutes. */
   onApplicationChange?: () => void;
@@ -123,10 +123,6 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       if (onCooldown(deps, inv.userId, 'verify')) return inv.reply({ content: t(lang, 'cooldown') });
       await inv.defer();
       return inv.reply(await openTicket({ deps, guildId: inv.guildId, userId: inv.userId, ...(inv.discordNames ? { discordNames: inv.discordNames } : {}) }, inv.str('username')));
-    }
-    case 'embassy/embassy': {
-      await inv.defer();
-      return inv.reply(await handleEmbassyCommand(deps, { guildId: inv.guildId, userId: inv.userId }, lang));
     }
     case 'admin/verify-panel': {          // same implementation as the dashboard's "Publish" button (publishVerificationPanel)
       if (!(await needAdmin())) return;
@@ -271,7 +267,8 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
   const [kind, tk] = inv.customId.split(':');
   const lang: Lang = inv.guildId ? (await getGuildConfig(deps.db, inv.guildId))?.language ?? 'en' : 'en';
   if (kind === 'vt' || kind === 'vc' || kind === 'vn' || kind === 'vx') return handleVerificationButton(deps, inv, kind, tk, lang);
-  if (kind === 'em') return handleEmbassyButton(deps, inv, lang);          // the member's own "apply" button (identity re-read from the interaction)
+  if (inv.customId === EMBASSY_OPEN_BUTTON) return handleEmbassyOpen(deps, inv, lang);          // the embassy panel's button: opens the member's embassy ticket (identity re-read from the interaction)
+  if (kind === 'em') return handleLegacyEmbassyButton(inv, lang);                                  // the retired /embassy command's button: answered, never acted on
   if (kind === 'ap') return handleApplicationButton(deps, inv, lang);          // approve / reject on a review message (authorization is re-checked inside)
   const p = tk ? pending.get(tk) : undefined;
   if (!inv.guildId || !p || p.expires < nowMs) return inv.update({ content: t(lang, 'link_expired') });

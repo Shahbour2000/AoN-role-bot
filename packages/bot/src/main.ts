@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { Client, Events, GatewayIntentBits, REST, Routes } from 'discord.js';
 import { AonClient } from '@aon/client';
 import { createPgDb, migrate, recoverStaleJobs } from '@aon/db';
-import { previewOneUser, retryPendingGrants, syncGuild, syncOneUser } from '@aon/sync';
+import { afterScheduledSync, previewOneUser, retryPendingGrants, runEmbassyLifecycle, runTemplateWorkerPass, syncGuild, syncOneUser } from '@aon/sync';
+import { shippedTemplates } from '@aon/core';
 import { buildApp, createDiscordBotRest, createDiscordOAuth, loadWebConfig } from '@aon/web';
 import { purgeExpiredSessions } from '@aon/db';
 import { buildCommands } from './commands.js';
@@ -13,6 +14,8 @@ import { handleButton, handleCommand, handleModal, onGuildInstalled, type BotDep
 import { createDiscordPanelPublisher } from './panel-publisher.js';
 import { citizenshipCompleter, embassyApplicationCompleter, startApplicationWorker } from './applications.js';
 import { DiscordEmbassyGateway } from './embassy-gateway.js';
+import { DiscordTemplateGateway } from './template-gateway.js';
+import { startPeriodic } from './periodic.js';
 import { DiscordReviewGateway } from './review-gateway.js';
 import { toButtonInvocation, toInvocation, toModalInvocation } from './interactions.js';
 import { startScheduler } from './scheduler.js';
@@ -34,7 +37,8 @@ async function main() {
   const discord = new DiscordJsGateway(client);
   const panelPublisher = createDiscordPanelPublisher(client);        // one publisher for the /admin verify-panel command AND the dashboard
   const reviewGateway = new DiscordReviewGateway(client, db);          // review channels + applicant DMs (application engine)
-  const embassyGateway = new DiscordEmbassyGateway(client);            // embassy role / channel checks and channel access
+  const embassyGateway = new DiscordEmbassyGateway(client, db);        // embassy role / channel checks, creation, channel access, revocation DMs
+  const templateGateway = new DiscordTemplateGateway(client);          // server templates: read + create only (no delete / edit anywhere)
   const deps: BotDeps = { db, game, discord,
     panelPublisher, reviewGateway, embassyGateway,
     httpStats: () => ({ ...game.http.stats }), log, ...(cfg.mediaBaseUrl ? { mediaBaseUrl: cfg.mediaBaseUrl } : {}) };
@@ -63,7 +67,14 @@ async function main() {
   const applications = startApplicationWorker({ db, gateway: reviewGateway, completers: { citizenship: citizenshipCompleter(deps), ...(embassyApplicationCompleter(deps) ? { embassy: embassyApplicationCompleter(deps)! } : {}) },
     extra: () => retryPendingGrants({ db, discord, embassyGateway }), log });   // reconciles review channels, DMs and approvals (crash safe)
   deps.onApplicationChange = applications.kick;
-  const scheduler = startScheduler(db, (guildId) => syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }), log);
+  // Embassy lifecycle: periodic eligibility checks, revocation clean-up, resource health, notices (each part only does what is due; see sync/embassy-lifecycle.ts).
+  const lifecycle = startPeriodic({ name: 'embassy lifecycle', intervalMs: 60_000, log, fn: () => runEmbassyLifecycle(lifecycleDeps) });
+  // Server templates: executes confirmed runs (and resumes paused / interrupted ones). With no template definitions shipped there is never anything to run.
+  const templateDeps = { db, gateway: templateGateway, templates: shippedTemplates, log, workerId: `bot-${process.pid}` };          // runs interrupted by a crash are taken over by whichever worker finds their lease expired
+  const templates = startPeriodic({ name: 'template', intervalMs: 20_000, log, fn: () => runTemplateWorkerPass(templateDeps) });
+  // Each SCHEDULED synchronization run of a server is also one eligibility check of its ambassadors (the interval is the schedule the administrators configured).
+  const lifecycleDeps = { db, game, discord, embassyGateway, log };
+  const scheduler = startScheduler(db, async (guildId) => { const r = await syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }); await afterScheduledSync(lifecycleDeps, r.ok ? { ok: true, jobId: r.jobId, status: r.status } : { ok: false }, guildId); return r; }, log);
 
   const health = async () => ({ database: await db.ping(), discord: client.isReady(), gameApi: { ...game.http.stats } as Record<string, number | null> });
   const webConfigured = ['APP_BASE_URL', 'DISCORD_CLIENT_SECRET', 'SESSION_SECRET'].every((k) => !!process.env[k]);
@@ -78,7 +89,7 @@ async function main() {
       syncUser: (guildId, userId) => syncOneUser({ db, game, discord, log }, guildId, userId),
       explainUser: (guildId, userId) => previewOneUser({ db, game, discord, log }, guildId, userId),
       onUnlinked: async (guildId, userId, roleIds) => { const ok = await discord.assignableRoles(guildId); for (const r of roleIds) if (ok.has(r)) await discord.removeRole(guildId, userId, r, 'AoN role bot: account unlinked').catch(() => undefined); },
-      panelPublisher, verificationLog: { sink: logSink, kick: vlog.kick }, onApplicationChange: applications.kick, reviewGateway, embassy: { game, gateway: embassyGateway }, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
+      panelPublisher, verificationLog: { sink: logSink, kick: vlog.kick }, onApplicationChange: applications.kick, reviewGateway, embassy: { game, gateway: embassyGateway }, templates: { deps: templateDeps, kick: templates.kick }, health, log, imageOrigins: imageOriginsOf([cfg.apiBaseUrl, cfg.mediaBaseUrl]), publicDir: fileURLToPath(new URL('../../web/public', import.meta.url)),
     });
     await app.listen({ port: cfg.port, host: '0.0.0.0' });
     log(`dashboard + health on :${cfg.port} (${web.appBaseUrl})`);
@@ -93,7 +104,7 @@ async function main() {
     closeHttp = () => new Promise<void>((r) => { http.close(() => r()); });
   }
 
-  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); applications.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
+  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); applications.stop(); lifecycle.stop(); templates.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
   process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 }
 main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });

@@ -8,6 +8,9 @@
 import { createHash } from 'node:crypto';
 
 export const PANEL_BUTTON_ID = 'vt:open';
+/** Phase 5: the embassy application panel opens an embassy ticket. Like the verification button, its id is a constant: no setting can change what the click does. */
+export const EMBASSY_PANEL_BUTTON_ID = 'em:open';
+export type PanelKind = 'verification' | 'embassy';
 
 /** Discord's own embed limits are 256 / 4096 / 2048 and 80 for a button label; we stay at or under them. */
 export const PANEL_LIMITS = { title: 256, description: 4000, footer: 2048, buttonLabel: 80, url: 512 } as const;
@@ -40,12 +43,25 @@ export const PANEL_DEFAULTS: Record<PanelLang, { title: string; description: str
   },
 };
 
+export const EMBASSY_PANEL_DEFAULTS: Record<PanelLang, { title: string; description: string; buttonLabel: string }> = {
+  en: {
+    title: 'Embassy application',
+    description: 'Presidents, Vice Presidents and Ministers of Foreign Affairs can represent their country in this server. Press the button to open an embassy ticket: the bot reads your verified game profile and works out the country you represent. You never choose it yourself.',
+    buttonLabel: 'Open embassy ticket',
+  },
+  ar: {
+    title: 'طلب سفارة',
+    description: 'يمكن لرؤساء الدول ونوابهم ووزراء الخارجية تمثيل دولهم في هذا السيرفر. اضغط الزر لفتح تذكرة سفارة: يقرأ البوت ملفك الموثّق في اللعبة ويحدد الدولة التي تمثّلها تلقائياً، ولا يمكنك اختيارها بنفسك.',
+    buttonLabel: 'فتح تذكرة سفارة',
+  },
+};
+
 export type PanelEmoji = { kind: 'unicode'; name: string } | { kind: 'custom'; id: string; name: string; animated: boolean };
 
 /** What is actually sent to Discord (and what the dashboard previews). */
 export interface PanelMessage {
   embed: { title: string; description: string; color: number; footer: string | null; thumbnailUrl: string | null };
-  button: { customId: typeof PANEL_BUTTON_ID; label: string; emoji: PanelEmoji | null; style: PanelButtonStyle };
+  button: { customId: typeof PANEL_BUTTON_ID | typeof EMBASSY_PANEL_BUTTON_ID; label: string; emoji: PanelEmoji | null; style: PanelButtonStyle };
 }
 
 export type PanelField = keyof PanelSettings;
@@ -118,11 +134,11 @@ export function validatePanelInput(input: unknown): { ok: true; value: PanelSett
 }
 
 /** Settings + defaults -> the message to send. The default texts follow `settings.language`, else the server's language. */
-export function resolvePanel(s: PanelSettings, serverLang: PanelLang): PanelMessage {
-  const d = PANEL_DEFAULTS[s.language ?? serverLang];
+export function resolvePanel(s: PanelSettings, serverLang: PanelLang, kind: PanelKind = 'verification'): PanelMessage {
+  const d = (kind === 'embassy' ? EMBASSY_PANEL_DEFAULTS : PANEL_DEFAULTS)[s.language ?? serverLang];
   return {
     embed: { title: s.title ?? d.title, description: s.description ?? d.description, color: s.color ?? DEFAULT_PANEL_COLOR, footer: s.footer, thumbnailUrl: s.thumbnailUrl },
-    button: { customId: PANEL_BUTTON_ID, label: s.buttonLabel ?? d.buttonLabel, emoji: s.buttonEmoji ? parseButtonEmoji(s.buttonEmoji) : null, style: s.buttonStyle ?? DEFAULT_PANEL_STYLE },
+    button: { customId: kind === 'embassy' ? EMBASSY_PANEL_BUTTON_ID : PANEL_BUTTON_ID, label: s.buttonLabel ?? d.buttonLabel, emoji: s.buttonEmoji ? parseButtonEmoji(s.buttonEmoji) : null, style: s.buttonStyle ?? DEFAULT_PANEL_STYLE },
   };
 }
 

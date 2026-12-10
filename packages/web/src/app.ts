@@ -3,7 +3,7 @@ import { extname, join, normalize } from 'node:path';
 import fastifyCookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { DEFAULT_PANEL_COLOR, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, disallowedEnabledModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
+import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, disallowedEnabledModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
@@ -13,10 +13,10 @@ import {
   getSyncStatus, listAudit, listLinksDetailed, listRoleMappings, listSyncJobs, removeRoleMapping, reviewLink, saveLadder, updateGuildSettings, DEFAULT_LADDER_SEED, type Db,
   verificationStats, getPanel, savePanelSettings,
   closeLockedAttempt, getOpenLockedAttempt, listReviewQueue, getProfileCardSettings, setProfileCardSettings, listProfileMessages, setProfileMessage, deleteProfileMessage,
-  countLiveAuthorizations, countPendingApplications, createEmbassy, deleteEmbassy, getEmbassy, listAuthorizations, listEmbassies, requeueGrant, setEmbassyGeneralRole, updateEmbassy, getApplication, getApprovalSettings, listApplicationEvents, listApplications, reopenApplication, requeueChannel, requeueCompletion, setApprovalSettings, type Application,
+  cancelTemplateRun, countLiveAuthorizations, getEmbassyReviewTemplate, REVIEW_LIMITS, REVIEW_PLACEHOLDERS, saveEmbassyReviewTemplate, validateReviewTemplate, countPendingApplications, getEmbassyPanel, getEmbassyCategory, getActiveTemplateRun, getTemplateRun, listAuthorizationsPage, listRunEvents, listRunSteps, listTemplateResources, listTemplateRuns, requeueRevocation, requeueTemplateRun, revokeAllForEmbassy, revokeAuthorization, saveEmbassyPanel, setEmbassyCategory, createEmbassy, deleteEmbassy, getEmbassy, listAuthorizations, listEmbassies, requeueGrant, setEmbassyGeneralRole, updateEmbassy, getApplication, getApprovalSettings, listApplicationEvents, listApplications, reopenApplication, requeueChannel, requeueCompletion, setApprovalSettings, type Application,
   setProxyCountry, removeProxyCountry, setIdentityRole, listAdminRoles, addAdminRole, removeAdminRole, guildsWithAdminRoles, MAX_ADMIN_ROLES,
 } from '@aon/db';
-import { publishVerificationPanel, reviewApplication, sendVerificationLogTest, type EmbassyGame, type EmbassyGateway, type PanelPublisher, type ReviewGateway, type VerificationLogSink } from '@aon/sync';
+import { confirmTemplate, ensureEmbassyResources, noChannelGateway, previewTemplate, publishEmbassyPanel, publishVerificationPanel, reviewApplication, sendVerificationLogTest, type EmbassyGame, type EmbassyGateway, type PanelPublisher, type TemplateDeps, type ReviewGateway, type VerificationLogSink } from '@aon/sync';
 import type { WebConfig } from './config.js';
 import { open, pkceChallenge, randomToken, safeEqual, seal, sha256 } from './crypto.js';
 import { DiscordAuthError, type DiscordBotRest, type DiscordGuildInfo, type DiscordOAuth } from './discord.js';
@@ -51,6 +51,8 @@ export interface WebDeps {
   reviewGateway?: ReviewGateway;
   /** Embassy feature: the game (to re-verify an applicant when a reviewer approves) and Discord (to check the registered role / channel). Absent => embassy approvals from the dashboard are refused (`eligibility_unknown`); nothing is approved on trust. */
   embassy?: { game: EmbassyGame; gateway: EmbassyGateway };
+  /** Server templates (Phase 5): the engine's dependencies (definitions, Discord gateway) and a hook that wakes the template worker after a confirmation. Absent => the page reports `templates_unavailable`. */
+  templates?: { deps: TemplateDeps; kick?: () => void };
   /** Wakes the application worker after a decision made in the dashboard. */
   onApplicationChange?: () => void;
   /** Extra origins the dashboard may load entity images from (the game API's own origin). Nothing else is ever allowed. */
@@ -505,6 +507,68 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     return { result: { action: r.action, channelId: r.channelId, messageId: r.messageId, url: `https://discord.com/channels/${a.guildId}/${r.channelId}/${r.messageId}`, removedOld: r.removedOld }, panel: await panelView(a.guildId) };
   });
 
+  // ------------------------------------------------------------------ server templates (Phase 5)
+  // The engine is generic; NO template definitions ship yet (core/template-definitions.ts is empty), so every kind reports `not_configured` until the owner supplies them.
+  const runView = (r: NonNullable<Awaited<ReturnType<typeof getTemplateRun>>>) => ({
+    id: r.id, kind: r.kind, version: r.templateVersion, status: r.status, planHash: r.planHash, createdAt: r.createdAt, createdBy: r.createdBy, confirmedBy: r.confirmedBy, confirmedAt: r.confirmedAt, startedAt: r.startedAt, finishedAt: r.finishedAt,
+    resumeAt: r.resumeAt, attempts: r.attempts, lastError: r.lastError, summary: r.summary, plan: r.plan,
+  });
+  const tplDeps = (reply: FastifyReply) => { if (!deps.templates) { fail(reply, 503, 'templates_unavailable'); return null; } return deps.templates; };
+  app.get('/api/guilds/:guildId/templates', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const cfgT = await getGuildConfig(db, a.guildId); if (!cfgT) return fail(reply, 404, 'bot_not_installed');
+    const applicable = cfgT.communityType === 'country' ? 'country' : cfgT.communityType === 'party' ? 'party' : cfgT.communityType === 'military_unit' ? 'unit' : null;
+    const src = deps.templates?.deps.templates;
+    const [runs, active] = await Promise.all([listTemplateRuns(db, a.guildId, { limit: 15 }), getActiveTemplateRun(db, a.guildId)]);
+    const kinds = await Promise.all(TEMPLATE_KINDS.map(async (kind) => {
+      const e = src?.entry(kind) ?? { kind, state: 'not_configured' as const };
+      const tracked = await listTemplateResources(db, a.guildId, kind);
+      const def = e.state === 'draft' || e.state === 'ready' ? e.definition : null;
+      return {
+        kind, state: e.state, applicable: kind === applicable, version: def?.version ?? null, title: def?.title ?? null, issues: e.state === 'invalid' ? e.issues : [],
+        definition: def ? { roles: def.roles.map((r) => ({ key: r.key, name: r.name, color: r.color ?? null, hoist: !!r.hoist, mentionable: !!r.mentionable, permissions: r.permissions ?? [] })), categories: def.categories.map((c) => ({ key: c.key, name: c.name })), channels: def.channels.map((c) => ({ key: c.key, name: c.name, type: c.type, category: c.category ?? null })) } : null,
+        tracked: tracked.map((t) => ({ key: t.key, type: t.type, discordId: t.discordId, name: t.name, origin: t.origin, version: t.templateVersion })),
+      };
+    }));
+    return { kinds, applicableKind: applicable, active: active ? runView(active) : null, runs: runs.map(runView), available: !!deps.templates, canEdit: a.level === 'admin' };
+  });
+  app.post('/api/guilds/:guildId/templates/:kind/preview', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    const t = tplDeps(reply); if (!t) return;
+    const kind = (req.params as { kind: string }).kind; if (!isTemplateKind(kind)) return fail(reply, 404, 'not_found');
+    const b = z.object({}).strict().safeParse(req.body ?? {}); if (!b.success) return fail(reply, 422, 'validation');          // a preview takes no choices: templates only ever create new resources
+    const r = await previewTemplate(t.deps, { guildId: a.guildId, kind, actor: a.session.discordUserId });
+    if (!r.ok) return fail(reply, r.code === 'discord_unavailable' ? 503 : r.code === 'busy' ? 409 : r.code === 'guild_unknown' ? 404 : 422, r.code);
+    return { plan: r.plan, runId: r.run?.id ?? null, runnable: r.runnable, state: r.state };
+  });
+  app.get('/api/guilds/:guildId/templates/runs/:runId', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const id = (req.params as { runId: string }).runId; const run = await getTemplateRun(db, a.guildId, id); if (!run) return fail(reply, 404, 'not_found');
+    const [steps, events] = await Promise.all([listRunSteps(db, run.id), listRunEvents(db, a.guildId, run.id)]);
+    return { run: runView(run), steps: steps.map((s) => ({ key: s.key, type: s.type, action: s.action, state: s.state, error: s.error, attempts: s.attempts })), events };
+  });
+  app.post('/api/guilds/:guildId/templates/runs/:runId/confirm', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    const t = tplDeps(reply); if (!t) return;
+    const b = z.object({ planHash: z.string().regex(/^[0-9a-f]{32}$/), confirm: z.literal(true) }).strict().safeParse(req.body); if (!b.success) return fail(reply, 422, 'confirmation_required');
+    const r = await confirmTemplate(t.deps, { guildId: a.guildId, runId: (req.params as { runId: string }).runId, planHash: b.data.planHash, actor: a.session.discordUserId, confirm: true });
+    if (!r.ok) return fail(reply, r.code === 'NOT_FOUND' ? 404 : r.code === 'CANNOT_RUN' ? 422 : 409, r.code.toLowerCase());
+    try { t.kick?.(); } catch { /* the worker polls anyway */ }
+    return { ok: true, run: runView(r.run) };
+  });
+  app.post('/api/guilds/:guildId/templates/runs/:runId/cancel', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    return (await cancelTemplateRun(db, { id: (req.params as { runId: string }).runId, guildId: a.guildId, actor: a.session.discordUserId })) ? { ok: true } : fail(reply, 409, 'not_planned');
+  });
+  app.post('/api/guilds/:guildId/templates/runs/:runId/resume', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    const t = tplDeps(reply); if (!t) return;
+    const r = await requeueTemplateRun(db, { id: (req.params as { runId: string }).runId, guildId: a.guildId, actor: a.session.discordUserId, now: clock() });
+    if (!r.ok) return fail(reply, r.code === 'NOT_FOUND' ? 404 : 409, r.code.toLowerCase());
+    try { t.kick?.(); } catch { /* the worker polls anyway */ }
+    return { ok: true };
+  });
+
   // ------------------------------------------------------------------ military ranks
   const RankBody = z.object({ ranks: z.array(z.object({
     key: z.string().min(1).max(40), order: z.number().int().min(1).max(1000), nameAr: z.string().min(1).max(60), nameEn: z.string().min(1).max(60),
@@ -767,20 +831,20 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.get('/api/guilds/:guildId/applications/settings', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const st = await getApprovalSettings(db, a.guildId); if (!st) return fail(reply, 404, 'bot_not_installed');
-    return { settings: { citizenshipApprovalRequired: st.citizenshipApprovalRequired, embassyApprovalRequired: st.embassyApprovalRequired, expiryDays: st.expiryDays, reviewCategoryId: st.reviewCategoryId }, canEdit: a.level === 'admin', missingPermissions: await missingChannelPermissions(a.guildId), pending: await countPendingApplications(db, a.guildId) };
+    return { settings: { citizenshipApprovalRequired: st.citizenshipApprovalRequired, embassyApprovalRequired: true, expiryDays: st.expiryDays, reviewCategoryId: st.reviewCategoryId }, canEdit: a.level === 'admin', missingPermissions: await missingChannelPermissions(a.guildId), pending: await countPendingApplications(db, a.guildId) };
   });
   app.put('/api/guilds/:guildId/applications/settings', async (req, reply) => {
     const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;            // turning approval on changes who becomes a citizen: Manage Server / Administrator only
     const body = z.object({ citizenshipApprovalRequired: z.boolean().optional(), embassyApprovalRequired: z.boolean().optional(), expiryDays: z.number().int().min(1).max(60).optional(), reviewCategoryId: z.string().regex(SNOWFLAKE).nullable().optional() }).strict().safeParse(req.body);
     if (!body.success) return fail(reply, 422, 'validation');
+    if (body.data.embassyApprovalRequired === false) return fail(reply, 422, 'embassy_approval_mandatory');          // embassy applications are always decided by a reviewer
     if (body.data.reviewCategoryId) {
       const chans = await deps.botRest.listChannels(a.guildId); if (!chans) return unavailable(reply);
       if (!chans.some((c) => c.id === body.data.reviewCategoryId && c.type === 4)) return fail(reply, 422, 'category_invalid');
     }
     const d = body.data;
-    const next = await setApprovalSettings(db, { guildId: a.guildId, actor: a.session.discordUserId, ...(d.citizenshipApprovalRequired !== undefined ? { citizenshipApprovalRequired: d.citizenshipApprovalRequired } : {}), ...(d.embassyApprovalRequired !== undefined ? { embassyApprovalRequired: d.embassyApprovalRequired } : {}),
-      ...(d.expiryDays !== undefined ? { expiryDays: d.expiryDays } : {}), ...(d.reviewCategoryId !== undefined ? { reviewCategoryId: d.reviewCategoryId } : {}) });
-    return next ? { ok: true, settings: { citizenshipApprovalRequired: next.citizenshipApprovalRequired, embassyApprovalRequired: next.embassyApprovalRequired, expiryDays: next.expiryDays, reviewCategoryId: next.reviewCategoryId } } : fail(reply, 404, 'bot_not_installed');
+    const next = await setApprovalSettings(db, { guildId: a.guildId, actor: a.session.discordUserId, ...(d.citizenshipApprovalRequired !== undefined ? { citizenshipApprovalRequired: d.citizenshipApprovalRequired } : {}), ...(d.expiryDays !== undefined ? { expiryDays: d.expiryDays } : {}), ...(d.reviewCategoryId !== undefined ? { reviewCategoryId: d.reviewCategoryId } : {}) });
+    return next ? { ok: true, settings: { citizenshipApprovalRequired: next.citizenshipApprovalRequired, embassyApprovalRequired: true, expiryDays: next.expiryDays, reviewCategoryId: next.reviewCategoryId } } : fail(reply, 404, 'bot_not_installed');
   });
   app.get('/api/guilds/:guildId/categories', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
@@ -795,14 +859,15 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   };
   /** Live check of one registry entry against Discord. A failed Discord read yields `unknown` (never "missing"): nothing is reported broken on a guess. */
   const embassyView = async (e: Awaited<ReturnType<typeof listEmbassies>>[number], roles: Awaited<ReturnType<typeof rolesFor>>, chans: Awaited<ReturnType<typeof deps.botRest.listChannels>>, live: Record<string, number>, general: string | null) => {
-    const problems: string[] = [];
-    const role = roles ? roles.find((r) => r.id === e.roleId) : undefined; const channel = chans ? chans.find((c) => c.id === e.channelId) : undefined; const category = chans && e.categoryId ? chans.find((c) => c.id === e.categoryId) : undefined;
-    if (roles) { const p = roleProblem(roles, e.roleId); if (p) problems.push(p); }
-    if (chans) { if (!channel || !TEXT_CHANNEL.has(channel.type)) problems.push('channel_missing'); if (e.categoryId && !category) problems.push('category_missing'); }
+    const problems: string[] = [...e.healthProblems];
+    const role = roles && e.roleId ? roles.find((r) => r.id === e.roleId) : undefined; const channel = chans && e.channelId ? chans.find((c) => c.id === e.channelId) : undefined; const category = chans && e.categoryId ? chans.find((c) => c.id === e.categoryId) : undefined;
+    if (roles && e.roleId) { const p = roleProblem(roles, e.roleId); if (p && !problems.includes(p)) problems.push(p); }
+    if (chans) { if (e.channelId && (!channel || !TEXT_CHANNEL.has(channel.type)) && !problems.includes('channel_missing')) problems.push('channel_missing'); if (e.categoryId && !category) problems.push('category_missing'); }
     if (!general) problems.push('general_role_not_set'); else if (roles && !roles.some((r) => r.id === general)) problems.push('general_role_missing');
     return {
       id: e.id, countryId: e.countryId, countryName: await countryName(e.countryId), status: e.status, roleId: e.roleId, roleName: role?.name ?? null, channelId: e.channelId, channelName: channel?.name ?? null,
-      categoryId: e.categoryId, categoryName: category?.name ?? null, checked: !!roles && !!chans, problems, valid: !!roles && !!chans && problems.length === 0, ambassadors: live[e.id] ?? 0,
+      categoryId: e.categoryId, categoryName: category?.name ?? null, checked: !!roles && !!chans, problems, valid: !!roles && !!chans && e.health === 'ok' && problems.length === 0, ambassadors: live[e.id] ?? 0,
+      health: e.health, roleOrigin: e.roleOrigin, channelOrigin: e.channelOrigin, provisionError: e.provisionError, deactivatedAt: e.deactivatedAt, managedByBot: e.roleOrigin === 'created' || e.channelOrigin === 'created',
     };
   };
   app.get('/api/guilds/:guildId/embassies', async (req, reply) => {
@@ -812,7 +877,11 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const grants = (await listAuthorizations(db, a.guildId)).filter((x) => x.status === 'granting');
     return {
       enabled: cfgE.communityType === 'country' && !!cfgE.countryId, ownCountryId: cfgE.countryId, canEdit: a.level === 'admin' || a.level === 'trusted', canConfigure: a.level === 'admin',
-      settings: { embassyApprovalRequired: st.embassyApprovalRequired, generalRoleId: st.embassyGeneralRoleId, generalRoleName: roles?.find((r) => r.id === st.embassyGeneralRoleId)?.name ?? null, generalRoleMissing: !!roles && !!st.embassyGeneralRoleId && !roles.some((r) => r.id === st.embassyGeneralRoleId) },
+      settings: { embassyApprovalRequired: true, generalRoleId: st.embassyGeneralRoleId, generalRoleName: roles?.find((r) => r.id === st.embassyGeneralRoleId)?.name ?? null, generalRoleMissing: !!roles && !!st.embassyGeneralRoleId && !roles.some((r) => r.id === st.embassyGeneralRoleId),
+        categoryId: st.embassyCategoryId, categoryName: chans?.find((c) => c.id === st.embassyCategoryId)?.name ?? null, categoryMissing: !!chans && !!st.embassyCategoryId && !chans.some((c) => c.id === st.embassyCategoryId && c.type === 4) },
+      /** What an administrator must still configure before the bot may create an embassy on its own (nothing is created while this is not empty). */
+      configProblems: [...(!st.embassyGeneralRoleId ? ['general_role_not_set'] : roles && !roles.some((r) => r.id === st.embassyGeneralRoleId) ? ['general_role_missing'] : []), ...(!st.embassyCategoryId ? ['category_not_set'] : chans && !chans.some((c) => c.id === st.embassyCategoryId && c.type === 4) ? ['category_missing'] : [])],
+      needsAttention: list.filter((x) => x.health === 'attention').length, canRecover: !!deps.embassy,
       embassies: (await Promise.all(list.map((e) => embassyView(e, roles, chans, live, st.embassyGeneralRoleId)))).sort((x, y) => (x.countryName ?? x.countryId).localeCompare(y.countryName ?? y.countryId)),
       pendingGrants: grants.map((g) => ({ id: g.id, embassyId: g.embassyId, countryId: g.countryId, error: g.grantError, attempts: g.grantAttempts })), discordAvailable: !!roles && !!chans,
     };
@@ -844,18 +913,24 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   });
   app.put('/api/guilds/:guildId/embassies/:embassyId', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;
-    const b = z.object({ roleId: z.string().regex(SNOWFLAKE).optional(), channelId: z.string().regex(SNOWFLAKE).optional(), categoryId: z.string().regex(SNOWFLAKE).nullable().optional(), status: EMBASSY_STATUS.optional() }).strict().safeParse(req.body);
+    const b = z.object({ roleId: z.string().regex(SNOWFLAKE).optional(), channelId: z.string().regex(SNOWFLAKE).optional(), categoryId: z.string().regex(SNOWFLAKE).nullable().optional(), status: EMBASSY_STATUS.optional(), revokeExisting: z.boolean().optional() }).strict().safeParse(req.body);
     if (!b.success) return fail(reply, 422, 'validation');
+    if (b.data.revokeExisting && b.data.status !== 'inactive') return fail(reply, 422, 'validation');
     const cur = await getEmbassy(db, a.guildId, (req.params as { embassyId: string }).embassyId); if (!cur) return fail(reply, 404, 'not_found');
     const changed = { ...(b.data.roleId && b.data.roleId !== cur.roleId ? { roleId: b.data.roleId } : {}), ...(b.data.channelId && b.data.channelId !== cur.channelId ? { channelId: b.data.channelId } : {}), ...(b.data.categoryId !== undefined && b.data.categoryId !== cur.categoryId ? { categoryId: b.data.categoryId } : {}) };
     const bad = await checkEmbassyResources(a.guildId, changed); if (bad === 'unavailable') return unavailable(reply); if (bad) return fail(reply, 422, bad);
     if (b.data.status === 'active') {                                                          // an embassy can only be switched ON when everything it needs exists right now
       const st = await getApprovalSettings(db, a.guildId); if (!st?.embassyGeneralRoleId) return fail(reply, 422, 'general_role_not_set');
-      const all = await checkEmbassyResources(a.guildId, { roleId: b.data.roleId ?? cur.roleId, channelId: b.data.channelId ?? cur.channelId, categoryId: b.data.categoryId === undefined ? cur.categoryId : b.data.categoryId });
+      const rid = b.data.roleId ?? cur.roleId, cid = b.data.channelId ?? cur.channelId; if (!rid || !cid) return fail(reply, 409, 'not_ready');            // still being created: nothing to switch on yet
+      const all = await checkEmbassyResources(a.guildId, { roleId: rid, channelId: cid, categoryId: b.data.categoryId === undefined ? cur.categoryId : b.data.categoryId });
       if (all === 'unavailable') return unavailable(reply); if (all) return fail(reply, 422, all);
     }
     const r = await updateEmbassy(db, { guildId: a.guildId, id: cur.id, ...(b.data.roleId ? { roleId: b.data.roleId } : {}), ...(b.data.channelId ? { channelId: b.data.channelId } : {}), ...(b.data.categoryId !== undefined ? { categoryId: b.data.categoryId } : {}), ...(b.data.status ? { status: b.data.status } : {}), actor: a.session.discordUserId });
-    return r.ok ? { ok: true } : embassyFail(reply, r.code);
+    if (!r.ok) return embassyFail(reply, r.code);
+    // Deactivation policy: nothing is taken from anyone by switching an embassy off (it only stops NEW applications and grants). Ending the current ambassadors' access is a separate, explicit choice.
+    let revoked = 0;
+    if (b.data.revokeExisting && cur.status === 'active') revoked = (await revokeAllForEmbassy(db, { embassyId: cur.id, guildId: a.guildId, reason: 'embassy_deactivated', by: a.session.discordUserId, now: clock() })).length;
+    return { ok: true, revoked };
   });
   app.delete('/api/guilds/:guildId/embassies/:embassyId', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;
@@ -875,6 +950,102 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
     return { ok: true };
   });
+  // ---- Phase 5: embassy category, ticket panel, authorizations (history), recovery
+  app.put('/api/guilds/:guildId/embassies-settings/category', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    const b = z.object({ categoryId: z.string().regex(SNOWFLAKE).nullable() }).strict().safeParse(req.body); if (!b.success) return fail(reply, 422, 'validation');
+    if (b.data.categoryId) { const chans = await deps.botRest.listChannels(a.guildId); if (!chans) return unavailable(reply); if (!chans.some((c) => c.id === b.data.categoryId && c.type === 4)) return fail(reply, 422, 'category_invalid'); }
+    const r = await setEmbassyCategory(db, { guildId: a.guildId, categoryId: b.data.categoryId, actor: a.session.discordUserId });
+    return r.ok ? { ok: true } : fail(reply, r.code === 'GUILD_NOT_FOUND' ? 404 : 422, r.code.toLowerCase());
+  });
+  const embassyPanelView = async (guildId: string) => {
+    const [rec, cfgG] = await Promise.all([getEmbassyPanel(db, guildId), getGuildConfig(db, guildId)]);
+    const lang = cfgG?.language ?? 'en'; const msg = resolvePanel(rec.settings, lang, 'embassy'); const channelId = rec.channelId; const pub = rec.published;
+    return {
+      settings: rec.settings, preview: msg, channelId, canPublish: !!deps.panelPublisher, isCountryServer: cfgG?.communityType === 'country',
+      published: pub ? { channelId: pub.channelId, messageId: pub.messageId, publishedAt: pub.publishedAt, publishedBy: pub.publishedBy, url: `https://discord.com/channels/${guildId}/${pub.channelId}/${pub.messageId}`, upToDate: !!channelId && pub.fingerprint === panelFingerprint(channelId, msg) } : null,
+      review: { template: await getEmbassyReviewTemplate(db, guildId), placeholders: REVIEW_PLACEHOLDERS, limits: REVIEW_LIMITS },
+      defaults: { en: EMBASSY_PANEL_DEFAULTS.en, ar: EMBASSY_PANEL_DEFAULTS.ar, color: DEFAULT_PANEL_COLOR, style: 'primary' }, limits: PANEL_LIMITS, styles: PANEL_BUTTON_STYLES, serverLanguage: lang,
+    };
+  };
+  app.get('/api/guilds/:guildId/embassies/panel', async (req, reply) => { const a = await guard(req, reply); if (!a) return; return embassyPanelView(a.guildId); });
+  app.put('/api/guilds/:guildId/embassies/panel', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    const body = z.record(z.unknown()).safeParse(req.body ?? {}); if (!body.success) return fail(reply, 422, 'validation', { issues: [] });
+    const { channelId: rawChannel, ...rest } = body.data;
+    const channelId = rawChannel === undefined || rawChannel === null || rawChannel === '' ? null : typeof rawChannel === 'string' && SNOWFLAKE.test(rawChannel) ? rawChannel : undefined;
+    if (channelId === undefined) return fail(reply, 422, 'validation', { issues: [{ field: 'channelId', code: 'invalid' }] });
+    if (channelId) { const chans = await deps.botRest.listChannels(a.guildId); if (chans && !chans.some((c) => c.id === channelId && TEXT_CHANNEL.has(c.type))) return fail(reply, 422, 'invalid_channel'); }
+    const v = validatePanelInput(rest); if (!v.ok) return fail(reply, 422, 'validation', { issues: v.issues });
+    await saveEmbassyPanel(db, a.guildId, { channelId, settings: v.value, actor: a.session.discordUserId, now: clock() });
+    return embassyPanelView(a.guildId);
+  });
+  /** The wording of the review message in every embassy ticket (placeholders: see `review.placeholders`). The verified facts are always shown regardless. */
+  app.put('/api/guilds/:guildId/embassies/review-message', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    const v = validateReviewTemplate(req.body ?? {}); if (!v.ok) return fail(reply, 422, 'validation', { issues: v.issues });
+    await saveEmbassyReviewTemplate(db, a.guildId, { template: v.value, actor: a.session.discordUserId });
+    return embassyPanelView(a.guildId);
+  });
+  app.post('/api/guilds/:guildId/embassies/panel/publish', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    const p = z.object({ mode: z.enum(['update', 'new']).optional() }).strict().safeParse(req.body ?? {}); if (!p.success) return fail(reply, 422, 'validation', { issues: [] });
+    const cfgP = await getGuildConfig(db, a.guildId); if (cfgP?.communityType !== 'country') return fail(reply, 422, 'not_country_server');
+    const chId = (await getEmbassyPanel(db, a.guildId)).channelId; if (!chId) return fail(reply, 409, 'no_channel');
+    const chans = await deps.botRest.listChannels(a.guildId); if (chans && !chans.some((c) => c.id === chId && TEXT_CHANNEL.has(c.type))) return fail(reply, 422, 'invalid_channel');
+    const r = await publishEmbassyPanel({ db, publisher: deps.panelPublisher, now: clock, ...(deps.log ? { log: deps.log } : {}) }, { guildId: a.guildId, actorId: a.session.discordUserId, source: 'dashboard', ...(p.data.mode ? { mode: p.data.mode } : {}) });
+    if (!r.ok) {
+      switch (r.code) {
+        case 'no_channel': return fail(reply, 409, 'no_channel');
+        case 'busy': return fail(reply, 409, 'busy');
+        case 'publisher_unavailable': return fail(reply, 503, 'publisher_unavailable');
+        case 'missing_permissions': return fail(reply, 422, 'bot_missing_permissions', { missing: r.missing ?? [] });
+        case 'channel_unavailable': return fail(reply, 422, 'invalid_channel');
+        default: return fail(reply, 502, 'discord_error');
+      }
+    }
+    return { result: { action: r.action, channelId: r.channelId, messageId: r.messageId, url: `https://discord.com/channels/${a.guildId}/${r.channelId}/${r.messageId}` }, panel: await embassyPanelView(a.guildId) };
+  });
+  /** History of ambassador authorizations: who, which country, the office at approval, how it was approved and by whom, the current state, and when / why it ended. */
+  app.get('/api/guilds/:guildId/embassies/authorizations', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const q = z.object({ state: z.enum(['live', 'revoked', 'all']).optional(), embassyId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).max(10000).optional() }).safeParse(req.query);
+    if (!q.success) return fail(reply, 422, 'validation');
+    const page = await listAuthorizationsPage(db, a.guildId, { state: q.data.state ?? 'all', ...(q.data.embassyId ? { embassyId: q.data.embassyId } : {}), ...(q.data.limit ? { limit: q.data.limit } : {}), ...(q.data.offset ? { offset: q.data.offset } : {}) });
+    const items = await Promise.all(page.rows.map(async (x) => ({
+      id: x.id, embassyId: x.embassyId, discordUserId: x.discordUserId, playerId: x.playerId, countryId: x.countryId, countryName: await countryName(x.countryId), office: x.office, currentOffice: x.currentOffice,
+      method: x.decidedBy === 'system' ? 'automatic' : 'manual', reviewerDiscordId: x.decidedBy === 'system' ? null : x.decidedBy, applicationId: x.applicationId,
+      status: x.status, createdAt: x.createdAt, grantedAt: x.grantedAt, lastVerifiedAt: x.lastVerifiedAt, grantError: x.grantError,
+      check: { result: x.lastCheckResult, reason: x.lastCheckReason, at: x.lifecycleCheckedAt, ineligibleStreak: x.ineligibleStreak, unknownStreak: x.unknownStreak, runKey: x.lastCheckRun },
+      revoked: x.status === 'revoked' ? { at: x.revokedAt, reason: x.revokedReason, by: x.revokedBy === 'system' ? 'system' : null, byDiscordId: x.revokedBy && x.revokedBy !== 'system' ? x.revokedBy : null, state: x.revokedState, cleanup: x.revocationState, cleanupError: x.revocationError, notice: x.revocationNoticeState } : null,
+    })));
+    return { items, total: page.total, canEdit: a.level === 'admin' };
+  });
+  app.post('/api/guilds/:guildId/embassies/authorizations/:authId/revoke', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    const r = await revokeAuthorization(db, { id: (req.params as { authId: string }).authId, guildId: a.guildId, reason: 'admin_revoked', by: a.session.discordUserId, now: clock() });
+    return r.ok ? { ok: true } : fail(reply, r.code === 'NOT_FOUND' ? 404 : 409, r.code.toLowerCase());
+  });
+  app.post('/api/guilds/:guildId/embassies/authorizations/:authId/retry-cleanup', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    return (await requeueRevocation(db, (req.params as { authId: string }).authId, a.guildId, a.session.discordUserId)) ? { ok: true } : fail(reply, 409, 'nothing_to_retry');
+  });
+  /** An administrator's explicit recovery of an embassy whose role / channel is gone (or whose creation stopped): makes ONLY what is missing, then queues the ambassadors' access again. */
+  app.post('/api/guilds/:guildId/embassies/:embassyId/recover', async (req, reply) => {
+    const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
+    if (!deps.embassy) return fail(reply, 503, 'embassy_unavailable');
+    const cur = await getEmbassy(db, a.guildId, (req.params as { embassyId: string }).embassyId); if (!cur) return fail(reply, 404, 'not_found');
+    const r = await ensureEmbassyResources({ db, embassyGateway: deps.embassy.gateway, reviewGateway: deps.reviewGateway ?? noChannelGateway, countryName, now: clock, ...(deps.log ? { log: deps.log } : {}) }, { guildId: a.guildId, countryId: cur.countryId, actor: a.session.discordUserId, recover: true });
+    switch (r.status) {
+      case 'ready': try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ } return { ok: true, createdRole: r.createdRole, createdChannel: r.createdChannel };
+      case 'config_error': return fail(reply, 409, 'embassy_not_configured', { problems: r.problems });
+      case 'conflict': return fail(reply, 409, 'embassy_conflict', { problems: r.problems });
+      case 'inactive': return fail(reply, 409, 'embassy_inactive');
+      case 'attention': return fail(reply, 409, 'embassy_attention', { problems: r.problems });
+      default: return fail(reply, 503, 'discord_unavailable');
+    }
+  });
+
   app.get('/api/guilds/:guildId/applications', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const q = z.object({ type: z.enum(['citizenship', 'embassy']).optional(), status: APPLICATION_STATUS.optional(), limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).max(10000).optional() }).safeParse(req.query);

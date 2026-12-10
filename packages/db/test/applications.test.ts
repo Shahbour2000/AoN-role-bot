@@ -32,11 +32,11 @@ describe('migration 0020 is additive', () => {
     const links = (await db.query('SELECT * FROM account_links ORDER BY id')).rows; const global = (await db.query('SELECT * FROM global_links ORDER BY id')).rows;
     const guilds = (await db.query('SELECT guild_id, name, community_type, language, require_staff_approval FROM guilds ORDER BY guild_id')).rows;
 
-    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual(['0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql']);
+    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual(['0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql']);
     expect((await db.query('SELECT * FROM account_links ORDER BY id')).rows).toEqual(links);
     expect((await db.query('SELECT * FROM global_links ORDER BY id')).rows).toEqual(global);
     expect((await db.query('SELECT guild_id, name, community_type, language, require_staff_approval FROM guilds ORDER BY guild_id')).rows).toEqual(guilds);
-    for (const g of [A, B]) expect(await getApprovalSettings(db, g)).toEqual({ citizenshipApprovalRequired: false, embassyApprovalRequired: false, expiryDays: 7, reviewCategoryId: null, embassyGeneralRoleId: null });
+    for (const g of [A, B]) expect(await getApprovalSettings(db, g)).toEqual({ citizenshipApprovalRequired: false, embassyApprovalRequired: false, expiryDays: 7, reviewCategoryId: null, embassyGeneralRoleId: null, embassyCategoryId: null });
     expect((await db.query('SELECT count(*)::int AS n FROM applications')).rows).toEqual([{ n: 0 }]);
     expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual([]);
   });
@@ -326,7 +326,7 @@ describe('applicant notice and completion', () => {
 describe('approval settings', () => {
   it('default OFF, partial updates, clamped expiry, audited', async () => {
     const db = await world();
-    expect(await getApprovalSettings(db, A)).toEqual({ citizenshipApprovalRequired: false, embassyApprovalRequired: false, expiryDays: 7, reviewCategoryId: null, embassyGeneralRoleId: null });
+    expect(await getApprovalSettings(db, A)).toEqual({ citizenshipApprovalRequired: false, embassyApprovalRequired: false, expiryDays: 7, reviewCategoryId: null, embassyGeneralRoleId: null, embassyCategoryId: null });
     expect(await setApprovalSettings(db, { guildId: A, actor: 'adm', citizenshipApprovalRequired: true })).toMatchObject({ citizenshipApprovalRequired: true, embassyApprovalRequired: false });
     expect(await setApprovalSettings(db, { guildId: A, actor: 'adm', expiryDays: 9999, reviewCategoryId: '123456789012345678' })).toMatchObject({ citizenshipApprovalRequired: true, expiryDays: 60, reviewCategoryId: '123456789012345678' });
     expect(await setApprovalSettings(db, { guildId: A, actor: 'adm', reviewCategoryId: null })).toMatchObject({ reviewCategoryId: null });

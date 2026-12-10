@@ -17,7 +17,7 @@ const mk = (db: Awaited<ReturnType<typeof freshDb>>, over: Partial<Parameters<ty
 describe('migration 0022 (embassy registry) is additive', () => {
   it('upgrading a database that already holds Phase 1/2 data keeps every row; the new tables start empty and nothing changes for existing servers', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'p4-')); cpSync(MIGRATIONS_DIR, dir, { recursive: true });
-    for (const f of readdirSync(dir)) if (/^0022_/.test(f)) rmSync(join(dir, f));
+    for (const f of readdirSync(dir)) if (f >= '0022') rmSync(join(dir, f));
     const pg = new PGlite();
     const run = (c: typeof pg | Parameters<Parameters<typeof pg.transaction>[0]>[0]) => ({ query: async (s: string, p?: unknown[]) => ({ rows: (p === undefined ? (await c.exec(s)).at(-1)?.rows : (await c.query(s, p)).rows) ?? [] }) });
     const db = { ...run(pg), tx: async <T>(fn: (d: never) => Promise<T>) => pg.transaction(async (t) => fn({ ...run(t), tx: async (f: (d: never) => Promise<unknown>) => f(undefined as never) } as never)) } as never as Awaited<ReturnType<typeof freshDb>>;
@@ -31,7 +31,7 @@ describe('migration 0022 (embassy registry) is additive', () => {
     const before = { links: await count('SELECT count(*) AS n FROM account_links'), apps: await count('SELECT count(*) AS n FROM applications'), maps: await count('SELECT count(*) AS n FROM role_mappings'), gl: await count('SELECT count(*) AS n FROM global_links') };
     await migrate(db as never, MIGRATIONS_DIR);                                                               // 0022
     expect({ links: await count('SELECT count(*) AS n FROM account_links'), apps: await count('SELECT count(*) AS n FROM applications'), maps: await count('SELECT count(*) AS n FROM role_mappings'), gl: await count('SELECT count(*) AS n FROM global_links') }).toEqual(before);
-    expect(await getApprovalSettings(db, G)).toEqual({ citizenshipApprovalRequired: true, embassyApprovalRequired: true, expiryDays: 9, reviewCategoryId: null, embassyGeneralRoleId: null });
+    expect(await getApprovalSettings(db, G)).toEqual({ citizenshipApprovalRequired: true, embassyApprovalRequired: true, expiryDays: 9, reviewCategoryId: null, embassyGeneralRoleId: null, embassyCategoryId: null });
     expect(await count('SELECT count(*) AS n FROM embassies')).toBe(0); expect(await count('SELECT count(*) AS n FROM embassy_authorizations')).toBe(0);
     expect(await count(`SELECT count(*) AS n FROM role_mappings WHERE kind='country_party_treasurer'`)).toBe(1);        // the obsolete row is still there ...
     expect(await listRoleMappings(db, G)).toEqual([]);                                                                    // ... but no consumer ever sees it
