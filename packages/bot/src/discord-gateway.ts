@@ -2,9 +2,6 @@ import { DiscordAPIError, PermissionFlagsBits, type Client } from 'discord.js';
 import type { NicknameAccess } from '@aon/core';
 import type { DiscordGateway, MemberRoles } from '@aon/sync';
 
-/** Roles carrying these permissions are never handed out or removed by the bot, even if an admin maps them. */
-const DANGEROUS = PermissionFlagsBits.Administrator | PermissionFlagsBits.ManageGuild | PermissionFlagsBits.ManageRoles;
-
 export class DiscordJsGateway implements DiscordGateway {
   constructor(private readonly client: Client) {}
 
@@ -30,8 +27,9 @@ export class DiscordJsGateway implements DiscordGateway {
     const ok = new Set<string>();
     for (const role of (await guild.roles.fetch()).values()) {
       if (role.id === guild.id || role.managed) continue;                 // @everyone, bot/integration roles
+      // Hierarchy: must be strictly below the bot's top role. A role is NOT excluded for carrying Administrator / Manage Server / Manage Roles (approved policy):
+      // Discord's own hierarchy and the bot's Manage Roles permission are the real authority checks.
       if (role.comparePositionTo(top) >= 0) continue;                      // hierarchy: must be strictly below the bot's top role
-      if (role.permissions.bitfield & DANGEROUS) continue;                 // never hand out admin-like roles
       ok.add(role.id);
     }
     return ok;

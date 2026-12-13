@@ -37,7 +37,11 @@ beyond 9999.
 from the dashboard; an administrator can requeue).
 
 - Channel topic carries a hidden marker `aon-app:<application id>`. If the bot crashes after creating a channel but before saving its id, the next
-  pass **adopts** the channel by its marker instead of creating a second one.
+  pass **adopts** the channel by its marker instead of creating a second one. Before every Discord call the worker records its **intent**
+  (`channel_creating_since`); after an ambiguous failure (network error, timeout, 5xx) the next attempt waits 2 minutes from that intent and looks for the marked
+  channel first. A rejection Discord reports outright (rate limit, missing permission, unknown target) withdraws the intent of the attempt that recorded it.
+- **Several instances (Phase 6.1):** the create / delete / health-check work is *claimed* (lease 5 min + fence); see `docs/CONCURRENCY.md`. A second channel with the
+  same marker (the narrow window described there) is logged and left alone, never deleted automatically.
 - If the application is decided while the channel is still being created, the channel is deleted right away and its id is never stored.
 - An open channel or message deleted by hand is recreated while the application is pending. A health check that cannot reach Discord changes nothing.
 - Failures back off (30 s, 2 min, 10 min, 30 min, 2 h) and honour Discord's `Retry-After`. A rate limit pauses only that server for the pass.
@@ -53,13 +57,47 @@ applicant are always re-read from the database.
 ## Applicant notice (DM)
 
 Queued in the same statement as the decision (`notice_state = pending`). Closed DMs are recorded as `failed` and shown to reviewers; they never block
-the decision, the channel cleanup or the completion. Temporary errors retry 3 times.
+the decision, the channel cleanup or the completion. Temporary errors that the sending worker itself observed retry 3 times.
+
+**Several instances (Phase 6.1).** The notice is claimed (lease 2 min + fence), so two instances never send the same DM. The intent (`notice_sending_since`)
+is written before the request. If a claim is found expired with the intent still set, the previous worker stopped while the request may have been in flight;
+whether the DM arrived cannot be known, so it is **never resent automatically**: the notice becomes `failed` with `notice_error = interrupted_unconfirmed`
+and an `application_events` row `notice_unconfirmed`. Reviewers see it in the dashboard with a warning and a retry button.
+
+### Manual retry of an unconfirmed notice
+
+Only an `interrupted_unconfirmed` notice can be retried; a closed-DM failure is a definite failure and is not offered. The administrator must acknowledge that **the
+original message may already have been delivered and a retry may send the applicant a duplicate** (a confirmation dialog in the dashboard; the API requires it too).
+
+`POST /api/guilds/:guildId/applications/:applicationId/retry-notice` with the body `{ "acknowledgeDuplicate": true }` (nothing else is accepted).
+
+| Response | Meaning |
+|---|---|
+| `200 { ok, requested: true, notice: "pending" }` | the notice was requeued; the worker delivers it once (claimed like any notice) |
+| `200 { ok, requested: false, notice: "pending" }` | it was already requeued (a second click or a simultaneous request): nothing changed, no second audit entry |
+| `409 not_retryable` | the notice is not an unconfirmed one |
+| `404 not_found` | no such application **in that server** |
+| `422 duplicate_warning_required` | the acknowledgement is missing or the body is not exactly as above |
+| `401` / `403` | not logged in / no dashboard access to that server |
+
+**Permission:** the same as the other application retries (`write: true`): a dashboard-authorised member of **that** server, i.e. the owner / Administrator /
+Manage Server, or a holder of a trusted bot-administrator role of that server. It is not restricted to Manage Server and no separate permission exists for it. It is
+scoped to the server in the URL and the session's access to it; an administrator of another server cannot reach it, and the row lookup also requires the
+server id, so a wrong-server URL returns 404.
+
+**Audit and history:** the row lock serializes simultaneous requests (exactly one is applied). An `application_events` row `notice_manual_retry` records the
+actor, the time, the previous attempts and error, and the warning. `application_events` is append-only (a trigger forbids updates and deletes), so the original
+`notice_unconfirmed` event and every later attempt remain. A worker never retries such a notice by itself, however often it runs.
 
 ## Completion after approval
 
 Approval and its type specific work (citizenship: create the server link and sync roles; embassy: grant ambassador access) are separate steps. An
 approved application stays "awaiting completion" until its registered, **idempotent** completer reports success, so a crash between the decision
 and the grant is repaired on the next pass. Phase 1 registers no completers; approved rows simply wait.
+
+**Several instances (Phase 6.1).** Completion is claimed (lease 10 min + fence): two instances do not run the same completion at the same time. A completer that is
+still running when its lease expires may run a second time elsewhere (completers are idempotent by contract); only the holder of the current fence can record the
+result, so the history shows one `completed`.
 
 ## Phase 2: citizenship approval (what is wired now)
 
@@ -99,7 +137,8 @@ remove; they can still unlink from a server where they are linked, or an adminis
 
 ## Wiring notes
 
-`reconcileApplications(deps)` should run at startup and about once a minute, `sweepAllOrphans(deps)` about once an hour. The Discord side is the
+`reconcileApplications(deps)` should run at startup and about once a minute, `sweepAllOrphans(deps)` about once an hour. Any number of instances may run them against
+one database (Phase 6.1); `deps.instanceId` only names the instance in lease records, ownership is decided by the fence. The Discord side is the
 `ReviewGateway` port (`packages/sync/src/application-ports.ts`); the discord.js adapter, the review message, the buttons and the dashboard queue
 arrive with Phase 2. The bot's invite permissions will gain Manage Channels then; servers that have not re-granted it fall back to dashboard-only
 decisions (`missing_permission` is stored on the application).

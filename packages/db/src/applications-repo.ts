@@ -11,22 +11,43 @@ export interface Application {
   channelState: ChannelState; reviewChannelId: string | null; reviewMessageId: string | null; channelAttempts: number; channelNextAttemptAt: Date | null; channelError: string | null;
   noticeState: NoticeState; noticeAttempts: number;
   completedAt: Date | null; completionAttempts: number; completionError: string | null;
+  /** Phase 6.1 claims: the fence this row was claimed with (0 = never claimed) and the "I am about to call Discord" intent records. */
+  channelFence: number; channelCreatingSince: Date | null; noticeFence: number; noticeSendingSince: Date | null; noticeError: string | null; completionFence: number;
 }
 interface Row {
   id: string; guild_id: string; type: ApplicationType; seq: number; status: ApplicationStatus; applicant_discord_id: string; player_id: string; player_username: string | null;
   subject: string; payload: Record<string, unknown>; created_at: Date; expires_at: Date; decided_at: Date | null; decided_by: string | null; decision_reason: string | null; reopened_from: string | null;
   channel_state: ChannelState; review_channel_id: string | null; review_message_id: string | null; channel_attempts: number; channel_next_attempt_at: Date | null; channel_error: string | null;
   notice_state: NoticeState; notice_attempts: number; completed_at: Date | null; completion_attempts: number; completion_error: string | null;
+  channel_fence?: string | number; channel_creating_since?: Date | null; notice_fence?: string | number; notice_sending_since?: Date | null; notice_error?: string | null; completion_fence?: string | number;
+  channel_lease_expires_at?: Date | null; notice_lease_expires_at?: Date | null; completion_lease_expires_at?: Date | null;
 }
 const map = (r: Row): Application => ({
   id: r.id, guildId: r.guild_id, type: r.type, seq: r.seq, status: r.status, applicantDiscordId: r.applicant_discord_id, playerId: r.player_id, playerUsername: r.player_username,
   subject: r.subject, payload: r.payload ?? {}, createdAt: r.created_at, expiresAt: r.expires_at, decidedAt: r.decided_at, decidedBy: r.decided_by, decisionReason: r.decision_reason, reopenedFrom: r.reopened_from,
   channelState: r.channel_state, reviewChannelId: r.review_channel_id, reviewMessageId: r.review_message_id, channelAttempts: r.channel_attempts, channelNextAttemptAt: r.channel_next_attempt_at, channelError: r.channel_error,
   noticeState: r.notice_state, noticeAttempts: r.notice_attempts, completedAt: r.completed_at, completionAttempts: r.completion_attempts, completionError: r.completion_error,
+  channelFence: Number(r.channel_fence ?? 0), channelCreatingSince: r.channel_creating_since ?? null, noticeFence: Number(r.notice_fence ?? 0), noticeSendingSince: r.notice_sending_since ?? null,
+  noticeError: r.notice_error ?? null, completionFence: Number(r.completion_fence ?? 0),
 });
 const isUnique = (e: unknown) => /unique|duplicate/i.test(e instanceof Error ? e.message : '');
 const isUuid = (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 const clip = (s: string | undefined | null, n: number): string | null => (s ? s.slice(0, n) : null);
+
+/**
+ * Phase 6.1: a background worker's result writes MUST carry the fence of the claim it holds (a `number`); the type makes omitting it a compile error.
+ * `ADMIN_UNFENCED` is the one explicit way around it, for administrator / recovery / test paths that never held a claim. Even then the write is refused
+ * while another worker holds a LIVE lease on the row, so it can never override a working holder.
+ */
+export const ADMIN_UNFENCED = 'admin-unfenced' as const;
+export type Fence = number | typeof ADMIN_UNFENCED;
+const fenceArg = (f: Fence): number | null => (f === ADMIN_UNFENCED ? null : f);
+/** SQL guards: the fence matches, or (unfenced path) nobody holds a live lease. `$n` is the parameter carrying `fenceArg(...)`. */
+const CHANNEL_OK = (n: number) => `(channel_fence=$${n}::bigint OR ($${n}::bigint IS NULL AND (channel_lease_expires_at IS NULL OR channel_lease_expires_at <= now())))`;
+const NOTICE_OK = (n: number) => `(notice_fence=$${n}::bigint OR ($${n}::bigint IS NULL AND (notice_lease_expires_at IS NULL OR notice_lease_expires_at <= now())))`;
+const COMPLETION_OK = (n: number) => `(completion_fence=$${n}::bigint OR ($${n}::bigint IS NULL AND (completion_lease_expires_at IS NULL OR completion_lease_expires_at <= now())))`;
+const rowFenceOk = (held: string | number | undefined, lease: Date | null | undefined, f: Fence): boolean =>
+  f === ADMIN_UNFENCED ? !lease || lease.getTime() <= Date.now() : Number(held ?? 0) === f;
 
 async function event(t: Db, app: { id: string; guildId: string }, action: string, actor: string | null, details: Record<string, unknown> = {}): Promise<void> {
   await t.query('INSERT INTO application_events (application_id, guild_id, action, actor, details) VALUES ($1,$2,$3,$4,$5)', [app.id, app.guildId, action, actor, JSON.stringify(details)]);
@@ -216,32 +237,36 @@ export async function listChannelWork(db: Db, now: Date, limit = 25): Promise<Ap
 export async function listChannelHealthChecks(db: Db, now: Date, limit = 25): Promise<Application[]> {
   return (await db.query<Row>(`SELECT * FROM applications WHERE status='pending' AND channel_state='open' AND (channel_next_attempt_at IS NULL OR channel_next_attempt_at <= $1) ORDER BY created_at LIMIT $2`, [now, limit])).rows.map(map);
 }
-/** Saves the channel id. False when the application was decided meanwhile: the caller must delete the channel it just made. */
+/**
+ * ADOPTION / RECOVERY path (orphan sweep, tests): saves the id of a channel found by its marker. It holds no claim and so is refused while another worker has a
+ * live channel lease on the row. A claimed worker uses `recordChannelCreatedFenced`. False when the application was decided meanwhile or a worker owns the row.
+ */
 export async function recordChannelCreated(db: Db, id: string, channelId: string): Promise<boolean> {
-  return (await db.query(`UPDATE applications SET review_channel_id=$2, channel_state='open', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, updated_at=now() WHERE id=$1 AND status='pending' AND channel_state='pending_create' RETURNING id`, [id, channelId])).rows.length > 0;
+  return (await db.query(`UPDATE applications SET review_channel_id=$2, channel_state='open', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND status='pending' AND channel_state='pending_create' AND ${CHANNEL_OK(3)} RETURNING id`, [id, channelId, null])).rows.length > 0;
 }
-export async function recordMessagePosted(db: Db, id: string, messageId: string): Promise<void> {
-  await db.query('UPDATE applications SET review_message_id=$2, updated_at=now() WHERE id=$1', [id, messageId]);
+export async function recordMessagePosted(db: Db, id: string, messageId: string, fence: Fence): Promise<void> {
+  await db.query(`UPDATE applications SET review_message_id=$2, updated_at=now() WHERE id=$1 AND ${CHANNEL_OK(3)}`, [id, messageId, fenceArg(fence)]);
 }
-export async function scheduleChannelCheck(db: Db, id: string, at: Date): Promise<void> {
-  await db.query(`UPDATE applications SET channel_next_attempt_at=$2 WHERE id=$1 AND channel_state='open'`, [id, at]);
+export async function scheduleChannelCheck(db: Db, id: string, at: Date, fence: Fence): Promise<void> {
+  await db.query(`UPDATE applications SET channel_next_attempt_at=$2 WHERE id=$1 AND channel_state='open' AND ${CHANNEL_OK(3)}`, [id, at, fenceArg(fence)]);
 }
-export async function recordChannelDeleted(db: Db, id: string): Promise<void> {
+export async function recordChannelDeleted(db: Db, id: string, fence: Fence): Promise<void> {
   await db.tx(async (t) => {
-    const { rows } = await t.query<Row>(`UPDATE applications SET channel_state='deleted', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, updated_at=now() WHERE id=$1 AND channel_state IN ('pending_delete','pending_create','failed') RETURNING *`, [id]);
+    const { rows } = await t.query<Row>(`UPDATE applications SET channel_state='deleted', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND channel_state IN ('pending_delete','pending_create','failed') AND ${CHANNEL_OK(2)} RETURNING *`, [id, fenceArg(fence)]);
     if (rows[0]) await event(t, map(rows[0]), 'channel_deleted', null);
   });
 }
 /** The review channel is not wanted after all (e.g. the server cannot create channels): the row keeps working from the dashboard. */
-export async function recordChannelNotNeeded(db: Db, id: string): Promise<void> {
-  await db.query(`UPDATE applications SET channel_state='none', channel_attempts=0, channel_next_attempt_at=NULL, updated_at=now() WHERE id=$1 AND channel_state='pending_create'`, [id]);
+export async function recordChannelNotNeeded(db: Db, id: string, fence: Fence): Promise<void> {
+  await db.query(`UPDATE applications SET channel_state='none', channel_attempts=0, channel_next_attempt_at=NULL, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND channel_state='pending_create' AND ${CHANNEL_OK(2)}`, [id, fenceArg(fence)]);
 }
 /** Failed channel work: back-off, then `failed` after the attempt limit (dashboard-only decisions continue; an administrator can retry). */
-export async function recordChannelFailure(db: Db, id: string, o: { error: string; now?: Date; retryAfterMs?: number; permanent?: boolean }): Promise<'retry' | 'failed'> {
+export async function recordChannelFailure(db: Db, id: string, o: { error: string; now?: Date; retryAfterMs?: number; permanent?: boolean; fence: Fence }): Promise<'retry' | 'failed' | 'stale'> {
   const now = o.now ?? new Date();
   return db.tx(async (t) => {
     const r = (await t.query<Row>('SELECT * FROM applications WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!r) return 'failed';
+    if (!rowFenceOk(r.channel_fence, r.channel_lease_expires_at, o.fence)) return 'stale';       // another worker owns this row now: its state is not ours to change
     const attempts = r.channel_attempts + 1;
     const dead = o.permanent === true || attempts >= APPLICATION_RULES.maxChannelAttempts;
     const wait = Math.max(o.retryAfterMs ?? 0, channelBackoffMs(attempts));
@@ -263,9 +288,9 @@ export async function requeueChannel(db: Db, id: string, guildId: string, actor:
   });
 }
 /** The channel (or its message) was deleted by hand while the application is still open: recreate it. The row, not the channel, is the truth. */
-export async function markChannelMissing(db: Db, id: string): Promise<void> {
+export async function markChannelMissing(db: Db, id: string, fence: Fence): Promise<void> {
   await db.tx(async (t) => {
-    const { rows } = await t.query<Row>(`UPDATE applications SET channel_state='pending_create', review_channel_id=NULL, review_message_id=NULL, channel_next_attempt_at=NULL, updated_at=now() WHERE id=$1 AND status='pending' AND channel_state='open' RETURNING *`, [id]);
+    const { rows } = await t.query<Row>(`UPDATE applications SET channel_state='pending_create', review_channel_id=NULL, review_message_id=NULL, channel_next_attempt_at=NULL, updated_at=now() WHERE id=$1 AND status='pending' AND channel_state='open' AND ${CHANNEL_OK(2)} RETURNING *`, [id, fenceArg(fence)]);
     if (rows[0]) await event(t, map(rows[0]), 'channel_missing', null);
   });
 }
@@ -275,13 +300,14 @@ export async function markChannelMissing(db: Db, id: string): Promise<void> {
 export async function listNoticesDue(db: Db, limit = 25): Promise<Application[]> {
   return (await db.query<Row>(`SELECT * FROM applications WHERE notice_state='pending' ORDER BY decided_at LIMIT $1`, [limit])).rows.map(map);
 }
-export async function recordNotice(db: Db, id: string, result: 'sent' | 'blocked' | 'retry'): Promise<NoticeState> {
+export async function recordNotice(db: Db, id: string, result: 'sent' | 'blocked' | 'retry', fence: Fence): Promise<NoticeState> {
   return db.tx(async (t) => {
     const r = (await t.query<Row>('SELECT * FROM applications WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!r) return 'none';
+    if (!rowFenceOk(r.notice_fence, r.notice_lease_expires_at, fence)) return r.notice_state;     // a newer claim owns the row; nothing is overwritten
     const attempts = r.notice_attempts + 1;
     const next: NoticeState = result === 'sent' ? 'sent' : result === 'blocked' || attempts >= APPLICATION_RULES.maxNoticeAttempts ? 'failed' : 'pending';
-    await t.query('UPDATE applications SET notice_state=$2, notice_attempts=$3, updated_at=now() WHERE id=$1', [id, next, attempts]);
+    await t.query('UPDATE applications SET notice_state=$2, notice_attempts=$3, notice_sending_since=NULL, notice_lease_expires_at=NULL, notice_lease_owner=NULL, updated_at=now() WHERE id=$1', [id, next, attempts]);
     await event(t, map(r), next === 'sent' ? 'notice_sent' : next === 'failed' ? 'notice_failed' : 'notice_retry', null, { result });
     return next;
   });
@@ -305,18 +331,139 @@ export async function requeueCompletion(db: Db, id: string, guildId: string, act
   });
 }
 /** `permanent`: the failure can never succeed by waiting (e.g. the applicant is no longer eligible): stop retrying; an administrator can still requeue it. */
-export async function recordCompletion(db: Db, id: string, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date }): Promise<void> {
+export async function recordCompletion(db: Db, id: string, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date; fence: Fence }): Promise<boolean> {
   const now = o.now ?? new Date();
-  await db.tx(async (t) => {
+  return db.tx(async (t) => {
     const r = (await t.query<Row>(`SELECT * FROM applications WHERE id=$1 AND status='approved' FOR UPDATE`, [id])).rows[0];
-    if (!r) return;
-    if (o.ok) await t.query('UPDATE applications SET completed_at=$2, completion_error=NULL, updated_at=$2 WHERE id=$1 AND completed_at IS NULL', [id, now]);
-    else await t.query(`UPDATE applications SET completion_attempts=CASE WHEN $4::boolean THEN 99 ELSE completion_attempts+1 END, completion_error=$2, completion_next_attempt_at=$3::timestamptz + ((completion_attempts + 1) * interval '2 minutes'), updated_at=$3 WHERE id=$1`, [id, clip(o.error, 300), now, !!o.permanent]);
+    if (!r) return false;
+    if (!rowFenceOk(r.completion_fence, r.completion_lease_expires_at, o.fence)) return false;     // a stale worker cannot record a result
+    if (o.ok) await t.query('UPDATE applications SET completed_at=$2, completion_error=NULL, completion_lease_expires_at=NULL, completion_lease_owner=NULL, updated_at=$2 WHERE id=$1 AND completed_at IS NULL', [id, now]);
+    else await t.query(`UPDATE applications SET completion_lease_expires_at=NULL, completion_lease_owner=NULL, completion_attempts=CASE WHEN $4::boolean THEN 99 ELSE completion_attempts+1 END, completion_error=$2, completion_next_attempt_at=$3::timestamptz + ((completion_attempts + 1) * interval '2 minutes'), updated_at=$3 WHERE id=$1`, [id, clip(o.error, 300), now, !!o.permanent]);
     await event(t, map(r), o.ok ? 'completed' : 'completion_failed', null, o.ok ? {} : { error: clip(o.error, 300) });
+    return true;
   });
 }
 
 /** Servers that have any channel still to be cleaned up or any open application: where an orphan sweep is worth its Discord calls. */
 export async function guildsWithApplicationActivity(db: Db, since: Date): Promise<string[]> {
   return (await db.query<{ guild_id: string }>(`SELECT DISTINCT guild_id FROM applications WHERE channel_state <> 'none' AND (status='pending' OR channel_state <> 'deleted' OR created_at >= $1)`, [since])).rows.map((r) => r.guild_id);
+}
+
+
+// ================================================================ Phase 6.1: multi-instance claims
+//
+// One atomic UPDATE claims a row: the lease owner and expiry are set and the fence is incremented in the same statement, and `FOR UPDATE SKIP LOCKED`
+// makes concurrent claimers receive DISJOINT rows. Every result write of the worker carries the fence it was claimed with (the writers above require it), so
+// a worker whose lease was taken over (slow, paused, partitioned) can no longer change the row. Lease time comes from the DATABASE clock unless a test passes
+// `now`, so instances whose clocks differ cannot disagree about who owns a row. Fencing protects database state only: it cannot cancel a Discord request
+// that is already in flight (see docs/CONCURRENCY.md for what each operation does in that case).
+
+export const CHANNEL_LEASE_MS = 5 * 60_000;
+export const NOTICE_LEASE_MS = 2 * 60_000;
+export const COMPLETION_LEASE_MS = 10 * 60_000;
+/** After an interrupted creation attempt the next holder waits this long from the recorded intent before it creates another channel. NOT proof that the earlier request ended: marker evidence is what prevents duplicates. */
+export const CHANNEL_SETTLE_MS = 2 * 60_000;
+
+export interface Claimed { app: Application; fence: number }
+const claimed = (r: Row, fence: 'channel_fence' | 'notice_fence' | 'completion_fence'): Claimed => ({ app: map(r), fence: Number(r[fence] ?? 0) });
+
+/**
+ * Shared claim statement. `picked` selects and row-locks the due rows (`SKIP LOCKED`: concurrent claimers get disjoint rows), `upd` sets lease + fence in the same
+ * statement, and the result is returned in queue order (an UPDATE's RETURNING order is otherwise unspecified).
+ */
+async function claimBatch(db: Db, p: 'channel' | 'notice' | 'completion', where: string, order: string, o: { owner: string; limit?: number; leaseMs: number; now?: Date }, extra: unknown[] = []): Promise<Claimed[]> {
+  const rows = (await db.query<Row>(
+    `WITH c AS (SELECT COALESCE($1::timestamptz, now()) AS t),
+     picked AS (SELECT x.id FROM applications x, c WHERE ${where} AND (x.${p}_lease_expires_at IS NULL OR x.${p}_lease_expires_at <= c.t) ORDER BY ${order} LIMIT $4 FOR UPDATE OF x SKIP LOCKED),
+     ord AS (SELECT id, row_number() OVER () AS n FROM picked),
+     upd AS (UPDATE applications a SET ${p}_lease_owner=$2, ${p}_lease_expires_at=(SELECT t FROM c) + ($3::int * interval '1 millisecond'), ${p}_fence=a.${p}_fence+1
+             FROM ord WHERE a.id=ord.id RETURNING a.*, ord.n)
+     SELECT * FROM upd ORDER BY n`, [o.now ?? null, o.owner, o.leaseMs, o.limit ?? 25, ...extra])).rows;
+  return rows.map((r) => claimed(r, `${p}_fence` as 'channel_fence'));
+}
+
+/** Review-channel work: create, delete and the health check of open channels. Disjoint across concurrent callers; expired leases are taken over. `kind`: only create/delete work (`work`), only health checks of open channels (`check`), or both. */
+export async function claimChannelWork(db: Db, o: { owner: string; limit?: number; leaseMs?: number; now?: Date; kind?: 'work' | 'check' }): Promise<Claimed[]> {
+  return claimBatch(db, 'channel',
+    `(($5::text IS DISTINCT FROM 'check' AND x.channel_state IN ('pending_create','pending_delete')) OR ($5::text IS DISTINCT FROM 'work' AND x.status='pending' AND x.channel_state='open')) AND (x.channel_next_attempt_at IS NULL OR x.channel_next_attempt_at <= c.t)`,
+    'x.created_at, x.ctid', { ...o, leaseMs: o.leaseMs ?? CHANNEL_LEASE_MS }, [o.kind ?? null]);
+}
+/** One specific row (callers that name an application). Null when somebody else holds a live lease or the row has no channel work. */
+export async function claimChannelWorkById(db: Db, id: string, o: { owner: string; leaseMs?: number; now?: Date }): Promise<Claimed | null> {
+  const r = (await db.query<Row>(
+    `WITH c AS (SELECT COALESCE($1::timestamptz, now()) AS t)
+     UPDATE applications a SET channel_lease_owner=$2, channel_lease_expires_at=(SELECT t FROM c) + ($3::int * interval '1 millisecond'), channel_fence=a.channel_fence+1
+     WHERE a.id=$4 AND a.channel_state IN ('pending_create','pending_delete','open') AND (a.channel_lease_expires_at IS NULL OR a.channel_lease_expires_at <= (SELECT t FROM c)) RETURNING a.*`,
+    [o.now ?? null, o.owner, o.leaseMs ?? CHANNEL_LEASE_MS, id])).rows[0];
+  return r ? claimed(r, 'channel_fence') : null;
+}
+export async function releaseChannelClaim(db: Db, id: string, fence: number): Promise<void> {
+  await db.query('UPDATE applications SET channel_lease_expires_at=NULL, channel_lease_owner=NULL WHERE id=$1 AND channel_fence=$2', [id, fence]);
+}
+/** Records the INTENT to create a channel, before the Discord call. False = the claim was lost: do not call Discord. Keeps the first intent time of an unfinished attempt. */
+export async function markChannelCreating(db: Db, id: string, fence: number, now?: Date): Promise<boolean> {
+  return (await db.query(`UPDATE applications SET channel_creating_since=COALESCE(channel_creating_since, COALESCE($3::timestamptz, now())), updated_at=now() WHERE id=$1 AND channel_fence=$2 AND channel_state='pending_create' AND status='pending' RETURNING id`, [id, fence, now ?? null])).rows.length > 0;
+}
+/** Fenced `recordChannelCreated`: says WHY it did not record: `decided` (the application ended meanwhile) or `stale` (another worker owns the row now). */
+export async function recordChannelCreatedFenced(db: Db, id: string, channelId: string, fence: number): Promise<'ok' | 'decided' | 'stale'> {
+  const ok = (await db.query(`UPDATE applications SET review_channel_id=$2, channel_state='open', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND channel_fence=$3 AND status='pending' AND channel_state='pending_create' RETURNING id`, [id, channelId, fence])).rows.length > 0;
+  if (ok) return 'ok';
+  const r = (await db.query<{ channel_fence: string | number }>('SELECT channel_fence FROM applications WHERE id=$1', [id])).rows[0];
+  return r && Number(r.channel_fence) !== fence ? 'stale' : 'decided';
+}
+
+/** Applicant notices (DMs). A row whose previous attempt was interrupted carries `noticeSendingSince`: the caller must NOT send again (docs/CONCURRENCY.md). */
+export async function claimNotices(db: Db, o: { owner: string; limit?: number; leaseMs?: number; now?: Date }): Promise<Claimed[]> {
+  return claimBatch(db, 'notice', `x.notice_state='pending'`, 'x.decided_at, x.ctid', { ...o, leaseMs: o.leaseMs ?? NOTICE_LEASE_MS });
+}
+/** Intent record before the DM request. False = the claim was lost: do not call Discord. */
+export async function markNoticeSending(db: Db, id: string, fence: number, now?: Date): Promise<boolean> {
+  return (await db.query(`UPDATE applications SET notice_sending_since=COALESCE($3::timestamptz, now()), updated_at=now() WHERE id=$1 AND notice_fence=$2 AND notice_state='pending' RETURNING id`, [id, fence, now ?? null])).rows.length > 0;
+}
+/** The previous holder disappeared with the DM request possibly in flight: whether it arrived cannot be known, so it is NOT sent again. Shown to reviewers as a failed notice with an explicit manual retry. */
+export async function recordNoticeUnconfirmed(db: Db, id: string, fence: number): Promise<boolean> {
+  return db.tx(async (t) => {
+    const { rows } = await t.query<Row>(`UPDATE applications SET notice_state='failed', notice_error='interrupted_unconfirmed', notice_sending_since=NULL, notice_lease_expires_at=NULL, notice_lease_owner=NULL, updated_at=now() WHERE id=$1 AND notice_fence=$2 AND notice_state='pending' RETURNING *`, [id, fence]);
+    if (!rows[0]) return false;
+    await event(t, map(rows[0]), 'notice_unconfirmed', null, { reason: 'previous worker stopped while the message was being sent; not repeated automatically' });
+    return true;
+  });
+}
+export async function releaseNoticeClaim(db: Db, id: string, fence: number): Promise<void> {
+  await db.query('UPDATE applications SET notice_lease_expires_at=NULL, notice_lease_owner=NULL WHERE id=$1 AND notice_fence=$2', [id, fence]);
+}
+export type NoticeRetryResult = { ok: true; application: Application } | { ok: false; code: 'NOT_FOUND' | 'NOT_UNCONFIRMED' | 'ALREADY_PENDING' };
+/**
+ * Administrator's explicit retry of a notice whose delivery is UNCONFIRMED (the original DM may already have arrived). Never called by a worker.
+ * Idempotent and serialized by the row lock: a second request finds the notice already pending (or settled) and changes nothing. The original
+ * `notice_unconfirmed` event and every later attempt stay in the history; this adds `notice_manual_retry` with who asked, when, and what it replaced.
+ */
+export async function requeueUnconfirmedNotice(db: Db, id: string, guildId: string, actor: string, now: Date = new Date()): Promise<NoticeRetryResult> {
+  return db.tx(async (t) => {
+    const r = (await t.query<Row>('SELECT * FROM applications WHERE id=$1 AND guild_id=$2 FOR UPDATE', [id, guildId])).rows[0];
+    if (!r) return { ok: false, code: 'NOT_FOUND' } as const;
+    if (r.notice_state === 'pending') return { ok: false, code: 'ALREADY_PENDING' } as const;
+    if (r.notice_state !== 'failed' || r.notice_error !== 'interrupted_unconfirmed') return { ok: false, code: 'NOT_UNCONFIRMED' } as const;
+    const up = (await t.query<Row>(`UPDATE applications SET notice_state='pending', notice_attempts=0, notice_error=NULL, notice_sending_since=NULL, updated_at=$2 WHERE id=$1 RETURNING *`, [id, now])).rows[0]!;
+    await event(t, map(r), 'notice_manual_retry', actor, { at: now.toISOString(), previousAttempts: r.notice_attempts, previousError: r.notice_error, warning: 'the original message may already have been delivered' });
+    return { ok: true, application: map(up) } as const;
+  });
+}
+
+/** Completion of approved applications. The completers are idempotent by contract; the claim prevents two workers running one at the same time and the fence prevents a stale one from recording a result. */
+export async function claimCompletions(db: Db, o: { owner: string; limit?: number; leaseMs?: number; now?: Date }): Promise<Claimed[]> {
+  return claimBatch(db, 'completion', `x.status='approved' AND x.completed_at IS NULL AND x.completion_attempts < $5 AND (x.completion_next_attempt_at IS NULL OR x.completion_next_attempt_at <= c.t)`,
+    'x.decided_at, x.ctid', { ...o, leaseMs: o.leaseMs ?? COMPLETION_LEASE_MS }, [APPLICATION_RULES.maxChannelAttempts]);
+}
+export async function releaseCompletionClaim(db: Db, id: string, fence: number): Promise<void> {
+  await db.query('UPDATE applications SET completion_lease_expires_at=NULL, completion_lease_owner=NULL WHERE id=$1 AND completion_fence=$2', [id, fence]);
+}
+
+/** Try again later without counting a failed attempt (e.g. waiting for an interrupted creation attempt to settle). Fenced: a stale worker cannot reschedule. */
+export async function deferChannelWork(db: Db, id: string, at: Date, fence: number): Promise<void> {
+  await db.query('UPDATE applications SET channel_next_attempt_at=$2 WHERE id=$1 AND channel_fence=$3', [id, at, fence]);
+}
+/** The Discord request was REJECTED outright (429, missing permission, unknown target): nothing was created, so the intent does not need to make the next attempt wait. Fenced. */
+export async function clearChannelIntent(db: Db, id: string, fence: number): Promise<void> {
+  await db.query('UPDATE applications SET channel_creating_since=NULL WHERE id=$1 AND channel_fence=$2', [id, fence]);
 }

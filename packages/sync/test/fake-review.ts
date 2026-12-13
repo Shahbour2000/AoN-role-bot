@@ -10,7 +10,7 @@ export class FakeReview implements ReviewGateway {
   /** Queued errors per operation: each call consumes one. */
   errors: Record<string, GatewayError[]> = {};
   calls: string[] = [];
-  hook: { onCreate?: () => Promise<void> } = {};
+  hook: { onCreate?: () => Promise<void>; onDm?: () => Promise<void> } = {};
   private maybeFail(op: string) { const e = this.errors[op]?.shift(); if (e) throw e; }
   async missingPermissions() { this.calls.push('perms'); return this.missing; }
   async reviewerRoleIds() { return this.managerRoles; }
@@ -35,6 +35,7 @@ export class FakeReview implements ReviewGateway {
   }
   async messageExists(channelId: string, id: string) { return this.channels.get(channelId)?.messages.has(id) ?? false; }
   async sendDirectMessage(_u: string, notice: ApplicationNotice) {
+    if (this.hook.onDm) await this.hook.onDm();
     if (this.dmMode === 'error') throw new GatewayError('transient', 'discord 500');
     if (this.dmMode === 'sent') this.dms.push(notice);    // a blocked DM is not delivered
     return this.dmMode;

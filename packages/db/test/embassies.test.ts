@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  authorizeAmbassador, createApplication, createEmbassy, deleteEmbassy, ensureGuild, forceLink, getApprovalSettings, getEmbassyByCountry, getLiveAuthorization, listAuthorizations, listEmbassies, listPendingGrants,
+  ADMIN_UNFENCED,  authorizeAmbassador, createApplication, createEmbassy, deleteEmbassy, ensureGuild, forceLink, getApprovalSettings, getEmbassyByCountry, getLiveAuthorization, listAuthorizations, listEmbassies, listPendingGrants,
   listRoleMappings, migrate, recordCompletion, recordGrant, requeueGrant, setApprovalSettings, setEmbassyGeneralRole, updateEmbassy, updateGuildSettings,
 } from '../src/index.js';
 import { MIGRATIONS_DIR, freshDb } from './helpers.js';
@@ -97,7 +97,7 @@ describe('ambassador authorizations', () => {
     const db = await world(); await setApprovalSettings(db, { guildId: G, actor: null, embassyApprovalRequired: true });
     const r = await createApplication(db, { guildId: G, type: 'embassy', applicantDiscordId: '1', playerId: 'p1', subject: 'pl' }); if (!r.ok) throw new Error(r.code);
     await db.query(`UPDATE applications SET status='approved', decided_by='rev', decided_at=now() WHERE id=$1`, [r.application.id]);
-    await recordCompletion(db, r.application.id, { ok: false, error: 'not_eligible', permanent: true });
+    await recordCompletion(db, r.application.id, { ok: false, error: 'not_eligible', permanent: true, fence: ADMIN_UNFENCED });
     const { listAwaitingCompletion, requeueCompletion } = await import('../src/index.js');
     expect(await listAwaitingCompletion(db, 10, new Date(Date.now() + 86_400_000))).toHaveLength(0);
     expect(await requeueCompletion(db, r.application.id, G, 'adm')).toBe(true); expect(await listAwaitingCompletion(db, 10, new Date(Date.now() + 86_400_000))).toHaveLength(1);

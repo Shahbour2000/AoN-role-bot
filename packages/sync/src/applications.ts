@@ -8,10 +8,12 @@
  * Nothing here ever throws to its caller: every failure is recorded on the row with a back-off.
  */
 import { REVIEW_CHANNEL_PERMISSIONS, applicationChannelName, channelMarker, type ApplicationType } from '@aon/core';
+import { randomUUID } from 'node:crypto';
 import {
-  expireDueApplications, getApplication, guildsWithApplicationActivity, getEmbassyReviewTemplate, listAdminRoles, listAwaitingCompletion, listChannelHealthChecks, listChannelWork, listNoticesDue,
-  markChannelMissing, recordChannelCreated, recordChannelDeleted, recordChannelFailure, recordCompletion, recordMessagePosted, recordNotice, scheduleChannelCheck,
-  type Application, type Db,
+  ADMIN_UNFENCED, CHANNEL_SETTLE_MS, claimChannelWork, claimChannelWorkById, claimCompletions, claimNotices, clearChannelIntent, deferChannelWork, expireDueApplications, getApplication, guildsWithApplicationActivity,
+  getEmbassyReviewTemplate, listAdminRoles, markChannelCreating, markChannelMissing, markNoticeSending, recordChannelCreated, recordChannelCreatedFenced, recordChannelDeleted, recordChannelFailure,
+  recordCompletion, recordMessagePosted, recordNotice, recordNoticeUnconfirmed, releaseChannelClaim, releaseCompletionClaim, releaseNoticeClaim, scheduleChannelCheck,
+  type Application, type Claimed, type Db,
 } from '@aon/db';
 import { GatewayError, type ReviewGateway, type ReviewMessageData } from './application-ports.js';
 
@@ -19,10 +21,16 @@ import { GatewayError, type ReviewGateway, type ReviewMessageData } from './appl
 export type Completer = (app: Application) => Promise<{ ok: true } | { ok: false; error: string; permanent?: boolean }>;
 export interface ApplicationDeps {
   db: Db; gateway: ReviewGateway; now?: () => Date; log?: (m: string) => void;
+  /** Names this process in lease records (diagnostics only: ownership is decided by the fence). Defaults to a random id per process. */
+  instanceId?: string;
   /** Type specific work that must follow an approval. MUST be idempotent: it can run again after a crash. Registered by Phase 2 (citizenship) and Phase 4 (embassy). */
   completers?: Partial<Record<ApplicationType, Completer>>;
 }
 const nowOf = (d: ApplicationDeps) => (d.now ?? (() => new Date()))();
+const PROCESS_ID = `${process.pid}-${randomUUID().slice(0, 8)}`;
+const ownerOf = (d: ApplicationDeps) => d.instanceId ?? PROCESS_ID;
+/** Production claims use the DATABASE clock (instances may disagree about time); only tests that inject a clock pass it on. */
+const claimNow = (d: ApplicationDeps): { now?: Date } => (d.now ? { now: d.now() } : {});
 const HEALTHY_RECHECK_MS = 10 * 60_000;
 const TRANSIENT_RECHECK_MS = 2 * 60_000;
 
@@ -42,20 +50,42 @@ export async function reviewAccess(deps: ApplicationDeps, app: Application): Pro
   return { users: [app.applicantDiscordId], roles: [...new Set([...managers, ...trusted])] };
 }
 
-/** Creates (or adopts) the review channel and posts the review message. Safe to repeat. */
+/**
+ * Creates (or adopts) the review channel and posts the review message. Safe to repeat and safe across instances: it works only under a claim
+ * (lease + fence) and every database write carries that fence. Returns 'skipped' when another instance holds the row.
+ */
 export async function provisionReviewChannel(deps: ApplicationDeps, applicationId: string): Promise<WorkResult> {
+  return withChannelClaim(deps, applicationId, (c) => provisionClaimed(deps, c));
+}
+async function withChannelClaim(deps: ApplicationDeps, applicationId: string, fn: (c: Claimed) => Promise<WorkResult>): Promise<WorkResult> {
+  const c = await claimChannelWorkById(deps.db, applicationId, { owner: ownerOf(deps), ...claimNow(deps) });
+  if (!c) return 'skipped';
+  return runClaimed(deps, c, fn);
+}
+async function runClaimed(deps: ApplicationDeps, c: Claimed, fn: (c: Claimed) => Promise<WorkResult>): Promise<WorkResult> {
+  try { return await fn(c); } finally { await releaseChannelClaim(deps.db, c.app.id, c.fence).catch(() => undefined); }
+}
+
+async function provisionClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
   const now = nowOf(deps);
-  const app = await getApplication(deps.db, applicationId);
-  if (!app || app.status !== 'pending' || app.channelState !== 'pending_create') return 'skipped';
+  if (app.status !== 'pending' || app.channelState !== 'pending_create') return 'skipped';
   try {
     const missing = await deps.gateway.missingPermissions(app.guildId);
     if (missing.length) {
       const needed = REVIEW_CHANNEL_PERMISSIONS.filter((p) => missing.includes(p));
-      return (await recordChannelFailure(deps.db, app.id, { error: `missing_permission: ${(needed.length ? needed : missing).join(', ')}`, now })) === 'failed' ? 'failed' : 'retry';
+      return (await recordChannelFailure(deps.db, app.id, { error: `missing_permission: ${(needed.length ? needed : missing).join(', ')}`, now, fence })) === 'failed' ? 'failed' : 'retry';
     }
-    const existing = (await deps.gateway.findReviewChannels(app.guildId)).find((c) => c.applicationId === app.id);   // a crash after creation, before saving the id
+    // EVIDENCE FIRST: a channel carrying this application's marker means an earlier attempt (this or another instance, any time ago) already created it. Adopt it, never create a second.
+    const existing = (await deps.gateway.findReviewChannels(app.guildId)).find((c) => c.applicationId === app.id);
     let channelId = existing?.id;
     if (!channelId) {
+      // An earlier attempt recorded its intent and never recorded a result: its Discord request may STILL be in flight. The wait below only lowers the chance
+      // that we look before it lands; it is not proof. What prevents a duplicate is the marker lookup above (on every attempt) plus the conflict rules below.
+      if (app.channelCreatingSince && now.getTime() - app.channelCreatingSince.getTime() < CHANNEL_SETTLE_MS) {
+        await deferChannelWork(deps.db, app.id, new Date(app.channelCreatingSince.getTime() + CHANNEL_SETTLE_MS), fence);
+        return 'skipped';
+      }
+      if (!(await markChannelCreating(deps.db, app.id, fence, deps.now ? now : undefined))) return 'skipped';           // claim lost or application decided: do not call Discord
       const access = await reviewAccess(deps, app);
       const settings = (await deps.db.query<{ c: string | null }>('SELECT application_review_category_id AS c FROM guilds WHERE guild_id=$1', [app.guildId])).rows[0];
       channelId = (await deps.gateway.createReviewChannel(app.guildId, {
@@ -63,25 +93,32 @@ export async function provisionReviewChannel(deps: ApplicationDeps, applicationI
         allowUserIds: access.users, allowRoleIds: access.roles, reason: `${app.type} application #${app.seq}`,
       })).id;
     }
-    if (!(await recordChannelCreated(deps.db, app.id, channelId))) {
+    const rec = await recordChannelCreatedFenced(deps.db, app.id, channelId, fence);
+    if (rec === 'decided') {
       // Decided (or expired) while the channel was being made: it must not outlive the application.
       await safeDelete(deps, app.guildId, channelId, 'application already decided');
-      await recordChannelDeleted(deps.db, app.id);
+      await recordChannelDeleted(deps.db, app.id, fence);
       return 'skipped';
     }
-    await postMessage(deps, { ...app, reviewChannelId: channelId });     // a failure here is repaired by the health check; the channel itself is fine
-    await scheduleChannelCheck(deps.db, app.id, new Date(now.getTime() + HEALTHY_RECHECK_MS));
+    if (rec === 'stale') {
+      // Our claim was taken over while the request ran. The channel carries the application's marker, so the current holder (or the orphan sweep) will find and adopt it.
+      // We do NOT delete it: the row may already record this very id, and a stale worker has no authority over shared state. Reported, never silent.
+      deps.log?.(`application ${app.id}: claim lost while creating channel ${channelId}; left for the current holder to adopt by its marker`);
+      return 'skipped';
+    }
+    await postMessage(deps, { ...app, reviewChannelId: channelId }, fence);     // a failure here is repaired by the health check; the channel itself is fine
+    await scheduleChannelCheck(deps.db, app.id, new Date(now.getTime() + HEALTHY_RECHECK_MS), fence);
     return 'ok';
   } catch (e) {
-    return fail(deps, app.id, e, now);
+    return fail(deps, app.id, e, now, fence, !app.channelCreatingSince);
   }
 }
 
-async function postMessage(deps: ApplicationDeps, app: Application): Promise<void> {
+async function postMessage(deps: ApplicationDeps, app: Application, fence: number): Promise<void> {
   if (!app.reviewChannelId) return;
   try {
     const template = app.type === 'embassy' ? await getEmbassyReviewTemplate(deps.db, app.guildId) : null;
-    const m = await deps.gateway.postReviewMessage(app.guildId, app.reviewChannelId, { ...dataOf(app), ...(template ? { template } : {}) }); await recordMessagePosted(deps.db, app.id, m.id);
+    const m = await deps.gateway.postReviewMessage(app.guildId, app.reviewChannelId, { ...dataOf(app), ...(template ? { template } : {}) }); await recordMessagePosted(deps.db, app.id, m.id, fence);
   }
   catch (e) { deps.log?.(`application ${app.id}: review message not posted (${errText(e)})`); }
 }
@@ -90,60 +127,82 @@ async function safeDelete(deps: ApplicationDeps, guildId: string, channelId: str
   try { await deps.gateway.deleteChannel(guildId, channelId, reason); return true; }
   catch (e) { if (e instanceof GatewayError && e.kind === 'not_found') return true; deps.log?.(`channel ${channelId} not deleted (${errText(e)})`); return false; }
 }
-async function fail(deps: ApplicationDeps, id: string, e: unknown, now: Date): Promise<WorkResult> {
+async function fail(deps: ApplicationDeps, id: string, e: unknown, now: Date, fence: number, ownIntent = false): Promise<WorkResult> {
   const ms = retryMs(e);
-  const r = await recordChannelFailure(deps.db, id, { error: errText(e), now, ...(ms !== undefined ? { retryAfterMs: ms } : {}) });
+  const r = await recordChannelFailure(deps.db, id, { error: errText(e), now, fence, ...(ms !== undefined ? { retryAfterMs: ms } : {}) });
+  if (r === 'stale') return 'skipped';
+  // A rejection Discord reported outright (rate limit, missing permission, unknown target) proves THIS attempt created nothing, so the intent THIS attempt recorded is withdrawn.
+  // It is never withdrawn when an earlier attempt left it (`ownIntent` false): that earlier request may still be in flight and the intent is the only trace of it.
+  // An ambiguous error (network, 5xx, timeout, anything unclassified) always keeps it, so the next attempt waits for the settle window and looks for the channel by its marker first.
+  if (ownIntent && e instanceof GatewayError && (e.kind === 'rate_limited' || e.kind === 'missing_permission' || e.kind === 'not_found')) await clearChannelIntent(deps.db, id, fence).catch(() => undefined);
   if (e instanceof GatewayError && e.kind === 'rate_limited') return 'rate_limited';
   return r === 'failed' ? 'failed' : 'retry';
 }
 
 /** Deletes the review channel of a decided / expired / cancelled application. "Already gone" is success. */
 export async function closeReviewChannel(deps: ApplicationDeps, applicationId: string): Promise<WorkResult> {
+  return withChannelClaim(deps, applicationId, (c) => closeClaimed(deps, c));
+}
+async function closeClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
   const now = nowOf(deps);
-  const app = await getApplication(deps.db, applicationId);
-  if (!app || app.channelState !== 'pending_delete') return 'skipped';
+  if (app.channelState !== 'pending_delete') return 'skipped';
   try {
     const id = app.reviewChannelId ?? (await deps.gateway.findReviewChannels(app.guildId)).find((c) => c.applicationId === app.id)?.id;   // id never saved (crash): find it by its marker
     if (id) {
       try { await deps.gateway.deleteChannel(app.guildId, id, `${app.type} application #${app.seq} ${app.status}`); }
       catch (e) { if (!(e instanceof GatewayError && e.kind === 'not_found')) throw e; }
     }
-    await recordChannelDeleted(deps.db, app.id);
+    await recordChannelDeleted(deps.db, app.id, fence);
     return 'ok';
   } catch (e) {
-    return fail(deps, app.id, e, now);
+    return fail(deps, app.id, e, now, fence);
   }
 }
 
 /** Open application: is the channel still there, and does it still have its message? Recreate whatever someone deleted by hand. */
 export async function checkOpenChannel(deps: ApplicationDeps, applicationId: string): Promise<WorkResult> {
+  return withChannelClaim(deps, applicationId, (c) => checkClaimed(deps, c));
+}
+async function checkClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
   const now = nowOf(deps);
-  const app = await getApplication(deps.db, applicationId);
-  if (!app || app.status !== 'pending' || app.channelState !== 'open') return 'skipped';
+  if (app.status !== 'pending' || app.channelState !== 'open') return 'skipped';
   try {
-    if (!app.reviewChannelId || !(await deps.gateway.channelExists(app.guildId, app.reviewChannelId))) { await markChannelMissing(deps.db, app.id); return 'retry'; }
-    if (!app.reviewMessageId || !(await deps.gateway.messageExists(app.reviewChannelId, app.reviewMessageId))) await postMessage(deps, app);
-    await scheduleChannelCheck(deps.db, app.id, new Date(now.getTime() + HEALTHY_RECHECK_MS));
+    if (!app.reviewChannelId || !(await deps.gateway.channelExists(app.guildId, app.reviewChannelId))) { await markChannelMissing(deps.db, app.id, fence); return 'retry'; }
+    if (!app.reviewMessageId || !(await deps.gateway.messageExists(app.reviewChannelId, app.reviewMessageId))) await postMessage(deps, app, fence);
+    await scheduleChannelCheck(deps.db, app.id, new Date(now.getTime() + HEALTHY_RECHECK_MS), fence);
     return 'ok';
   } catch (e) {
     // A health check that cannot tell is NOT evidence that the channel is gone: look again soon, change nothing.
     deps.log?.(`application ${app.id}: channel check inconclusive (${errText(e)})`);
-    await scheduleChannelCheck(deps.db, app.id, new Date(now.getTime() + Math.max(TRANSIENT_RECHECK_MS, retryMs(e) ?? 0)));
+    await scheduleChannelCheck(deps.db, app.id, new Date(now.getTime() + Math.max(TRANSIENT_RECHECK_MS, retryMs(e) ?? 0)), fence);
     return e instanceof GatewayError && e.kind === 'rate_limited' ? 'rate_limited' : 'retry';
   }
 }
 
-/** DM the applicant about a decision / expiry. Closed DMs are recorded (the dashboard shows it); they never block anything. */
-export async function deliverNotice(deps: ApplicationDeps, app: Application): Promise<WorkResult> {
+/**
+ * DM the applicant about a decision / expiry, under a notice claim. Closed DMs are recorded (the dashboard shows it); they never block anything.
+ * A Discord DM cannot be looked up afterwards, so delivery policy is explicit (docs/CONCURRENCY.md):
+ *   - two instances never send the same notice (atomic claim);
+ *   - the intent is recorded BEFORE the request; a claim that is found expired with an intent still set means the previous holder stopped mid-request:
+ *     whether the DM arrived is unknowable, so it is NOT sent again: the notice becomes `failed / interrupted_unconfirmed` and an administrator may retry it explicitly;
+ *   - an error that THIS worker observed (rate limit, network error) keeps the Phase 2 behaviour: recorded and retried.
+ */
+export async function deliverNotice(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
   if (app.noticeState !== 'pending' || (app.status !== 'approved' && app.status !== 'rejected' && app.status !== 'expired')) return 'skipped';
   try {
-    const r = await deps.gateway.sendDirectMessage(app.applicantDiscordId, { guildId: app.guildId, applicationId: app.id, type: app.type, seq: app.seq, outcome: app.status, reason: app.decisionReason });
-    await recordNotice(deps.db, app.id, r === 'sent' ? 'sent' : 'blocked');
+    if (app.noticeSendingSince) { await recordNoticeUnconfirmed(deps.db, app.id, fence); return 'failed'; }
+    if (!(await markNoticeSending(deps.db, app.id, fence, deps.now ? nowOf(deps) : undefined))) return 'skipped';     // claim lost: do not call Discord
+    let r: 'sent' | 'blocked';
+    try { r = await deps.gateway.sendDirectMessage(app.applicantDiscordId, { guildId: app.guildId, applicationId: app.id, type: app.type, seq: app.seq, outcome: app.status, reason: app.decisionReason }); }
+    catch (e) {                                                      // an error the SEND itself reported: nothing is known to have been delivered, so it stays retryable
+      await recordNotice(deps.db, app.id, 'retry', fence);
+      return e instanceof GatewayError && e.kind === 'rate_limited' ? 'rate_limited' : 'retry';
+    }
+    // Recording the result is deliberately OUTSIDE the try above: if the DM was delivered and this write fails, the intent stays recorded, so the next holder sees an
+    // interrupted send and marks it unconfirmed. Marking it "retry" here would resend a message that was already delivered.
+    await recordNotice(deps.db, app.id, r === 'sent' ? 'sent' : 'blocked', fence);
     return r === 'sent' ? 'ok' : 'failed';
-  } catch (e) {
-    await recordNotice(deps.db, app.id, 'retry');
-    return e instanceof GatewayError && e.kind === 'rate_limited' ? 'rate_limited' : 'retry';
-  }
+  } finally { await releaseNoticeClaim(deps.db, app.id, fence).catch(() => undefined); }
 }
 
 export interface ReconcileSummary {
@@ -157,32 +216,37 @@ export async function reconcileApplications(deps: ApplicationDeps, o: { limit?: 
   const now = nowOf(deps); const limit = o.limit ?? 25;
   const s: ReconcileSummary = { expired: 0, channelsCreated: 0, channelsDeleted: 0, channelsRepaired: 0, channelFailures: 0, noticesSent: 0, noticesFailed: 0, completed: 0, completionFailures: 0, rateLimited: false };
   const paused = new Set<string>();
-  const run = async (guildId: string, fn: () => Promise<WorkResult>): Promise<WorkResult> => {
-    if (paused.has(guildId)) return 'skipped';
+  const run = async (guildId: string, fn: () => Promise<WorkResult>, release?: () => Promise<unknown>): Promise<WorkResult> => {
+    if (paused.has(guildId)) { await release?.().catch(() => undefined); return 'skipped'; }       // a rate-limited server: give the claim back so the row is retried as soon as the limit ends
     try { const r = await fn(); if (r === 'rate_limited') { paused.add(guildId); s.rateLimited = true; } return r; }
     catch (e) { deps.log?.(`application reconcile error (${errText(e)})`); return 'failed'; }
   };
 
   try { s.expired = (await expireDueApplications(deps.db, { now, limit: 100 })).length; } catch (e) { deps.log?.(`expiry pass failed (${errText(e)})`); }
 
-  for (const app of await listChannelWork(deps.db, now, limit)) {
-    if (app.channelState === 'pending_create') { const r = await run(app.guildId, () => provisionReviewChannel(deps, app.id)); if (r === 'ok') s.channelsCreated++; else if (r === 'retry' || r === 'failed') s.channelFailures++; }
-    else { const r = await run(app.guildId, () => closeReviewChannel(deps, app.id)); if (r === 'ok') s.channelsDeleted++; else if (r === 'retry' || r === 'failed') s.channelFailures++; }
+  const owner = ownerOf(deps); const cn = claimNow(deps);
+  for (const c of await claimChannelWork(deps.db, { owner, limit, kind: 'work', ...cn })) {
+    const app = c.app;
+    if (app.channelState === 'pending_create') { const r = await run(app.guildId, () => runClaimed(deps, c, (x) => provisionClaimed(deps, x)), () => releaseChannelClaim(deps.db, app.id, c.fence)); if (r === 'ok') s.channelsCreated++; else if (r === 'retry' || r === 'failed') s.channelFailures++; }
+    else { const r = await run(app.guildId, () => runClaimed(deps, c, (x) => closeClaimed(deps, x)), () => releaseChannelClaim(deps.db, app.id, c.fence)); if (r === 'ok') s.channelsDeleted++; else if (r === 'retry' || r === 'failed') s.channelFailures++; }
   }
-  for (const app of await listChannelHealthChecks(deps.db, now, limit)) {
-    const r = await run(app.guildId, () => checkOpenChannel(deps, app.id)); if (r === 'retry') s.channelsRepaired++;
+  for (const c of await claimChannelWork(deps.db, { owner, limit, kind: 'check', ...cn })) {
+    const r = await run(c.app.guildId, () => runClaimed(deps, c, (x) => checkClaimed(deps, x)), () => releaseChannelClaim(deps.db, c.app.id, c.fence)); if (r === 'retry') s.channelsRepaired++;
   }
-  for (const app of await listNoticesDue(deps.db, limit)) {
-    const r = await run(app.guildId, () => deliverNotice(deps, app)); if (r === 'ok') s.noticesSent++; else if (r === 'failed') s.noticesFailed++;
+  for (const c of await claimNotices(deps.db, { owner, limit, ...cn })) {
+    const r = await run(c.app.guildId, () => deliverNotice(deps, c), () => releaseNoticeClaim(deps.db, c.app.id, c.fence)); if (r === 'ok') s.noticesSent++; else if (r === 'failed') s.noticesFailed++;
   }
-  for (const app of await listAwaitingCompletion(deps.db, limit, now)) {
+  for (const c of await claimCompletions(deps.db, { owner, limit, ...cn })) {
+    const app = c.app;
     const completer = deps.completers?.[app.type];
-    if (!completer) continue;                                   // nothing registered for this type yet: leave it, it is picked up as soon as one is
+    if (!completer) { await releaseCompletionClaim(deps.db, app.id, c.fence).catch(() => undefined); continue; }   // nothing registered for this type yet: leave it, it is picked up as soon as one is
     try {
       const r = await completer(app);
-      await recordCompletion(deps.db, app.id, r.ok ? { ok: true, now } : { ok: false, error: r.error, ...(r.permanent ? { permanent: true } : {}), now });
-      if (r.ok) s.completed++; else s.completionFailures++;
-    } catch (e) { await recordCompletion(deps.db, app.id, { ok: false, error: errText(e), now }); s.completionFailures++; }
+      const recorded = await recordCompletion(deps.db, app.id, { ...(r.ok ? { ok: true } : { ok: false, error: r.error, ...(r.permanent ? { permanent: true } : {}) }), now, fence: c.fence });
+      if (!recorded) deps.log?.(`application ${app.id}: completion result not recorded (claim lost); the current holder records it`);
+      else if (r.ok) s.completed++; else s.completionFailures++;
+    } catch (e) { await recordCompletion(deps.db, app.id, { ok: false, error: errText(e), now, fence: c.fence }); s.completionFailures++; }
+    finally { await releaseCompletionClaim(deps.db, app.id, c.fence).catch(() => undefined); }
   }
   return s;
 }
@@ -201,13 +265,14 @@ export async function sweepOrphanChannels(deps: ApplicationDeps, guildId: string
     if (!app) { rep.unknown.push(ch.id); continue; }
     if (app.status === 'pending') {
       if (app.reviewChannelId === ch.id) continue;
+      if (app.reviewChannelId) { deps.log?.(`application ${app.id}: a second channel ${ch.id} carries its marker while ${app.reviewChannelId} is recorded; reported, not deleted`); continue; }
       if (app.channelState === 'pending_create' && !app.reviewChannelId && await recordChannelCreated(deps.db, app.id, ch.id)) { rep.adopted++; }
       continue;
     }
     // A decided / expired / cancelled application owns no channel, whatever its bookkeeping says: this one is an orphan.
     if (!(await safeDelete(deps, guildId, ch.id, 'orphaned review channel'))) continue;
     rep.deleted++;
-    if (app.channelState === 'pending_delete') await recordChannelDeleted(deps.db, app.id);
+    if (app.channelState === 'pending_delete') await recordChannelDeleted(deps.db, app.id, ADMIN_UNFENCED);   // recovery path: refused while a worker holds a live lease on the row
   }
   return rep;
 }

@@ -138,7 +138,7 @@
    * server's /roles endpoint, which already contains only THIS server's roles). The element exposes `.value` and fires `change`, like a select.
    * opts: { roles: [{id,name,color,manageable,reason}], value, withNone, usedElsewhere:Set, label }
    */
-  const BLOCKED = ['dangerous_permissions', 'everyone_role', 'integration_managed'];
+  const BLOCKED = ['everyone_role', 'integration_managed'];
   const hexOf = (n) => (n ? `#${Number(n).toString(16).padStart(6, '0')}` : '#99aab5');           // colour 0 = no colour: Discord shows grey
   function rolePicker(opts) {
     const id = `rp${++uid}`; const roles = opts.roles || []; const used = opts.usedElsewhere || new Set(); const withNone = opts.withNone !== false;

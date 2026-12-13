@@ -338,15 +338,17 @@ describe('optional military-rank system', () => {
 });
 
 describe('role safety rules', () => {
-  it('sensitive roles (Administrator / Manage Server / Manage Roles) cannot be used for mappings or ranks', async () => {
+  it('roles with Administrator / Manage Server / Manage Roles are manageable when below the bot and can be mapped and ranked; the hierarchy still applies', async () => {
     const { c, l } = await ctx(); const ranks = (await seed(c, l)).ranks;
-    c.bot.roles.set(G1, [...c.bot.roles.get(G1)!, dangerous('930001', 0x8), dangerous('930002', 0x20), dangerous('930003', 0x10000000)]);
-    for (const id of ['930001', '930002', '930003']) {
-      const m = await mut(c, l, 'POST', `/api/guilds/${G1}/mappings`, { kind: 'president', discordRoleId: id }); expect(m.statusCode, id).toBe(422); expect(m.json()).toMatchObject({ error: 'role_invalid' });
-      const r = await mut(c, l, 'PUT', `/api/guilds/${G1}/ranks`, { ranks: ranks.map((x, i) => (i === 0 ? { ...x, discordRoleId: id } : x)) }); expect(r.statusCode, id).toBe(422);
-    }
-    const listed = ((await get(c, l, `/api/guilds/${G1}/roles`)).json() as { roles: { id: string; manageable: boolean; reason: string }[] }).roles;
-    expect(listed.find((x) => x.id === '930001')).toMatchObject({ manageable: false, reason: 'dangerous_permissions' });
+    c.bot.roles.set(G1, [...c.bot.roles.get(G1)!, dangerous('930001', 0x8), dangerous('930002', 0x20), dangerous('930003', 0x10000000), role('930004', 60, { permissions: String(0x8) })]);   // the last one sits ABOVE the bot (top = 50)
+    const listed = ((await get(c, l, `/api/guilds/${G1}/roles`)).json() as { roles: { id: string; manageable: boolean; reason: string | null }[] }).roles;
+    for (const id of ['930001', '930002', '930003']) expect(listed.find((x) => x.id === id), id).toMatchObject({ manageable: true, reason: null });
+    expect(listed.find((x) => x.id === '930004')).toMatchObject({ manageable: false, reason: 'above_bot_role' });            // permissions never override the hierarchy
+    expect((await mut(c, l, 'POST', `/api/guilds/${G1}/mappings`, { kind: 'president', discordRoleId: '930001' })).statusCode).toBe(200);
+    expect((await mut(c, l, 'POST', `/api/guilds/${G1}/mappings`, { kind: 'congress', discordRoleId: '930003' })).statusCode).toBe(200);
+    expect((await mut(c, l, 'PUT', `/api/guilds/${G1}/ranks`, { ranks: ranks.map((x, i) => (i === 0 ? { ...x, discordRoleId: '930002' } : x)) })).statusCode).toBe(200);
+    const above = await mut(c, l, 'POST', `/api/guilds/${G1}/mappings`, { kind: 'vice_president', discordRoleId: '930004' });
+    expect(above.statusCode).toBe(200); expect((above.json() as { warning: string }).warning).toBe('above_bot_role');           // Phase 3 design, unchanged: saved WITH a warning; the bot never assigns it (see the bot gateway test)
   });
   it('a Discord role is either a rank role or a mapped role: both directions are refused with 409', async () => {
     const { c, l } = await ctx(); const ranks = (await seed(c, l)).ranks;
@@ -434,10 +436,15 @@ describe('player build roles API (War / Eco / Hybrid)', () => {
     expect(entry(await builds(c, l), 'war')).toMatchObject({ roleId: '900001', roleName: null, status: 'missing_in_discord' });
     c.bot.down = true; const down = await builds(c, l); expect(down.discordAvailable).toBe(false); expect(entry(down, 'war').status).toBe('unknown');
   });
-  it('validates in the server: unknown / @everyone / integration / sensitive roles, duplicates, conflicts, malformed bodies', async () => {
+  it('validates in the server: unknown / @everyone / integration / above-the-bot roles, duplicates, conflicts, malformed bodies; permissions alone never block a role', async () => {
     const { c, l } = await ctx(); const ranks = (await seed(c, l)).ranks;
     c.bot.roles.set(G1, [...c.bot.roles.get(G1)!, dangerous('930001', 0x8)]);
-    for (const id of ['999999999', G1, '900004', '930001']) { const r = await putB(c, l, { war: id }); expect(r.statusCode, id).toBe(422); expect(r.json()).toMatchObject({ error: 'role_invalid' }); }
+    for (const id of ['999999999', G1, '900004']) { const r = await putB(c, l, { war: id }); expect(r.statusCode, id).toBe(422); expect(r.json()).toMatchObject({ error: 'role_invalid' }); }
+    expect((await putB(c, l, { war: '900003' })).statusCode).toBe(200);                         // above the bot's top role: saved, flagged (Phase 3 design) ...
+    expect(entry(await builds(c, l), 'war')).toMatchObject({ status: 'unmanageable', reason: 'above_bot_role' });
+    expect((await putB(c, l, { war: '930001' })).statusCode).toBe(200);                         // ... Administrator permission, below the bot: saved and manageable
+    expect(entry(await builds(c, l), 'war').status).not.toBe('unmanageable');
+    expect((await putB(c, l, { war: null })).statusCode).toBe(200);
     const dup = await putB(c, l, { war: '900001', eco: '900001' }); expect(dup.statusCode).toBe(422); expect(dup.json()).toMatchObject({ error: 'duplicate_role' });
     await mut(c, l, 'PUT', `/api/guilds/${G1}/ranks`, { ranks: ranks.map((x, i) => (i === 0 ? { ...x, discordRoleId: '900001' } : x)) });
     const rank = await putB(c, l, { hybrid: '900001' }); expect(rank.statusCode).toBe(409); expect(rank.json()).toMatchObject({ error: 'role_conflict', roleIds: ['900001'] });

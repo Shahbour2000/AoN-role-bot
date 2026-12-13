@@ -191,7 +191,9 @@ describe('config / crypto / permission helpers', () => {
     expect(roleManageability(G1, role('5', 10), 10).reason).toBe('above_bot_role');
     expect(roleManageability(G1, role(G1, 0), 10).reason).toBe('everyone_role');
     expect(roleManageability(G1, role('5', 1, { managed: true }), 10).reason).toBe('integration_managed');
-    expect(roleManageability(G1, role('5', 1, { permissions: ADMIN }), 10).reason).toBe('dangerous_permissions');
+    for (const bits of [ADMIN, MANAGE_GUILD, String(0x10000000)]) expect(roleManageability(G1, role('5', 1, { permissions: bits }), 10)).toEqual({ manageable: true, reason: null });   // permissions alone never block a role below the bot
+    expect(roleManageability(G1, role('5', 10, { permissions: ADMIN }), 10).reason).toBe('above_bot_role');                  // the hierarchy still wins
+    expect(roleManageability(G1, role('5', 1, { permissions: ADMIN }), null).reason).toBe('bot_position_unknown');
     expect(roleManageability(G1, role('5', 1), null).reason).toBe('bot_position_unknown');
   });
 });

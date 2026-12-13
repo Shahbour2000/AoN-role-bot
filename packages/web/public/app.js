@@ -72,7 +72,7 @@
   const field = (label, input) => el('div', { class: 'field' }, el('label', { text: label }), input);
   const badge = (text, kind = '') => el('span', { class: `badge ${kind}`, text });
 
-  const BLOCKED_REASONS = ['dangerous_permissions', 'everyone_role', 'integration_managed'];
+  const BLOCKED_REASONS = ['everyone_role', 'integration_managed'];
   /** Searchable role picker showing each role's real name and colour (drop-in for the old <select>: same `.value`, same `change` event). */
   function roleSelect(roles, value, withNone = true, usedElsewhere = new Set(), label) { return AON.rolePicker({ roles, value, withNone, usedElsewhere, label }); }
 
@@ -603,7 +603,8 @@
       if (res.ok) { toast(t('ap_done')); load(); } else { toast(errText(res), true); load(); }
     }
     const retry = async (a) => { const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/retry`, {}); if (res.ok) { toast(t('saved')); load(); } else toast(errText(res), true); };
-    const reopen = async (a) => { const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/reopen`, {}); if (res.ok) { toast(t('ap_reopened')); filter.value = 'pending'; load(); } else toast(errText(res), true); };
+    const retryNotice = async (a) => { if (!window.confirm(t('ap_dm_retry_warn'))) return; const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/retry-notice`, { acknowledgeDuplicate: true }); if (res.ok) { toast(t('ap_dm_retry_done')); load(); } else toast(errText(res), true); };
+  const reopen = async (a) => { const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/reopen`, {}); if (res.ok) { toast(t('ap_reopened')); filter.value = 'pending'; load(); } else toast(errText(res), true); };
 
     let seq = 0;
     async function load() {
@@ -626,7 +627,7 @@
             a.decisionReason ? el('div', { class: 'muted hint', text: a.decisionReason }) : null,
             a.channel.state === 'failed' ? el('div', {}, badge(t('ap_chan_failed'), 'bad')) : a.status === 'pending' && a.channel.state === 'none' ? el('div', { class: 'muted hint', text: t('ap_chan_none') }) : null,
             a.status === 'approved' && !a.completion.done && a.completion.error ? el('div', {}, badge(t('ap_comp_failed'), 'bad')) : null,
-            a.notice === 'failed' ? el('div', {}, badge(t('ap_dm_failed'), 'warn')) : null),
+            a.notice === 'failed' ? el('div', {}, badge(t('ap_dm_failed'), 'warn'), a.noticeError === 'interrupted_unconfirmed' ? el('span', { class: 'muted', text: ' ' + t('ap_dm_unconfirmed') }) : null, a.noticeError === 'interrupted_unconfirmed' ? el('button', { class: 'btn', type: 'button', 'data-act': 'retry-notice', text: t('ap_dm_retry'), onclick: () => retryNotice(a) }) : null) : null),
           el('td', {}, a.status === 'pending' ? [
               el('button', { class: 'btn primary', type: 'button', 'data-act': 'approve', text: t('approve'), onclick: () => decide(a, 'approved') }),
               el('button', { class: 'btn danger', type: 'button', 'data-act': 'reject', text: t('reject'), onclick: () => decide(a, 'rejected') })]

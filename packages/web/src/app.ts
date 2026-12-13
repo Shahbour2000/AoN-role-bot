@@ -13,7 +13,7 @@ import {
   getSyncStatus, listAudit, listLinksDetailed, listRoleMappings, listSyncJobs, removeRoleMapping, reviewLink, saveLadder, updateGuildSettings, DEFAULT_LADDER_SEED, type Db,
   verificationStats, getPanel, savePanelSettings,
   closeLockedAttempt, getOpenLockedAttempt, listReviewQueue, getProfileCardSettings, setProfileCardSettings, listProfileMessages, setProfileMessage, deleteProfileMessage,
-  cancelTemplateRun, countLiveAuthorizations, getEmbassyReviewTemplate, REVIEW_LIMITS, REVIEW_PLACEHOLDERS, saveEmbassyReviewTemplate, validateReviewTemplate, countPendingApplications, getEmbassyPanel, getEmbassyCategory, getActiveTemplateRun, getTemplateRun, listAuthorizationsPage, listRunEvents, listRunSteps, listTemplateResources, listTemplateRuns, requeueRevocation, requeueTemplateRun, revokeAllForEmbassy, revokeAuthorization, saveEmbassyPanel, setEmbassyCategory, createEmbassy, deleteEmbassy, getEmbassy, listAuthorizations, listEmbassies, requeueGrant, setEmbassyGeneralRole, updateEmbassy, getApplication, getApprovalSettings, listApplicationEvents, listApplications, reopenApplication, requeueChannel, requeueCompletion, setApprovalSettings, type Application,
+  cancelTemplateRun, countLiveAuthorizations, getEmbassyReviewTemplate, REVIEW_LIMITS, REVIEW_PLACEHOLDERS, saveEmbassyReviewTemplate, validateReviewTemplate, countPendingApplications, getEmbassyPanel, getEmbassyCategory, getActiveTemplateRun, getTemplateRun, listAuthorizationsPage, listRunEvents, listRunSteps, listTemplateResources, listTemplateRuns, requeueRevocation, requeueTemplateRun, revokeAllForEmbassy, revokeAuthorization, saveEmbassyPanel, setEmbassyCategory, createEmbassy, deleteEmbassy, getEmbassy, listAuthorizations, listEmbassies, requeueGrant, setEmbassyGeneralRole, updateEmbassy, getApplication, getApprovalSettings, listApplicationEvents, listApplications, reopenApplication, requeueChannel, requeueCompletion, requeueUnconfirmedNotice, setApprovalSettings, type Application,
   setProxyCountry, removeProxyCountry, setIdentityRole, listAdminRoles, addAdminRole, removeAdminRole, guildsWithAdminRoles, MAX_ADMIN_ROLES,
 } from '@aon/db';
 import { confirmTemplate, ensureEmbassyResources, noChannelGateway, previewTemplate, publishEmbassyPanel, publishVerificationPanel, reviewApplication, sendVerificationLogTest, type EmbassyGame, type EmbassyGateway, type PanelPublisher, type TemplateDeps, type ReviewGateway, type VerificationLogSink } from '@aon/sync';
@@ -265,7 +265,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const a = await guard(req, reply); if (!a) return;
     const h = deps.health ? await deps.health() : null;
     const [cfg, mappings, ladder, jobs, roles, perms] = await Promise.all([getGuildConfig(db, a.guildId), listRoleMappings(db, a.guildId), getLadder(db, a.guildId), listSyncJobs(db, a.guildId, 5), rolesFor(a.guildId), deps.botRest.botPermissions ? deps.botRest.botPermissions(a.guildId) : Promise.resolve(null)]);
-    // M5c: every Discord role this server's configuration uses, checked live: deleted ones and ones the bot cannot manage (above its top role, integration roles, dangerous permissions).
+    // M5c: every Discord role this server's configuration uses, checked live: deleted ones and ones the bot cannot manage (above its top role, integration roles).
     const used = new Map<string, Set<string>>(); const use = (id: string | null | undefined, what: string) => { if (id) { if (!used.has(id)) used.set(id, new Set()); used.get(id)!.add(what); } };
     for (const m of mappings) use(m.discordRoleId, m.kind); for (const r of ladder) if (r.enabled) use(r.discordRoleId, 'rank'); if (cfg?.unverifiedRoleEnabled) use(cfg.unverifiedRoleId, 'unverified');
     const byId = new Map((roles ?? []).map((r) => [r.id, r]));
@@ -385,10 +385,10 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (!roles) return null;
     return roles.sort((x, y) => y.position - x.position).map((r) => ({ id: r.id, name: r.name, position: r.position, color: r.color, ...roleManageability(guildId, r, top) }));
   }
-  /** A role may be used for mapping only if it exists in THIS guild and is neither @everyone, an integration role, nor carries admin-like permissions. */
+  /** A role may be used for mapping only if it exists in THIS guild and is neither @everyone nor an integration role. (Permissions alone never exclude a role; a role at or above the bot is saved WITH a warning and is never assigned.) */
   const unusableRoles = (roles: Awaited<ReturnType<typeof rolesFor>>, ids: string[]) => {
     const byId = new Map((roles ?? []).map((r) => [r.id, r]));
-    return ids.filter((id) => { const r = byId.get(id); return !r || r.reason === 'everyone_role' || r.reason === 'integration_managed' || r.reason === 'dangerous_permissions'; });
+    return ids.filter((id) => { const r = byId.get(id); return !r || r.reason === 'everyone_role' || r.reason === 'integration_managed'; });
   };
   app.get('/api/guilds/:guildId/roles', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
@@ -825,7 +825,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     subject: x.subject, countryName: typeof x.payload['countryName'] === 'string' ? x.payload['countryName'] : null, office: typeof x.payload['office'] === 'string' ? x.payload['office'] : null,
     createdAt: x.createdAt, expiresAt: x.expiresAt, decidedAt: x.decidedAt, decidedBy: x.decidedBy, decisionReason: x.decisionReason, reopenedFrom: x.reopenedFrom,
     channel: { state: x.channelState, error: x.channelError, id: x.reviewChannelId, unavailable: Array.isArray(x.payload['channelUnavailable']) ? x.payload['channelUnavailable'] : [] },
-    notice: x.noticeState, completion: { done: x.completedAt !== null, error: x.completionError, attempts: x.completionAttempts },
+    notice: x.noticeState, noticeError: x.noticeError, completion: { done: x.completedAt !== null, error: x.completionError, attempts: x.completionAttempts },
   });
   const missingChannelPermissions = async (guildId: string): Promise<string[] | null> => (deps.reviewGateway ? deps.reviewGateway.missingPermissions(guildId).catch(() => null) : null);
   app.get('/api/guilds/:guildId/applications/settings', async (req, reply) => {
@@ -855,7 +855,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   const EMBASSY_STATUS = z.enum(['active', 'inactive']);
   const roleProblem = (roles: Awaited<ReturnType<typeof rolesFor>>, id: string): string | null => {
     const r = (roles ?? []).find((x) => x.id === id); if (!r) return 'role_missing';
-    return r.reason === 'everyone_role' || r.reason === 'integration_managed' || r.reason === 'dangerous_permissions' || r.reason === 'above_bot_role' ? `role_${r.reason}` : null;
+    return r.reason === 'everyone_role' || r.reason === 'integration_managed' || r.reason === 'above_bot_role' ? `role_${r.reason}` : null;
   };
   /** Live check of one registry entry against Discord. A failed Discord read yields `unknown` (never "missing"): nothing is reported broken on a guess. */
   const embassyView = async (e: Awaited<ReturnType<typeof listEmbassies>>[number], roles: Awaited<ReturnType<typeof rolesFor>>, chans: Awaited<ReturnType<typeof deps.botRest.listChannels>>, live: Record<string, number>, general: string | null) => {
@@ -1086,6 +1086,18 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (!channel && !completion) return fail(reply, 409, 'nothing_to_retry');
     try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
     return { ok: true, channel, completion };
+  });
+  // Explicit, audited retry of a notice whose delivery is UNCONFIRMED (a worker stopped while the DM was in flight, so it may already have arrived). Same authority as the other
+  // application retries (a dashboard-authorised administrator); the warning must be acknowledged in the request, and the action is idempotent.
+  app.post('/api/guilds/:guildId/applications/:applicationId/retry-notice', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const body = z.object({ acknowledgeDuplicate: z.literal(true) }).strict().safeParse(req.body);
+    if (!body.success) return fail(reply, 422, 'duplicate_warning_required');
+    const r = await requeueUnconfirmedNotice(db, (req.params as { applicationId: string }).applicationId, a.guildId, a.session.discordUserId, clock());
+    if (r.ok) { try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ } return { ok: true, requested: true, notice: r.application.noticeState }; }
+    if (r.code === 'NOT_FOUND') return fail(reply, 404, 'not_found');
+    if (r.code === 'ALREADY_PENDING') return { ok: true, requested: false, notice: 'pending' };     // a second click / a double submit: nothing changes, no second audit entry
+    return fail(reply, 409, 'not_retryable');
   });
   app.post('/api/guilds/:guildId/applications/:applicationId/reopen', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;

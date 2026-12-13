@@ -41,7 +41,7 @@ Off by default; enabling it creates the 17 starter ranks (عسكري 10,000 … 
   all other roles of the rank group are removed. Overlapping syncs of one member are serialised, so two rank roles can never remain.
 - Dashboard + server + database all enforce: thresholds strictly increase with order (among enabled ranks), positive integers, unique keys,
   both Arabic and English names, a Discord role can be used by only one rank **and cannot also be a mapped office/membership role**.
-- Roles with Administrator / Manage Server / Manage Roles, `@everyone` and integration roles cannot be chosen; the bot never manages them.
+- `@everyone`, integration roles and roles the bot cannot manage (at or above its highest role, or its position unknown) are not manageable: `@everyone` and integration roles are refused, a role above the bot is saved with a warning and never assigned. A role is **not** refused merely for carrying Administrator / Manage Server / Manage Roles; if it is below the bot it can be chosen and the bot will assign it (it hands those permissions to whoever earns the role).
 - Moving a rank swaps positions while the thresholds stay in their slots (the order always remains valid).
 - Deleting a rank is refused while a sync is running. The deleted rank's Discord role is queued and removed from members by the next
   *complete, clean* sync, then forgotten. Disabled ranks are completely unmanaged.

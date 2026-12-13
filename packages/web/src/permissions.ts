@@ -2,7 +2,6 @@ import type { DiscordGuildInfo, DiscordRole } from './discord.js';
 
 const ADMINISTRATOR = 0x8n;
 const MANAGE_GUILD = 0x20n;
-const MANAGE_ROLES = 0x10000000n;
 
 /**
  * Who may manage a server's bot settings: the owner, Administrators, or members with Manage Server.
@@ -12,10 +11,6 @@ export function canManageGuild(g: Pick<DiscordGuildInfo, 'owner' | 'permissions'
   if (g.owner) return true;
   try { return (BigInt(g.permissions) & (ADMINISTRATOR | MANAGE_GUILD)) !== 0n; } catch { return false; }
 }
-
-export const isDangerousRole = (r: Pick<DiscordRole, 'permissions'>): boolean => {
-  try { return (BigInt(r.permissions) & (ADMINISTRATOR | MANAGE_GUILD | MANAGE_ROLES)) !== 0n; } catch { return true; }
-};
 
 
 /** Can the bot manage this role? (not @everyone, not integration-managed, strictly below the bot) */

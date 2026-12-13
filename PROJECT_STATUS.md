@@ -1,6 +1,24 @@
 # AoN Role Bot — project status
 
-## Phase 5 — embassy ticket, lifecycle, template engine (this delivery)
+## Phase 6 — multi-instance reliability (in progress: only Phase 6.1 is delivered)
+**Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (this delivery).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
+Phases 6.2 to 6.5 (the remaining worker / scheduler audit, Auto-Sync always on and coordinated across instances, strict per-server isolation audit, Docker and
+production hardening) are **not started**; the Phase 5 limitation "the panel publish guard is per process" still stands.
+
+| Item | Evidence level |
+|---|---|
+| Atomic claims (`FOR UPDATE SKIP LOCKED`), leases, monotonically increasing fences for the review-channel, DM and completion queues | PGlite + real PostgreSQL 16 (UTF-8), concurrent sessions of one test process over a pool |
+| Every worker write carries its fence; `ADMIN_UNFENCED` only in the orphan sweep | compile-time types + a source-scanning test + mutation checks |
+| Channel creation: intent before the call, marker adoption, settle window after ambiguous failures, conflict reporting | fake Discord (`FakeReview`) + PGlite + PostgreSQL 16 |
+| DMs: no automatic resend after an ambiguous send; audited manual retry (API + dashboard) | fake Discord + PGlite + PostgreSQL 16 + web API tests + jsdom |
+| Upgrade from the exact 0023 schema with representative data | PGlite + PostgreSQL 16 |
+| Role policy aligned in dashboard, API and **bot gateway** (permissions alone never exclude a role; hierarchy, @everyone, integration roles do) | unit + API + jsdom tests; the bot filter fix is tested against fake discord.js objects |
+| Separate OS processes, Docker, real Discord, live game API | **not performed** |
+
+Final regression (PostgreSQL 16.16 UTF-8 for every database-backed suite; TypeScript clean in all six packages): core 198, aon-client 74, db 272, sync 408, bot 199,
+web 488 = 1639 tests, 0 failed, 0 skipped. Details and residual risks: docs/CONCURRENCY.md (last section), docs/APPLICATIONS.md, docs/MIGRATION_0024.md.
+
+## Phase 5 — embassy ticket, lifecycle, template engine
 | Item | Evidence level |
 |---|---|
 | Embassy ticket via panel button, always manual approval, DB-enforced | mock Discord/game + PGlite + real PostgreSQL 16 (bot, sync, web, db) |

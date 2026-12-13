@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APPLICATION_RULES } from '@aon/core';
 import {
-  cancelApplication, countPendingApplications, createApplication, decideApplication, ensureGuild, expireDueApplications, forceLink, getApplication, getApprovalSettings, listApplicationEvents,
+  ADMIN_UNFENCED,  cancelApplication, countPendingApplications, createApplication, decideApplication, ensureGuild, expireDueApplications, forceLink, getApplication, getApprovalSettings, listApplicationEvents,
   listApplications, listAwaitingCompletion, listChannelHealthChecks, listChannelWork, listNoticesDue, markChannelMissing, migrate, recordChannelCreated, recordChannelDeleted, recordChannelFailure,
   recordCompletion, recordNotice, reopenApplication, requeueChannel, requeueCompletion, scheduleChannelCheck, setApprovalSettings, type Db,
 } from '../src/index.js';
@@ -32,7 +32,7 @@ describe('migration 0020 is additive', () => {
     const links = (await db.query('SELECT * FROM account_links ORDER BY id')).rows; const global = (await db.query('SELECT * FROM global_links ORDER BY id')).rows;
     const guilds = (await db.query('SELECT guild_id, name, community_type, language, require_staff_approval FROM guilds ORDER BY guild_id')).rows;
 
-    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual(['0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql']);
+    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual(['0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql', '0024_application_work_claims.sql']);
     expect((await db.query('SELECT * FROM account_links ORDER BY id')).rows).toEqual(links);
     expect((await db.query('SELECT * FROM global_links ORDER BY id')).rows).toEqual(global);
     expect((await db.query('SELECT guild_id, name, community_type, language, require_staff_approval FROM guilds ORDER BY guild_id')).rows).toEqual(guilds);
@@ -234,7 +234,7 @@ describe('review channel bookkeeping', () => {
     expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan1' });
     await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) });
     expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'pending_delete', reviewChannelId: 'chan1' });
-    await recordChannelDeleted(db, a.id);
+    await recordChannelDeleted(db, a.id, ADMIN_UNFENCED);
     expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'deleted' });
     expect(await listChannelWork(db, at(DAY))).toEqual([]);
   });
@@ -256,13 +256,13 @@ describe('review channel bookkeeping', () => {
     const a = await open(db, 'u1', { wantsChannel: true });
     let t = T0;
     for (let i = 1; i < APPLICATION_RULES.maxChannelAttempts; i++) {
-      expect(await recordChannelFailure(db, a.id, { error: 'missing_permission: ManageChannels', now: t })).toBe('retry');
+      expect(await recordChannelFailure(db, a.id, { error: 'missing_permission: ManageChannels', now: t, fence: ADMIN_UNFENCED })).toBe('retry');
       const row = (await getApplication(db, a.id))!;
       expect(row.channelAttempts).toBe(i); expect(row.channelNextAttemptAt!.getTime()).toBeGreaterThan(t.getTime());
       expect(await listChannelWork(db, t)).toEqual([]);                                    // not before the back-off has passed
       t = row.channelNextAttemptAt!; expect((await listChannelWork(db, t)).map((x) => x.id)).toEqual([a.id]);
     }
-    expect(await recordChannelFailure(db, a.id, { error: 'missing_permission: ManageChannels', now: t })).toBe('failed');
+    expect(await recordChannelFailure(db, a.id, { error: 'missing_permission: ManageChannels', now: t, fence: ADMIN_UNFENCED })).toBe('failed');
     expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'failed', channelError: 'missing_permission: ManageChannels' });
     expect(await requeueChannel(db, a.id, B, 'adm')).toBe(false);                         // another server cannot requeue it
     expect(await requeueChannel(db, a.id, A, 'adm')).toBe(true);
@@ -271,19 +271,19 @@ describe('review channel bookkeeping', () => {
   it('Discord Retry-After is honoured when longer than the back-off', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
-    await recordChannelFailure(db, a.id, { error: 'rate_limited', now: T0, retryAfterMs: 3_600_000 });
+    await recordChannelFailure(db, a.id, { error: 'rate_limited', now: T0, retryAfterMs: 3_600_000, fence: ADMIN_UNFENCED });
     expect((await getApplication(db, a.id))!.channelNextAttemptAt).toEqual(at(3_600_000));
   });
   it('a permanent failure stops immediately', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
-    expect(await recordChannelFailure(db, a.id, { error: 'bot removed', now: T0, permanent: true })).toBe('failed');
+    expect(await recordChannelFailure(db, a.id, { error: 'bot removed', now: T0, permanent: true, fence: ADMIN_UNFENCED })).toBe('failed');
   });
   it('a channel someone deleted by hand is queued for recreation; the row is untouched', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true }); await recordChannelCreated(db, a.id, 'c1');
-    await scheduleChannelCheck(db, a.id, at(-1)); expect((await listChannelHealthChecks(db, T0)).map((x) => x.id)).toEqual([a.id]);
-    await markChannelMissing(db, a.id);
+    await scheduleChannelCheck(db, a.id, at(-1), ADMIN_UNFENCED); expect((await listChannelHealthChecks(db, T0)).map((x) => x.id)).toEqual([a.id]);
+    await markChannelMissing(db, a.id, ADMIN_UNFENCED);
     expect(await getApplication(db, a.id)).toMatchObject({ status: 'pending', channelState: 'pending_create', reviewChannelId: null });
     expect((await listApplicationEvents(db, a.id, A)).map((e) => e.action)).toContain('channel_missing');
   });
@@ -295,24 +295,24 @@ describe('applicant notice and completion', () => {
     const mk = async (u: string) => { const a = await open(db, u); await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) }); return a.id; };
     const s = await mk('u1'), b = await mk('u2'), r = await mk('u3');
     expect(await listNoticesDue(db)).toHaveLength(3);
-    expect(await recordNotice(db, s, 'sent')).toBe('sent');
-    expect(await recordNotice(db, b, 'blocked')).toBe('failed');
-    for (let i = 1; i < APPLICATION_RULES.maxNoticeAttempts; i++) expect(await recordNotice(db, r, 'retry')).toBe('pending');
-    expect(await recordNotice(db, r, 'retry')).toBe('failed');
+    expect(await recordNotice(db, s, 'sent', ADMIN_UNFENCED)).toBe('sent');
+    expect(await recordNotice(db, b, 'blocked', ADMIN_UNFENCED)).toBe('failed');
+    for (let i = 1; i < APPLICATION_RULES.maxNoticeAttempts; i++) expect(await recordNotice(db, r, 'retry', ADMIN_UNFENCED)).toBe('pending');
+    expect(await recordNotice(db, r, 'retry', ADMIN_UNFENCED)).toBe('failed');
     expect(await listNoticesDue(db)).toEqual([]);
   });
   it('an approval stays "awaiting completion" until the completion succeeds (crash recovery)', async () => {
     const db = await world();
     const a = await open(db, 'u1'); await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) });
     expect((await listAwaitingCompletion(db, 25, at(60_000))).map((x) => x.id)).toEqual([a.id]);
-    await recordCompletion(db, a.id, { ok: false, error: 'discord down', now: at(10 * 60_000) });
+    await recordCompletion(db, a.id, { ok: false, error: 'discord down', now: at(10 * 60_000), fence: ADMIN_UNFENCED });
     expect(await getApplication(db, a.id)).toMatchObject({ completedAt: null, completionAttempts: 1, completionError: 'discord down' });
     expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 60_000))).toEqual([]);          // spaced out: not again within 2 minutes
     expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 121_000))).toHaveLength(1);
     expect(await requeueCompletion(db, a.id, B, 'adm')).toBe(false);                             // another server cannot touch it
     expect(await requeueCompletion(db, a.id, A, 'adm', at(10 * 60_000 + 500))).toBe(true);
     expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 1000))).toHaveLength(1);        // an administrator's retry is immediate
-    await recordCompletion(db, a.id, { ok: true });
+    await recordCompletion(db, a.id, { ok: true, fence: ADMIN_UNFENCED });
     expect(await getApplication(db, a.id)).toMatchObject({ completionError: null }); expect((await getApplication(db, a.id))!.completedAt).not.toBeNull();
     expect(await listAwaitingCompletion(db, 25, at(60_000))).toEqual([]);
   });

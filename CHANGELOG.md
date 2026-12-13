@@ -1,5 +1,19 @@
 # Changelog
 
+## Phase 6.1: Application Engine across instances (claims, fencing, recovery, manual notice retry)
+**Migration 0024 (additive, forward-only; see docs/MIGRATION_0024.md).** Apply it from ONE instance before starting the others; there is no migration lock between instances.
+**Added**
+- Review-channel, DM and completion work is **claimed atomically** (`FOR UPDATE SKIP LOCKED`) with a lease (5 / 2 / 10 minutes, database clock) and a per-row **fence** that grows with every claim. Every worker write carries its fence; a stale worker changes nothing. The fence is a required argument; `ADMIN_UNFENCED` is used only by the orphan sweep and is refused while a worker holds a live lease.
+- **Intent records** before Discord calls (`channel_creating_since`, `notice_sending_since`). Channel creation adopts a channel found by its marker, waits 2 minutes after an *ambiguous* failure, withdraws the intent only after a definitive rejection by the attempt that recorded it, and reports (never deletes) a second channel with the same marker.
+- A DM whose send was interrupted is **never resent automatically**: it becomes `failed / interrupted_unconfirmed`. New audited **manual retry**: `POST /api/guilds/:guildId/applications/:applicationId/retry-notice` (`{acknowledgeDuplicate: true}` required; idempotent; `write: true` authority scoped to that server) and a dashboard button with a duplicate warning (Arabic / English). The original history stays (`application_events` is append-only).
+- Tests: competing claimers, lease expiry and takeover, stale fences, crash and in-flight scenarios, manual retry concurrency, per-server isolation, a source audit of fenced writes, and the upgrade from the exact 0023 schema.
+**Fixed**
+- The bot's role-assignment filter silently skipped roles with Administrator / Manage Server / Manage Roles although the dashboard and API already allowed mapping them (approved policy: only `@everyone`, integration roles and roles at or above the bot are excluded). Removed; regression-tested. Dead `dangerous_permissions` branches, the unused `isDangerousRole` and their strings were removed from the dashboard code. Phase 5 template permission validation is unrelated and unchanged.
+- A DM delivered by Discord whose result could not be written to the database could be sent again; it is now left as an interrupted (unconfirmed) send.
+- A rate-limited server kept its other claimed rows leased for the lease duration; they are now returned immediately (fenced release).
+- Four web tests that still asserted the old sensitive-role restriction were rewritten to the approved policy; an intermittent `phase2-ui` failure was a test race (it acted on the page while the post-save re-render was still replacing it) and now waits for the re-rendered row; it failed 6 of 6 runs under CPU load before and passes 8 of 8 after.
+**Not changed / not verified:** the panel publish guard, the scheduler, Auto-Sync, the other workers, Docker and startup/migration coordination (later Phase 6 stages). Not tested: several OS processes, Docker, real Discord, the live game API.
+
 ## Phase 5: embassy ticket (manual approval), embassy lifecycle, server template engine
 **Migration 0023 (additive, forward-only; see docs/MIGRATION_0023.md).** Apply it fresh.
 **Embassy ticket**

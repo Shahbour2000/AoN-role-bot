@@ -11,8 +11,11 @@ For every linked member the engine decides, **per managed role**, one of three t
 | `unknown` | keep, report reason | nothing |
 
 *Managed roles* = exactly the Discord roles this server mapped (role mappings of enabled modules + enabled military ranks that have a role).
-Everything else on the member is never read for decisions and never touched. Roles that carry Administrator / Manage Server / Manage Roles,
-`@everyone`, integration roles and roles above the bot are never assigned or removed. The bot never deletes roles or edits permissions
+Everything else on the member is never read for decisions and never touched. `@everyone`, integration roles and roles at or above the bot's highest
+role are never assigned or removed (the bot also needs Manage Roles itself). A role is **not** excluded merely because it carries Administrator / Manage Server /
+Manage Roles: if it is below the bot, an administrator may map it and the bot will assign it, so mapping such a role hands its permissions to every member who
+earns it. Discord's own hierarchy remains the authority (Phase 6.1 aligned the bot's role filter with the dashboard and the API, which had already dropped the
+permission-based restriction). The bot never deletes roles or edits permissions
 (a source test enforces this). Running a sync twice with unchanged data makes zero Discord calls the second time.
 
 | Rule | `qualifies` | `not_qualifies` | `unknown` (nothing removed) |

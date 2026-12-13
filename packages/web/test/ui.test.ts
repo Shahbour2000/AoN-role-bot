@@ -259,13 +259,14 @@ describe('role mappings page', () => {
     expect((p.$('#map-value') as HTMLSelectElement).closest('.field')!.hasAttribute('hidden')).toBe(true);
     expect([...p.$$('#map-kind option')].some((o) => o.getAttribute('value') === 'ministers')).toBe(true);   // the general Ministers role is offered for country servers
   });
-  it('sensitive roles and roles already used as military ranks cannot be picked', async () => {
+  it('an Administrator-permission role below the bot CAN be picked without warning; a role above the bot is still flagged; roles used as military ranks cannot be picked', async () => {
     const { c, l } = await setup();
-    c.bot.roles.set(G1, [...c.bot.roles.get(G1)!, role('930001', 3, { permissions: String(0x8) })]);
+    c.bot.roles.set(G1, [...c.bot.roles.get(G1)!, role('930001', 3, { permissions: String(0x8) }), role('930002', 60, { permissions: String(0x8) })]);   // below / above the bot
     const ranks = await getLadder(c.db, G1); await saveLadder(c.db, G1, ranks.map((r) => (r.key === 'captain' ? { ...r, discordRoleId: '900002' } : r)), null);
     const p = await openApp(c, l, `#/g/${G1}/roles`); await waitFor(() => p.$('#map-kind'), 'form');
     const scope = p.$('.card .rolepick')!.parentElement!;
-    expect(rdisabled(ropt(scope, '930001'))).toBe(true); expect(ropt(scope, '930001').textContent).toContain('غير مسموحة');
+    expect(rdisabled(ropt(scope, '930001'))).toBe(false); expect(ropt(scope, '930001').querySelector('.badge.warn')).toBeNull();   // permissions alone neither block it nor warn
+    expect(ropt(scope, '930002').querySelector('.badge.warn')).not.toBeNull();                           // above the bot: still flagged "the bot cannot manage it" (Phase 3 design)
     expect(rdisabled(ropt(scope, '900002'))).toBe(true); expect(ropt(scope, '900002').textContent).toContain('مستخدمة في ربط آخر');
     expect(rdisabled(ropt(scope, '900001'))).toBe(false);
   });

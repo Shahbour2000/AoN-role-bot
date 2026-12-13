@@ -84,7 +84,9 @@ describe('Country roles page: proxy countries', () => {
     for (let i = 0; i < 80 && (await listRoleMappings(c.db, G1)).find((m) => m.kind === 'proxy_citizen')?.discordRoleId !== '900002'; i++) await new Promise((r) => setTimeout(r, 50));
     expect((await listRoleMappings(c.db, G1)).find((m) => m.kind === 'proxy_citizen')!.discordRoleId).toBe('900002');
     // remove (confirmation first)
-    click(p, p.$('.proxy-row[data-country="sd"] button.danger')); const dlg = await waitFor(() => p.$('.overlay .dialog'), 'dialog'); expect((await listRoleMappings(c.db, G1)).length).toBe(1);
+    // A successful save re-renders the page (a skeleton first): wait for the NEW row, not just for the database, before acting on the page again.
+    const fresh = await waitFor(() => { const e = p.$('.proxy-row[data-country="sd"]'); return e && e !== row && e.isConnected ? e : null; }, 'row re-rendered after the save');
+    click(p, fresh.querySelector('button.danger')); const dlg = await waitFor(() => p.$('.overlay .dialog'), 'dialog'); expect((await listRoleMappings(c.db, G1)).length).toBe(1);
     click(p, dlg.querySelector('button.danger')); await waitFor(() => p.$('#px-none'), 'removed'); expect((await listRoleMappings(c.db, G1)).length).toBe(0);
   });
   it('shows server errors in the page language (the server\'s own country, a role already used) and never adds anything', async () => {
@@ -239,7 +241,8 @@ describe('Country roles page: per-party and per-unit membership roles', () => {
     const row = p.$('#em-card-party .proxy-row[data-entity="pb"]')!; down(p, roleOpt(row, '900002')); click(p, [...row.querySelectorAll('button')].find((b) => b.textContent === 'Save')!);
     for (let i = 0; i < 80 && (await listRoleMappings(c.db, G1))[0]?.discordRoleId !== '900002'; i++) await new Promise((r) => setTimeout(r, 50));
     expect((await listRoleMappings(c.db, G1))[0]!.discordRoleId).toBe('900002');
-    click(p, p.$('#em-card-party .proxy-row[data-entity="pb"] button.danger')); const dlg = await waitFor(() => p.$('.overlay .dialog'), 'dialog'); expect((await listRoleMappings(c.db, G1)).length).toBe(1);
+    const fresh = await waitFor(() => { const e = p.$('#em-card-party .proxy-row[data-entity="pb"]'); return e && e !== row && e.isConnected ? e : null; }, 'row re-rendered after the save');   // the save re-renders the page
+    click(p, fresh.querySelector('button.danger')); const dlg = await waitFor(() => p.$('.overlay .dialog'), 'dialog'); expect((await listRoleMappings(c.db, G1)).length).toBe(1);
     click(p, dlg.querySelector('button.danger')); await waitFor(() => p.$('#em-none-party'), 'removed'); expect((await listRoleMappings(c.db, G1)).length).toBe(0);
   });
   it('the unit selector offers ONLY units owned by this country (a foreign unit inside the list is hidden); the shared leader / owner roles need no unit', async () => {
