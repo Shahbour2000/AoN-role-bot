@@ -51,7 +51,7 @@ How it stays reliable (no in-memory timers carry the schedule):
   (two workers cannot take the same slot; a long outage causes one catch-up run, not one per missed slot). Guilds run one at a time because the
   game API limit (60 requests/min per IP) is shared.
 - A running manual or scheduled job postpones the claim; the database allows only one running server-wide job per guild.
-- A failed scheduled run is retried within 30 minutes. On startup, interrupted jobs are marked failed and their guilds become due immediately.
+- A failed scheduled run is retried within 30 minutes. A running job is **owned** by one worker through a lease (2 minutes, renewed by a heartbeat and by every progress write) and a fence. A job whose lease ran out (its worker died or got stuck) is marked failed by whichever instance ticks first - every scheduler tick, and when a new run starts - and an interrupted scheduled run makes its guild due immediately. Starting an instance does NOT fail other instances' running jobs. A worker that lost its job stops and writes nothing (details: docs/CONCURRENCY.md, Phase 6.2).
 - Manual runs do not move the schedule.
 
 **Deployment requirement:** run the bot process (`packages/bot`, `npm start -w @aon/bot`) as a persistent worker (it hosts the Discord

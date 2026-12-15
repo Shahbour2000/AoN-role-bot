@@ -1,13 +1,27 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PANEL_BUTTON_ID, PANEL_DEFAULTS, EMPTY_PANEL, panelFingerprint, resolvePanel, type PanelMessage } from '@aon/core';
-import { getPanel, savePanelSettings, updateGuildSettings, type Db } from '@aon/db';
+import { PANEL_CLAIM_LEASE_MS, PANEL_INTENT_SETTLE_MS, PanelClaimLostError, claimPanelPublish, getPanel, savePanelSettings, updateGuildSettings, withPanelClaim, type Db } from '@aon/db';
 import { PanelPublishError, publishVerificationPanel, type PanelPublisher } from '../src/index.js';
 import { setup } from './harness.js';
 
+/** key-order independent: the intent travels through a jsonb column, which does not keep key order */
+const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as object).sort(([a], [b]) => a.localeCompare(b))) : x));
 class FakePublisher implements PanelPublisher {
   next = 1; messages = new Map<string, { channelId: string; message: PanelMessage }>(); calls: string[] = [];
   failWith: PanelPublishError | Error | null = null; removeFails = false; gate: Promise<void> | null = null;
-  async post(g: string, c: string, m: PanelMessage) { this.calls.push(`post:${c}`); if (this.gate) await this.gate; if (this.failWith) throw this.failWith; const id = `m${this.next++}`; this.messages.set(id, { channelId: c, message: m }); return { messageId: id }; }
+  nonces: string[] = []; crashAfterPost = false; createdAt = new Map<string, number>(); clock = () => Date.now();
+  async post(g: string, c: string, m: PanelMessage, opts?: { nonce?: string }) {
+    this.calls.push(`post:${c}`); if (opts?.nonce) this.nonces.push(opts.nonce); if (this.gate) await this.gate; if (this.failWith) throw this.failWith;
+    const id = `m${this.next++}`; this.messages.set(id, { channelId: c, message: m }); this.createdAt.set(id, this.clock());
+    if (this.crashAfterPost) throw new Error('process died after Discord created the message');   // the message EXISTS, the caller never learns it
+    return { messageId: id };
+  }
+  /** What the Discord adapter does: this bot's message in the channel, created since `sinceMs`, with this content, not one already recorded. */
+  async findPosted(_g: string, c: string, m: PanelMessage, o: { sinceMs: number; excludeMessageIds: string[] }): Promise<{ id: string; others: string[] } | null> {
+    this.calls.push('find');
+    const hit = [...this.messages].filter(([id, v]) => v.channelId === c && canon(v.message) === canon(m) && !o.excludeMessageIds.includes(id) && (this.createdAt.get(id) ?? 0) >= o.sinceMs - 30_000).map(([id]) => id);
+    return hit.length ? { id: hit.at(-1)!, others: hit.slice(0, -1).reverse() } : null;
+  }
   async edit(_g: string, c: string, id: string, m: PanelMessage) { this.calls.push(`edit:${id}`); if (this.failWith) throw this.failWith; const cur = this.messages.get(id); if (!cur || cur.channelId !== c) return false; cur.message = m; return true; }
   async remove(_g: string, c: string, id: string) { this.calls.push(`remove:${id}`); if (this.removeFails) throw new Error('forbidden'); if (this.messages.get(id)?.channelId === c) this.messages.delete(id); }
 }
@@ -78,7 +92,8 @@ describe('publishing the verification panel', () => {
     expect(pub.messages.size).toBe(1); expect(await run()).toMatchObject({ ok: true, action: 'edited' });
   });
   it('if recording the message in the database fails, the just-posted message is removed (no orphan panel)', async () => {
-    const broken = { ...db, query: async (sql: string, p?: unknown[]) => { if (/INSERT INTO verification_panels/.test(sql)) throw new Error('db down'); return db.query(sql, p); }, tx: db.tx.bind(db) } as Db;
+    const guard = (d: Db): Db => ({ ...d, query: async (sql: string, p?: unknown[]) => { if (/INSERT INTO verification_panels/.test(sql)) throw new Error('db down'); return d.query(sql, p); } }) as Db;
+    const broken = { ...guard(db), tx: <T,>(f: (t: Db) => Promise<T>) => db.tx((t) => f(guard(t))) } as Db;   // the save now happens inside the claim transaction
     const r = await publishVerificationPanel({ db: broken, publisher: pub }, { guildId: 'A', actorId: 'x', source: 'command' });
     expect(r).toEqual({ ok: false, code: 'discord_error' }); expect(pub.messages.size).toBe(0);
   });
@@ -98,5 +113,98 @@ describe('publishing the verification panel', () => {
     await savePanelSettings(db, 'A', { ...EMPTY_PANEL, language: 'en' }, 'a'); await run();
     expect(pub.messages.get('m1')!.message.embed.title).toBe(PANEL_DEFAULTS.en.title);
     expect(resolvePanel(EMPTY_PANEL, 'ar').embed.title).toBe(PANEL_DEFAULTS.ar.title);
+  });
+});
+
+// ---- Phase 6.2: the cross-instance publish guard (database claim + intent + adoption) --------------------------------------------------------------------------
+describe('the publish guard is a database claim, not process memory', () => {
+  const T = new Date('2026-11-12T12:00:00Z'); const at = (ms: number) => new Date(T.getTime() + ms);
+  const as = (workerId: string, now: Date, p: PanelPublisher = pub, mode?: 'new') => publishVerificationPanel({ db, publisher: p, now: () => now, workerId }, { guildId: 'A', actorId: 'admin1', source: 'dashboard', ...(mode ? { mode } : {}) });
+  const intent = async () => (await db.query<{ intent_at: Date | null; fence: string }>(`SELECT intent_at, fence FROM panel_publish_claims WHERE guild_id='A' AND kind='verification'`)).rows[0]!;
+
+  it('a claim held by ANOTHER publisher (another instance) makes this publish "busy" without touching Discord; it is free again after the lease', async () => {
+    const other = await claimPanelPublish(db, { guildId: 'A', kind: 'verification', owner: 'instance-2', now: T });
+    expect(other.ok).toBe(true);
+    expect(await as('instance-1', at(30_000))).toEqual({ ok: false, code: 'busy' }); expect(pub.calls).toEqual([]);
+    expect(await as('instance-1', at(PANEL_CLAIM_LEASE_MS + 1))).toMatchObject({ ok: true, action: 'posted' });
+  });
+  it('a publisher whose claim was taken over can no longer save anything (fence), and the newer publisher\'s record stays', async () => {
+    const a = await claimPanelPublish(db, { guildId: 'A', kind: 'verification', owner: 'old', now: T }); if (!a.ok) throw new Error();
+    const b = await claimPanelPublish(db, { guildId: 'A', kind: 'verification', owner: 'new', now: at(PANEL_CLAIM_LEASE_MS + 1) }); if (!b.ok) throw new Error();
+    expect(b.claim.fence).toBe(a.claim.fence + 1);
+    await expect(withPanelClaim(db, a.claim, async (t) => { await t.query(`UPDATE verification_panels SET published_message_id='stale' WHERE guild_id='A'`); })).rejects.toBeInstanceOf(PanelClaimLostError);
+    await withPanelClaim(db, b.claim, async () => undefined);                          // the current owner still can
+    expect((await getPanel(db, 'A')).published?.messageId).not.toBe('stale');
+  });
+  it('six publishers at once (one process, one database): exactly one panel message, the others are told busy', async () => {
+    let open!: () => void; pub.gate = new Promise<void>((r) => { open = r; });
+    const all = Promise.all(Array.from({ length: 6 }, (_, i) => as(`w${i}`, T)));
+    await new Promise((r) => setTimeout(r, 50)); open();
+    const results = await all;
+    expect(results.filter((r) => r.ok)).toHaveLength(1); expect(results.filter((r) => !r.ok && r.code === 'busy')).toHaveLength(5);
+    expect(pub.messages.size).toBe(1);
+  });
+  it('every post carries a Discord nonce (<= 25 chars) that is new for each claim', async () => {
+    await as('w', T, pub, 'new'); await as('w', at(1_000), pub, 'new');
+    expect(pub.nonces).toHaveLength(2); expect(pub.nonces[0]).not.toBe(pub.nonces[1]); for (const n of pub.nonces) expect(n.length).toBeLessThanOrEqual(25);
+  });
+  it('CRASH after Discord created the message and before it was saved: the next publisher finds it and ADOPTS it - one panel, recorded, intent cleared', async () => {
+    pub.clock = () => T.getTime(); pub.crashAfterPost = true;
+    const crashed = await as('w1', T);
+    expect(crashed).toMatchObject({ ok: false, code: 'discord_error' }); expect(pub.messages.size).toBe(1);
+    expect((await intent()).intent_at).not.toBeNull();                                            // the interrupted attempt left its intent
+    expect((await getPanel(db, 'A')).published).toBeNull();                                        // and nothing was recorded
+    pub.crashAfterPost = false;
+    const recovered = await as('w2', at(10_000));                                                 // well inside the settle window: adoption does not need to wait
+    expect(recovered).toMatchObject({ ok: true, action: 'posted', messageId: 'm1' }); expect(pub.messages.size).toBe(1);   // NO second panel
+    expect(pub.calls.filter((c) => c.startsWith('post'))).toHaveLength(1);
+    expect((await getPanel(db, 'A')).published).toMatchObject({ channelId: 'c1', messageId: 'm1' }); expect((await intent()).intent_at).toBeNull();
+    expect((await audits('verification.panel_posted')).at(-1)?.details).toMatchObject({ adopted: true, messageId: 'm1' });
+    expect(await as('w3', at(20_000))).toMatchObject({ ok: true, action: 'edited', messageId: 'm1' });   // afterwards it is an ordinary panel
+  });
+  it('crash, message NOT findable, still inside the settle window: busy (the first request may still be delivered); after the window a new panel is posted and the intent cleared', async () => {
+    pub.clock = () => T.getTime(); pub.crashAfterPost = true; await as('w1', T);
+    pub.messages.clear(); pub.crashAfterPost = false;                                              // e.g. an administrator deleted it
+    expect(await as('w2', at(PANEL_INTENT_SETTLE_MS - 10_000))).toEqual({ ok: false, code: 'busy' });
+    expect(pub.calls.filter((c) => c.startsWith('post'))).toHaveLength(1);
+    expect(await as('w2', at(PANEL_INTENT_SETTLE_MS + PANEL_CLAIM_LEASE_MS + 5_000))).toMatchObject({ ok: true, action: 'posted' });
+    expect(pub.messages.size).toBe(1); expect((await intent()).intent_at).toBeNull();
+  });
+  it('adoption never takes the previously RECORDED panel, and never a message older than the intent', async () => {
+    pub.clock = () => T.getTime(); await as('w0', T);                                               // m1 recorded
+    pub.clock = () => T.getTime() + 60_000; pub.crashAfterPost = true; await as('w1', at(60_000), pub, 'new'); pub.crashAfterPost = false;   // m2 created, never recorded
+    const r = await as('w2', at(70_000), pub, 'new');
+    expect(r).toMatchObject({ ok: true, messageId: 'm2' });                                         // adopted the NEW one (m1 is excluded: it is the recorded panel)
+    expect((await getPanel(db, 'A')).published?.messageId).toBe('m2'); expect(pub.messages.has('m1')).toBe(false);   // the old panel was replaced
+  });
+  it('a DEFINITIVE refusal from Discord clears the intent (nothing can exist); an AMBIGUOUS failure keeps it', async () => {
+    pub.failWith = new PanelPublishError('missing_permissions', ['SendMessages']); await as('w', T);
+    expect((await intent()).intent_at).toBeNull();
+    pub.failWith = new PanelPublishError('discord_error', [], true); await as('w', at(5_000));
+    expect((await intent()).intent_at).not.toBeNull();
+    pub.failWith = null; expect(await as('w', at(8_000))).toEqual({ ok: false, code: 'busy' });   // unresolved and not findable: wait out the settle window
+  });
+  it('a failure to SAVE after a successful post removes the message and clears the intent (no orphan panel, nothing left to adopt)', async () => {
+    const broken = { ...db, tx: <T2,>(f: (t: Db) => Promise<T2>) => db.tx((t) => f({ ...t, query: async (sql: string, p?: unknown[]) => { if (/INSERT INTO verification_panels/.test(sql)) throw new Error('db down'); return t.query(sql, p); } } as Db)) } as Db;
+    const r = await publishVerificationPanel({ db: broken, publisher: pub, now: () => T, workerId: 'w' }, { guildId: 'A', actorId: 'x', source: 'command' });
+    expect(r).toMatchObject({ ok: false, code: 'discord_error' }); expect(pub.messages.size).toBe(0); expect((await intent()).intent_at).toBeNull();
+  });
+  it('servers are independent: a held claim in A never blocks B', async () => {
+    await setChannel('cB', 'B'); await claimPanelPublish(db, { guildId: 'A', kind: 'verification', owner: 'x', now: T });
+    expect(await publishVerificationPanel({ db, publisher: pub, now: () => T, workerId: 'w' }, { guildId: 'B', actorId: 'a', source: 'dashboard' })).toMatchObject({ ok: true });
+  });
+  it('SEVERAL matching messages: the NEWEST is adopted, the others are reported (log + audit) and never deleted', async () => {
+    pub.clock = () => T.getTime(); pub.crashAfterPost = true; await as('w1', T);            // m1 exists, unrecorded
+    pub.crashAfterPost = false; pub.messages.set('m9', { channelId: 'c1', message: [...pub.messages.values()][0]!.message }); pub.createdAt.set('m9', T.getTime() + 5_000);   // an identical later one (e.g. a nonce-less retry)
+    const r = await as('w2', at(10_000));
+    expect(r).toMatchObject({ ok: true, messageId: 'm9' });
+    expect(pub.messages.has('m1')).toBe(true);                                                  // the duplicate is left for the administrator: no automatic deletion
+    expect((await audits('verification.panel_posted')).at(-1)?.details).toMatchObject({ adopted: true, alsoMatching: ['m1'] });
+  });
+  it('a Discord RATE LIMIT (nothing created) is reported as rate_limited with the wait, clears the intent, and is not "busy" afterwards', async () => {
+    pub.failWith = new PanelPublishError('rate_limited', [], false, 7_000);
+    expect(await as('w', T)).toEqual({ ok: false, code: 'rate_limited', retryAfterMs: 7_000 });
+    expect((await intent()).intent_at).toBeNull();
+    pub.failWith = null; expect(await as('w', at(1_000))).toMatchObject({ ok: true, action: 'posted' });
   });
 });

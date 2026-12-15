@@ -141,7 +141,7 @@ describe('embassy resources after approval', () => {
   });
   it('a failed grant keeps the authorization pending and is retried without duplicating or removing anything', async () => {
     const w = await world(); w.discord.failAdd.add(R.general); const first = await approveAndComplete(w); expect(first.completion).toMatchObject({ ok: false }); expect((await listAuthorizations(w.db, G))[0]).toMatchObject({ status: 'granting' });
-    w.discord.failAdd.clear(); expect(await retryPendingGrants({ ...w.deps, now: () => new Date('2026-12-06T13:00:00Z') })).toBe(1); const e = (await getEmbassyByCountry(w.db, G, 'pl'))!;
+    w.discord.failAdd.clear(); expect(await retryPendingGrants({ ...w.deps, now: () => new Date(NOW().getTime() + 3_600_000) })).toBe(1); const e = (await getEmbassyByCountry(w.db, G, 'pl'))!;
     expect(held(w)).toEqual([R.general, e.roleId!].sort()); expect(await retryPendingGrants(w.deps)).toBe(0); expect(w.gw.count('createRole')).toBe(1); expect(await embassyReadiness({ db: w.db, embassyGateway: w.gw }, G, 'pl')).toMatchObject({ status: 'ready' });
   });
   it('the ambassador role is not given when the bot cannot assign it; a member who left is retried later', async () => {

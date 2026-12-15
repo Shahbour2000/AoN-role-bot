@@ -1,6 +1,7 @@
 import { APPLICATION_RULES, channelBackoffMs, computeExpiry, normalizeExpiryDays, type ApplicationStatus, type ApplicationType } from '@aon/core';
 import { audit } from './audit.js';
 import type { Db } from './db.js';
+import { dbNow } from './clock.js';
 
 export type ChannelState = 'none' | 'pending_create' | 'open' | 'pending_delete' | 'deleted' | 'failed';
 export type NoticeState = 'none' | 'pending' | 'sent' | 'failed';
@@ -95,7 +96,7 @@ export async function createApplication(db: Db, a: {
   guildId: string; type: ApplicationType; applicantDiscordId: string; playerId: string; playerUsername?: string | null; subject?: string;
   payload?: Record<string, unknown>; wantsChannel?: boolean; reopenedFrom?: string | null; now?: Date;
 }): Promise<CreateApplicationResult> {
-  const now = a.now ?? new Date(); const subject = a.subject ?? '';
+  const now = await dbNow(db, a.now); const subject = a.subject ?? '';
   try {
     return await db.tx(async (t): Promise<CreateApplicationResult> => {
       const days = (await t.query<{ d: number }>('SELECT application_expiry_days AS d FROM guilds WHERE guild_id=$1', [a.guildId])).rows[0]?.d;
@@ -174,7 +175,7 @@ const CHANNEL_AFTER_TERMINAL = `CASE WHEN channel_state IN ('open','pending_crea
  * self-review so the rule also holds if a caller forgets.
  */
 export async function decideApplication(db: Db, a: { id: string; guildId: string; decision: 'approved' | 'rejected'; reviewerId: string; reason?: string; now?: Date }): Promise<DecideResult> {
-  const now = a.now ?? new Date();
+  const now = await dbNow(db, a.now);
   if (!isUuid(a.id)) return { ok: false, code: 'NOT_FOUND' };
   return db.tx(async (t): Promise<DecideResult> => {
     const r = (await t.query<Row>('SELECT * FROM applications WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.id, a.guildId])).rows[0];
@@ -204,7 +205,7 @@ async function expireRowTx(t: Db, app: Application, now: Date): Promise<void> {
 
 /** Expires every pending application whose time is up (a restart after a long outage expires them all on the first pass). */
 export async function expireDueApplications(db: Db, o: { now?: Date; limit?: number } = {}): Promise<Application[]> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   return db.tx(async (t) => {
     const due = (await t.query<Row>(`SELECT * FROM applications WHERE status='pending' AND expires_at <= $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED`, [now, o.limit ?? 100])).rows.map(map);
     for (const app of due) await expireRowTx(t, app, now);
@@ -214,7 +215,7 @@ export async function expireDueApplications(db: Db, o: { now?: Date; limit?: num
 
 /** The applicant withdraws an OPEN application (no notice is sent: they just did it themselves). */
 export async function cancelApplication(db: Db, a: { id: string; guildId: string; applicantDiscordId: string; now?: Date }): Promise<boolean> {
-  const now = a.now ?? new Date();
+  const now = await dbNow(db, a.now);
   if (!isUuid(a.id)) return false;
   return db.tx(async (t) => {
     const { rows } = await t.query<Row>(`UPDATE applications SET status='cancelled', decided_at=$4, channel_attempts=0, channel_next_attempt_at=NULL, updated_at=$4, channel_state = ${CHANNEL_AFTER_TERMINAL}
@@ -262,7 +263,7 @@ export async function recordChannelNotNeeded(db: Db, id: string, fence: Fence): 
 }
 /** Failed channel work: back-off, then `failed` after the attempt limit (dashboard-only decisions continue; an administrator can retry). */
 export async function recordChannelFailure(db: Db, id: string, o: { error: string; now?: Date; retryAfterMs?: number; permanent?: boolean; fence: Fence }): Promise<'retry' | 'failed' | 'stale'> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   return db.tx(async (t) => {
     const r = (await t.query<Row>('SELECT * FROM applications WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!r) return 'failed';
@@ -316,13 +317,15 @@ export async function recordNotice(db: Db, id: string, result: 'sent' | 'blocked
 // ---------------------------------------------------------------- completion after approval (idempotent, recoverable)
 
 /** Approved applications whose type specific work is due. A failed attempt is retried after 2 min x attempts so far, and given up after the limit. */
-export async function listAwaitingCompletion(db: Db, limit = 25, now: Date = new Date()): Promise<Application[]> {
+export async function listAwaitingCompletion(db: Db, limit = 25, nowIn?: Date): Promise<Application[]> {
+  const now = await dbNow(db, nowIn);
   return (await db.query<Row>(
     `SELECT * FROM applications WHERE status='approved' AND completed_at IS NULL AND completion_attempts < $2 AND (completion_next_attempt_at IS NULL OR completion_next_attempt_at <= $3) ORDER BY decided_at LIMIT $1`,
     [limit, APPLICATION_RULES.maxChannelAttempts, now])).rows.map(map);
 }
 /** Approved applications that gave up completing (shown in the dashboard; an administrator can retry). */
-export async function requeueCompletion(db: Db, id: string, guildId: string, actor: string | null, now: Date = new Date()): Promise<boolean> {
+export async function requeueCompletion(db: Db, id: string, guildId: string, actor: string | null, nowIn?: Date): Promise<boolean> {
+  const now = await dbNow(db, nowIn);
   return db.tx(async (t) => {
     const { rows } = await t.query<Row>(`UPDATE applications SET completion_attempts=0, completion_error=NULL, completion_next_attempt_at=NULL, updated_at=$3 WHERE id=$1 AND guild_id=$2 AND status='approved' AND completed_at IS NULL RETURNING *`, [id, guildId, now]);
     if (!rows[0]) return false;
@@ -332,7 +335,7 @@ export async function requeueCompletion(db: Db, id: string, guildId: string, act
 }
 /** `permanent`: the failure can never succeed by waiting (e.g. the applicant is no longer eligible): stop retrying; an administrator can still requeue it. */
 export async function recordCompletion(db: Db, id: string, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date; fence: Fence }): Promise<boolean> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   return db.tx(async (t) => {
     const r = (await t.query<Row>(`SELECT * FROM applications WHERE id=$1 AND status='approved' FOR UPDATE`, [id])).rows[0];
     if (!r) return false;
@@ -438,7 +441,8 @@ export type NoticeRetryResult = { ok: true; application: Application } | { ok: f
  * Idempotent and serialized by the row lock: a second request finds the notice already pending (or settled) and changes nothing. The original
  * `notice_unconfirmed` event and every later attempt stay in the history; this adds `notice_manual_retry` with who asked, when, and what it replaced.
  */
-export async function requeueUnconfirmedNotice(db: Db, id: string, guildId: string, actor: string, now: Date = new Date()): Promise<NoticeRetryResult> {
+export async function requeueUnconfirmedNotice(db: Db, id: string, guildId: string, actor: string, nowIn?: Date): Promise<NoticeRetryResult> {
+  const now = await dbNow(db, nowIn);
   return db.tx(async (t) => {
     const r = (await t.query<Row>('SELECT * FROM applications WHERE id=$1 AND guild_id=$2 FOR UPDATE', [id, guildId])).rows[0];
     if (!r) return { ok: false, code: 'NOT_FOUND' } as const;

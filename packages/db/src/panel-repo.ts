@@ -1,6 +1,7 @@
 import { EMPTY_PANEL, type PanelButtonStyle, type PanelLang, type PanelSettings } from '@aon/core';
 import { audit } from './audit.js';
 import type { Db } from './db.js';
+import { dbNow } from './clock.js';
 
 export interface PublishedPanel { channelId: string; messageId: string; fingerprint: string | null; publishedAt: Date | null; publishedBy: string | null }
 export interface PanelRecord { settings: PanelSettings; published: PublishedPanel | null; updatedAt: Date | null; updatedBy: string | null }
@@ -41,7 +42,7 @@ export async function recordPanelPublished(db: Db, guildId: string, p: { channel
      VALUES ($1,$2,$3,$4,$5,$6)
      ON CONFLICT (guild_id) DO UPDATE SET published_channel_id=EXCLUDED.published_channel_id, published_message_id=EXCLUDED.published_message_id,
        published_fingerprint=EXCLUDED.published_fingerprint, published_at=EXCLUDED.published_at, published_by=EXCLUDED.published_by`,
-    [guildId, p.channelId, p.messageId, p.fingerprint, p.now ?? new Date(), p.actor]);
+    [guildId, p.channelId, p.messageId, p.fingerprint, await dbNow(db, p.now), p.actor]);
 }
 
 /** Forgets the published-message reference (the message was deleted in Discord). The presentation is kept. */

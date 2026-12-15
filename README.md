@@ -63,13 +63,17 @@ Run the bot + dashboard (needs the environment variables below and a machine tha
 cp .env.example .env   # fill in your own values; never commit .env
 npm start
 ```
-Migrations in `packages/db/migrations` are applied automatically and forward-only at startup (checksummed; there is no reset path).
+Migrations in `packages/db/migrations` are forward-only and checksummed (there is no reset path). By default every instance applies pending ones at startup under a database lock (safe with several instances); for production with several instances run `npm run migrate` as a deploy step and start the bot with `AON_MIGRATIONS=check` (docs/MIGRATION_0025_0026.md).
 **Back up the database before upgrading.**
 
 ### Configuration (`.env.example` lists everything)
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | PostgreSQL connection string |
+| `DATABASE_URL` | PostgreSQL connection string (Supabase direct, session pooler or transaction pooler all work: the code uses only transaction-scoped state; the startup log names the kind without printing secrets) |
+| `AON_MIGRATIONS` | `auto` (default: apply pending migrations under a lock), `check` (verify only, wait for `npm run migrate`), `off` |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | per-statement limit sent as a startup parameter (default 30000). `0` = send none (use only if your pooler answers "unsupported startup parameter: statement_timeout") |
+| `AON_INTERACTIONS` | `on` (default) or `off`: `off` keeps this instance's workers but makes it ignore commands/buttons/modals (use on all but one instance if duplicate interaction delivery is confirmed) |
+| `AON_MIGRATIONS_WAIT_MS` | in `check` mode: how long to wait for a runner (default 120000) |
 | `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID` | the bot |
 | `APP_BASE_URL`, `DISCORD_CLIENT_SECRET`, `SESSION_SECRET` | dashboard (all three enable it); redirect = `APP_BASE_URL/auth/callback` |
 | `AON_API_BASE_URL` | game API (default `https://app.ageofnations.world/api/v1`) |

@@ -8,7 +8,7 @@
  *   when an administrator fixes the setting); rate limits and transient errors back off and retry; after `MAX_ATTEMPTS` the event is `failed`.
  * - One server can never block another: claims are capped per server, servers run independently, and a rate limit delays only that server's events.
  */
-import { audit, claimDueVerificationEvents, claimVerificationEventById, delayGuildEvents, enqueueVerificationEvent, getGuildConfig, markEventFailed, markEventRetry, markEventSent, markEventSkipped, releaseEvents, type Db, type VerificationEvent, type VerificationEventPayload, type VerificationEventKind } from '@aon/db';
+import { audit, dbNow, claimDueVerificationEvents, claimVerificationEventById, delayGuildEvents, enqueueVerificationEvent, getGuildConfig, markEventFailed, markEventRetry, markEventSent, markEventSkipped, releaseEvents, type Db, type VerificationEvent, type VerificationEventPayload, type VerificationEventKind } from '@aon/db';
 import { classifyDiscordError } from './member-sync.js';
 
 export type LogFailure = 'missing_permissions' | 'channel_unavailable' | 'rate_limited' | 'transient' | 'unknown';
@@ -39,16 +39,19 @@ export async function recordVerificationEvent(deps: Pick<VerificationLogDeps, 'd
 type Step = { kind: 'sent' } | { kind: 'retried'; rateLimitedUntil?: Date } | { kind: 'failed' } | { kind: 'skipped' };
 
 async function deliverOne(deps: VerificationLogDeps, ev: VerificationEvent, o: { noRetry?: boolean } = {}): Promise<Step & { code?: string; missing?: string[]; messageId?: string }> {
-  const now = (deps.now ?? (() => new Date()))();
+  const now = await dbNow(deps.db, deps.now?.());           // the DATABASE clock unless a test injects one
+  const lostClaim = (why: string): Step & { code: string } => { deps.log?.(`verification log: event ${ev.id} in ${ev.guildId}: claim lost (${why}); the newer holder owns it now`); return { kind: 'retried', code: 'claim_lost' }; };
   const cfg = await getGuildConfig(deps.db, ev.guildId);
-  if (!cfg) { await markEventSkipped(deps.db, ev.id, 'guild_missing'); return { kind: 'skipped', code: 'guild_missing' }; }
+  if (!cfg) { if (!(await markEventSkipped(deps.db, ev, 'guild_missing'))) return lostClaim('skip'); return { kind: 'skipped', code: 'guild_missing' }; }
   const channelId = cfg.verificationLogChannelId;
-  if (ev.kind !== 'test' && !cfg.verificationLogEnabled) { await markEventSkipped(deps.db, ev.id, 'log_disabled'); return { kind: 'skipped', code: 'log_disabled' }; }
-  if (!channelId) { await markEventSkipped(deps.db, ev.id, 'no_channel'); return { kind: 'skipped', code: 'no_channel' }; }
-  if (!deps.sink) { await markEventRetry(deps.db, ev.id, { error: 'sink_unavailable', nextAttemptAt: new Date(now.getTime() + retryDelayMs(ev.attempts + 1)) }); return { kind: 'retried', code: 'sink_unavailable' }; }
+  if (ev.kind !== 'test' && !cfg.verificationLogEnabled) { if (!(await markEventSkipped(deps.db, ev, 'log_disabled'))) return lostClaim('skip'); return { kind: 'skipped', code: 'log_disabled' }; }
+  if (!channelId) { if (!(await markEventSkipped(deps.db, ev, 'no_channel'))) return lostClaim('skip'); return { kind: 'skipped', code: 'no_channel' }; }
+  if (!deps.sink) { if (!(await markEventRetry(deps.db, ev, { error: 'sink_unavailable', nextAttemptAt: new Date(now.getTime() + retryDelayMs(ev.attempts + 1)) }))) return lostClaim('retry'); return { kind: 'retried', code: 'sink_unavailable' }; }
   try {
     const sent = await deps.sink.send({ event: ev, guildId: ev.guildId, channelId, lang: cfg.language, nonce: nonceOf(ev.id) });
-    await markEventSent(deps.db, ev.id, { channelId, messageId: sent.messageId, now });
+    // The message IS in Discord. If a newer worker re-claimed the event (our lease ran out during a slow send), it may send it again: the nonce makes
+    // Discord return the first message when the second send comes within its de-duplication window; beyond that window a duplicate is possible and unavoidable.
+    if (!(await markEventSent(deps.db, ev, { channelId, messageId: sent.messageId, now }))) { deps.log?.(`verification log: event ${ev.id} was delivered but its claim was lost before the result could be recorded`); return { kind: 'retried', code: 'claim_lost_after_send', messageId: sent.messageId }; }
     return { kind: 'sent', messageId: sent.messageId };
   } catch (e) {
     const f: { code: LogFailure; retryAfterMs?: number; missing: string[]; message: string } = e instanceof LogDeliveryError
@@ -58,14 +61,14 @@ async function deliverOne(deps: VerificationLogDeps, ev: VerificationEvent, o: {
     const attemptsAfter = ev.attempts + 1;
     if (permanent || o.noRetry || attemptsAfter >= MAX_ATTEMPTS) {
       const reason = permanent ? f.code : `${o.noRetry ? f.code : `max_attempts:${f.code}`}`;
-      await markEventFailed(deps.db, ev.id, reason);
+      if (!(await markEventFailed(deps.db, ev, reason))) return lostClaim('fail');
       await audit(deps.db, { guildId: ev.guildId, actor: null, action: 'verification.log.delivery_failed', target: channelId, details: { eventId: ev.id, kind: ev.kind, reason, attempts: attemptsAfter, ...(f.missing.length ? { missing: f.missing } : {}) } }).catch(() => undefined);
       deps.log?.(`verification log: event ${ev.id} in ${ev.guildId} failed (${reason})`);
       return { kind: 'failed', code: f.code, missing: f.missing };
     }
     const wait = f.code === 'rate_limited' ? Math.max(f.retryAfterMs ?? 2000, 1000) : retryDelayMs(attemptsAfter);
     const next = new Date(now.getTime() + wait);
-    await markEventRetry(deps.db, ev.id, { error: f.code, nextAttemptAt: next });
+    if (!(await markEventRetry(deps.db, ev, { error: f.code, nextAttemptAt: next }))) return lostClaim('retry');
     return { kind: 'retried', code: f.code, ...(f.code === 'rate_limited' ? { rateLimitedUntil: next } : {}) };
   }
 }
@@ -73,9 +76,9 @@ async function deliverOne(deps: VerificationLogDeps, ev: VerificationEvent, o: {
 /** One worker pass. Safe to call concurrently from several processes (leases). Never throws. */
 export async function deliverDueVerificationEvents(deps: VerificationLogDeps, opts: DeliverOptions = {}): Promise<DeliverSummary> {
   const sum: DeliverSummary = { claimed: 0, sent: 0, retried: 0, failed: 0, skipped: 0 };
-  const now = (deps.now ?? (() => new Date()))();
+  const now = await dbNow(deps.db, deps.now?.());
   let claimed: VerificationEvent[] = [];
-  try { claimed = await claimDueVerificationEvents(deps.db, { now, limit: opts.limit ?? 25, perGuild: opts.perGuild ?? 5, leaseMs: opts.leaseMs ?? 60_000 }); }
+  try { claimed = await claimDueVerificationEvents(deps.db, { ...(deps.now ? { now } : {}), limit: opts.limit ?? 25, perGuild: opts.perGuild ?? 5, leaseMs: opts.leaseMs ?? 60_000 }); }
   catch (e) { deps.log?.(`verification log: claim failed: ${e instanceof Error ? e.message.slice(0, 120) : 'error'}`); return sum; }
   sum.claimed = claimed.length;
   const byGuild = new Map<string, VerificationEvent[]>(); for (const ev of claimed) byGuild.set(ev.guildId, [...(byGuild.get(ev.guildId) ?? []), ev]);
@@ -85,11 +88,11 @@ export async function deliverDueVerificationEvents(deps: VerificationLogDeps, op
       try {
         const r = await deliverOne(deps, ev); sum[r.kind]++;
         if (r.kind === 'retried' && r.rateLimitedUntil) {                         // the channel is rate limited: stop for this server, hand the rest back
-          await releaseEvents(deps.db, events.slice(i + 1).map((x) => x.id), r.rateLimitedUntil); await delayGuildEvents(deps.db, ev.guildId, r.rateLimitedUntil, now); return;
+          await releaseEvents(deps.db, events.slice(i + 1), r.rateLimitedUntil); await delayGuildEvents(deps.db, ev.guildId, r.rateLimitedUntil, now); return;
         }
       } catch (e) {                                                                       // a database error on one event: retry it later, keep going
         deps.log?.(`verification log: event ${ev.id} errored: ${e instanceof Error ? e.message.slice(0, 120) : 'error'}`);
-        await releaseEvents(deps.db, [ev.id], new Date(now.getTime() + 30_000)).catch(() => undefined); sum.retried++;
+        await releaseEvents(deps.db, [ev], new Date(now.getTime() + 30_000)).catch(() => undefined); sum.retried++;
       }
     }
   };
@@ -106,7 +109,7 @@ export async function sendVerificationLogTest(deps: VerificationLogDeps, a: { gu
   if (!deps.sink) return { ok: false, code: 'sink_unavailable' };
   const queued = await enqueueVerificationEvent(deps.db, { guildId: a.guildId, kind: 'test', discordUserId: a.actor, payload: {}, ...(deps.now ? { now: deps.now() } : {}) });
   if (!queued) return { ok: false, code: 'not_configured' };
-  const ev = await claimVerificationEventById(deps.db, queued.id, { now: (deps.now ?? (() => new Date()))(), leaseMs: 60_000 });
+  const ev = await claimVerificationEventById(deps.db, queued.id, { ...(deps.now ? { now: deps.now() } : {}), leaseMs: 60_000 });
   if (!ev) return { ok: false, code: 'skipped' };
   const r = await deliverOne(deps, ev, { noRetry: true });
   await audit(deps.db, { guildId: a.guildId, actor: a.actor, action: 'verification.log.test', target: cfg.verificationLogChannelId, details: { ok: r.kind === 'sent', ...(r.kind === 'sent' ? {} : { code: r.code }) } }).catch(() => undefined);

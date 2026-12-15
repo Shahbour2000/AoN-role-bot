@@ -1,10 +1,12 @@
-import { clearRetiredRankRoles, getRetiredRankRoles, getLadder, getGuildConfig, finishSyncJob, isJobRunning, listActiveLinks, listRoleMappings, scheduleRetry, startSyncJob, updateJobProgress, audit, type Db } from '@aon/db';
+import { clearRetiredRankRoles, getRetiredRankRoles, getLadder, getGuildConfig, finishSyncJob, ownsSyncJob, renewSyncJobLease, listActiveLinks, listRoleMappings, scheduleRetry, startSyncJob, updateJobProgress, audit, SYNC_JOB_LEASE_MS, type Db, type JobLease } from '@aon/db';
 import type { Fetched } from '@aon/core';
 import type { CitizensIndex, GovernmentRoster, PartySummary, UnitSummary } from '@aon/client';
 import { syncMember, syncMemberExplain, type SyncContext, type UserSyncResult } from './member-sync.js';
 import type { DiscordGateway, GameData } from './ports.js';
 
-export interface GuildSyncDeps { db: Db; game: GameData; discord: DiscordGateway; now?: () => Date; sleep?: (ms: number) => Promise<void>; log?: (m: string) => void; batchSize?: number; maxConsecutiveRateLimited?: number }
+export interface GuildSyncDeps { db: Db; game: GameData; discord: DiscordGateway; now?: () => Date; sleep?: (ms: number) => Promise<void>; log?: (m: string) => void; batchSize?: number; maxConsecutiveRateLimited?: number;
+  /** Identity of this worker as a job owner (default: random per job). Tests use it to simulate two instances. */ workerId?: string;
+  /** Lease length and heartbeat period of a guild job (defaults: 2 min / lease÷6). The lease only ever expires when the worker stops beating. */ leaseMs?: number; heartbeatMs?: number }
 export interface GuildSyncCounts { total: number; processed: number; updated: number; unchanged: number; partial: number; failed: number; skipped: number; notProcessed: number; rolesAdded: number; rolesRemoved: number; membersBlocked: number }
 /** Aggregated, PII-light explanation of what happened (stored with the job and shown in the dashboard). */
 export interface GuildSyncDetails {
@@ -18,7 +20,8 @@ export interface GuildSyncDetails {
 }
 export type GuildSyncResult =
   | { ok: false; code: 'ALREADY_RUNNING' | 'GUILD_NOT_CONFIGURED' }
-  | { ok: true; jobId: string; status: 'succeeded' | 'failed' | 'cancelled'; counts: GuildSyncCounts; details: GuildSyncDetails; error?: string; results: UserSyncResult[] };
+  | { ok: true; jobId: string; status: 'succeeded' | 'failed' | 'cancelled'; counts: GuildSyncCounts; details: GuildSyncDetails; error?: string; results: UserSyncResult[];
+      /** true = this worker lost the job while running (cancelled, or recovered after its lease expired): `status` is what the DATABASE says, and nothing else was changed by this worker. */ ownershipLost?: true };
 
 /** Country-level data (roster, citizens) is identical for every member: fetch it once per run. Failures are NOT cached. */
 export function memoizeCountryData(game: GameData): GameData {
@@ -75,8 +78,12 @@ export async function syncGuild(deps: GuildSyncDeps, a: { guildId: string; kind:
   const ctx0 = await loadContext(deps, a.guildId);
   if (!ctx0) return { ok: false, code: 'GUILD_NOT_CONFIGURED' };
   const ctx: SyncContext = { ...ctx0, game: memoizeCountryData(deps.game) };
-  const job = await startSyncJob(deps.db, { guildId: a.guildId, kind: a.kind, requestedBy: a.requestedBy });
-  if (!job.ok) { if (a.kind === 'scheduled') await scheduleRetry(deps.db, a.guildId, now(), 5 * 60_000); return { ok: false, code: 'ALREADY_RUNNING' }; }
+  // Database-backed leases use the DATABASE clock; an injected clock (tests) is passed through as-is.
+  const dbNow = (): Date | undefined => deps.now?.();
+  const leaseMs = deps.leaseMs ?? SYNC_JOB_LEASE_MS;
+  const job = await startSyncJob(deps.db, { guildId: a.guildId, kind: a.kind, requestedBy: a.requestedBy, leaseMs, ...(deps.workerId ? { owner: deps.workerId } : {}), ...(dbNow() ? { now: dbNow()! } : {}) });
+  if (!job.ok) { if (a.kind === 'scheduled') await scheduleRetry(deps.db, a.guildId, dbNow(), 5 * 60_000); return { ok: false, code: 'ALREADY_RUNNING' }; }
+  const lease: JobLease = { jobId: job.jobId, owner: job.owner, fence: job.fence };
   const tag = `sync[guild=${a.guildId} job=${job.jobId} kind=${a.kind}]`;
   const started = now().getTime();
 
@@ -92,10 +99,19 @@ export async function syncGuild(deps: GuildSyncDeps, a: { guildId: string; kind:
   let status: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
   let error: string | undefined;
 
+  // Heartbeat on its own timer: one slow Discord / game-API call must not let the lease run out while this worker is alive. If the
+  // renewal is refused the job is no longer ours (cancelled, or recovered by another instance): stop at once.
+  let lost = false;
+  const beat = setInterval(() => { renewSyncJobLease(deps.db, lease, { leaseMs, ...(dbNow() ? { now: dbNow()! } : {}) }).then((ok) => { if (!ok) lost = true; }, () => { /* transient DB error: the next beat retries; the lease is still valid until it expires */ }); }, deps.heartbeatMs ?? Math.max(1_000, Math.floor(leaseMs / 6)));
+  beat.unref?.();
+
   try {
     outer: for (let i = 0; i < links.length; i += batch) {
-      if (a.signal?.aborted || !(await isJobRunning(deps.db, job.jobId))) { status = 'cancelled'; break; }
+      if (lost || a.signal?.aborted || !(await ownsSyncJob(deps.db, lease))) { status = 'cancelled'; break; }
       for (const link of links.slice(i, i + batch)) {
+        // Ownership is re-proved against the DATABASE before EVERY member (not only per batch): a worker that was frozen and wakes up after its job was
+        // recovered performs at most the member it was already inside, never a further one. (The heartbeat flag alone could lag behind by one round trip.)
+        if (lost || !(await ownsSyncJob(deps.db, lease))) { lost = true; status = 'cancelled'; break outer; }
         let r: UserSyncResult;
         try { r = await syncMember(ctx, link); }
         catch (e) { r = { discordUserId: link.discordUserId, playerId: link.playerId, outcome: 'failed', added: [], removed: [], blocked: [], skipped: [], lookups: {}, note: `unexpected:${e instanceof Error ? e.message.slice(0, 80) : 'error'}` }; }
@@ -113,17 +129,26 @@ export async function syncGuild(deps: GuildSyncDeps, a: { guildId: string; kind:
         consecutiveRl = Object.values(r.lookups).includes('rate_limited') ? consecutiveRl + 1 : 0;
         if (consecutiveRl >= maxRl) { status = 'failed'; error = 'rate_limited: stopped early to respect the API limit; remaining members were not processed'; break outer; }
       }
-      await updateJobProgress(deps.db, job.jobId, a.guildId, { ...counts });
+      if (!(await updateJobProgress(deps.db, lease, { ...counts }, { leaseMs, ...(dbNow() ? { now: dbNow()! } : {}) }))) { lost = true; status = 'cancelled'; break; }
       a.onProgress?.({ ...counts });
     }
   } catch (e) { status = 'failed'; error = e instanceof Error ? e.message.slice(0, 200) : 'unexpected error'; }
 
+  clearInterval(beat);
   counts.notProcessed = counts.total - counts.processed;
-  await finishSyncJob(deps.db, job.jobId, a.guildId, status, { ...counts }, error, { ...details });
+  const fin = await finishSyncJob(deps.db, lease, status, { ...counts }, error, { ...details }, dbNow() ? { now: dbNow()! } : {});
+  if (!fin.ok) {
+    // We no longer own this job. The database already holds its true state (cancelled by an administrator, or failed by lease recovery,
+    // which also rescheduled the guild). Change nothing else: no "success", no leftover clean-up, no retry, no lifecycle run.
+    const truth: 'cancelled' | 'failed' = fin.current === 'cancelled' ? 'cancelled' : 'failed';
+    await audit(deps.db, { guildId: a.guildId, actor: a.requestedBy, action: `sync.${a.kind}.ownership_lost`, details: { jobId: job.jobId, current: fin.current, ...counts } }).catch(() => undefined);
+    log(`${tag} ownership lost (job is ${fin.current ?? 'missing'} in the database); results of this worker were discarded`);
+    return { ok: true, jobId: job.jobId, status: truth, counts, details, error: 'ownership_lost', results, ownershipLost: true };
+  }
   // Every member was processed with no failure or blocked operation: leftovers of deleted rank roles have been cleaned.
   if (status === 'succeeded' && counts.notProcessed === 0 && counts.failed === 0 && counts.membersBlocked === 0) await clearRetiredRankRoles(deps.db, a.guildId, job.jobId);
   await audit(deps.db, { guildId: a.guildId, actor: a.requestedBy, action: `sync.${a.kind}.${status}`, details: { jobId: job.jobId, ...counts } });
-  if (status === 'failed' && a.kind === 'scheduled') await scheduleRetry(deps.db, a.guildId, now());          // do not wait a whole interval after a failed run
+  if (status === 'failed' && a.kind === 'scheduled') await scheduleRetry(deps.db, a.guildId, dbNow());          // do not wait a whole interval after a failed run
   log(`${tag} end status=${status} processed=${counts.processed}/${counts.total} updated=${counts.updated} unchanged=${counts.unchanged} partial=${counts.partial} failed=${counts.failed} skipped=${counts.skipped} rolesAdded=${counts.rolesAdded} rolesRemoved=${counts.rolesRemoved} durationMs=${now().getTime() - started}${error ? ` error="${error}"` : ''}`);
   return { ok: true, jobId: job.jobId, status, counts, details, ...(error ? { error } : {}), results };
 }

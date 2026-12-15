@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ENTITY_MEMBER_KINDS, MEMBERSHIP_FAMILIES, membershipFamilyOf, incompatibleMappings, isEntityMemberKind, isIdentityKind, isKindAllowed, isProxyKind, isSharedIdentityKind, type DemotionPolicy } from '@aon/core';
 import { audit } from './audit.js';
 import type { Db } from './db.js';
@@ -381,56 +382,110 @@ export async function recordLinkSync(db: Db, a: { linkId: string; guildId: strin
 }
 
 // ---- sync jobs ----------------------------------------------------------------------------------
-export type StartJob = { ok: true; jobId: string } | { ok: false; code: 'ALREADY_RUNNING' };
-export async function startSyncJob(db: Db, a: { guildId: string; kind: 'all' | 'scheduled'; requestedBy: string | null }): Promise<StartJob> {
+// Ownership model (Phase 6.2): a job is OWNED through (lease_owner, fence) and a lease renewed by heartbeat. Every write of the worker
+// is conditional on "status = running AND fence = mine AND owner = mine". Time is the DATABASE clock (`now` is only injected by tests).
+export const SYNC_JOB_LEASE_MS = 2 * 60_000;
+/** Grace for a running job that has NO lease (written by pre-6.2 code after the migration): it is recovered when it is older than this. */
+export const SYNC_JOB_LEGACY_GRACE_MS = 30 * 60_000;
+/** Proof of ownership. Required by every worker write, so forgetting it is a compile error. */
+export interface JobLease { readonly jobId: string; readonly owner: string; readonly fence: number }
+export type StartJob = ({ ok: true } & JobLease) | { ok: false; code: 'ALREADY_RUNNING' };
+const at = (now?: Date) => (now ? now.toISOString() : null);
+const isUnique = (e: unknown) => (typeof e === 'object' && e !== null && (e as { code?: string }).code === '23505') || /unique|duplicate/i.test(e instanceof Error ? e.message : '');
+
+export async function startSyncJob(db: Db, a: { guildId: string; kind: 'all' | 'scheduled'; requestedBy: string | null; owner?: string; leaseMs?: number; now?: Date }): Promise<StartJob> {
+  const owner = a.owner ?? `worker-${randomUUID()}`;
   try {
-    const { rows } = await db.query<{ id: string }>(`INSERT INTO sync_jobs (guild_id, kind, status, requested_by, started_at) VALUES ($1,$2,'running',$3,now()) RETURNING id`, [a.guildId, a.kind, a.requestedBy]);
-    return { ok: true, jobId: rows[0]!.id };
+    return await db.tx(async (t) => {
+      // A job whose lease ran out belongs to a dead worker: recover it now instead of making this guild wait for the sweeper.
+      await t.query(`UPDATE sync_jobs SET status='failed', error='lease expired (the worker stopped responding)', finished_at=COALESCE($2::timestamptz, now())
+                     WHERE guild_id=$1 AND kind IN ('all','scheduled') AND status IN ('queued','running') AND lease_expires_at < COALESCE($2::timestamptz, now())`, [a.guildId, at(a.now)]);
+      const { rows } = await t.query<{ id: string }>(
+        `INSERT INTO sync_jobs (guild_id, kind, status, requested_by, started_at, lease_owner, lease_expires_at, heartbeat_at, fence)
+         VALUES ($1,$2,'running',$3, COALESCE($4::timestamptz, now()), $5, COALESCE($4::timestamptz, now()) + ($6::bigint * interval '1 millisecond'), COALESCE($4::timestamptz, now()), 1) RETURNING id`,
+        [a.guildId, a.kind, a.requestedBy, at(a.now), owner, a.leaseMs ?? SYNC_JOB_LEASE_MS]);
+      return { ok: true as const, jobId: rows[0]!.id, owner, fence: 1 };
+    });
   } catch (e) {
-    if (/unique|duplicate/i.test(e instanceof Error ? e.message : '')) return { ok: false, code: 'ALREADY_RUNNING' };
+    if (isUnique(e)) return { ok: false, code: 'ALREADY_RUNNING' };
     throw e;
   }
 }
-export async function updateJobProgress(db: Db, jobId: string, guildId: string, counts: Record<string, number>): Promise<void> {
-  await db.query(`UPDATE sync_jobs SET counts=$3::jsonb WHERE id=$1 AND guild_id=$2 AND status='running'`, [jobId, guildId, JSON.stringify(counts)]);
+const OWNED = `id=$1 AND status='running' AND fence=$2 AND lease_owner=$3`;
+/** Heartbeat. false = this worker no longer owns the job (cancelled, recovered after its lease expired, replaced): it must stop. */
+export async function renewSyncJobLease(db: Db, lease: JobLease, o: { leaseMs?: number; now?: Date } = {}): Promise<boolean> {
+  return (await db.query(`UPDATE sync_jobs SET lease_expires_at = COALESCE($4::timestamptz, now()) + ($5::bigint * interval '1 millisecond'), heartbeat_at = COALESCE($4::timestamptz, now()) WHERE ${OWNED} RETURNING id`,
+    [lease.jobId, lease.fence, lease.owner, at(o.now), o.leaseMs ?? SYNC_JOB_LEASE_MS])).rows.length > 0;
 }
-export async function finishSyncJob(db: Db, jobId: string, guildId: string, status: 'succeeded' | 'failed' | 'cancelled', counts: Record<string, number>, error?: string, details: Record<string, unknown> = {}): Promise<void> {
-  await db.query(`UPDATE sync_jobs SET status=$3, counts=$4::jsonb, error=$5, details=$6::jsonb, finished_at=now() WHERE id=$1 AND guild_id=$2`, [jobId, guildId, status, JSON.stringify(counts), error ?? null, JSON.stringify(details)]);
+/** True while this worker still owns the job (read-only check; the writes below re-check atomically). */
+export async function ownsSyncJob(db: Db, lease: JobLease): Promise<boolean> {
+  return (await db.query(`SELECT 1 FROM sync_jobs WHERE ${OWNED}`, [lease.jobId, lease.fence, lease.owner])).rows.length > 0;
+}
+/** Progress counters; also renews the lease. false = ownership lost, nothing was written. */
+export async function updateJobProgress(db: Db, lease: JobLease, counts: Record<string, number>, o: { leaseMs?: number; now?: Date } = {}): Promise<boolean> {
+  return (await db.query(`UPDATE sync_jobs SET counts=$4::jsonb, lease_expires_at = COALESCE($5::timestamptz, now()) + ($6::bigint * interval '1 millisecond'), heartbeat_at = COALESCE($5::timestamptz, now()) WHERE ${OWNED} RETURNING id`,
+    [lease.jobId, lease.fence, lease.owner, JSON.stringify(counts), at(o.now), o.leaseMs ?? SYNC_JOB_LEASE_MS])).rows.length > 0;
+}
+export type FinishJob = { ok: true } | { ok: false; code: 'OWNERSHIP_LOST'; current: string | null };
+/** Terminal state. Only the current owner can write it: a lost job is never marked succeeded / failed / cancelled by its old worker. */
+export async function finishSyncJob(db: Db, lease: JobLease, status: 'succeeded' | 'failed' | 'cancelled', counts: Record<string, number>, error?: string, details: Record<string, unknown> = {}, o: { now?: Date } = {}): Promise<FinishJob> {
+  const r = await db.query(`UPDATE sync_jobs SET status=$4, counts=$5::jsonb, error=$6, details=$7::jsonb, finished_at=COALESCE($8::timestamptz, now()), lease_expires_at=NULL WHERE ${OWNED} RETURNING id`,
+    [lease.jobId, lease.fence, lease.owner, status, JSON.stringify(counts), error ?? null, JSON.stringify(details), at(o.now)]);
+  if (r.rows.length > 0) return { ok: true };
+  const cur = (await db.query<{ status: string }>('SELECT status FROM sync_jobs WHERE id=$1', [lease.jobId])).rows[0];
+  return { ok: false, code: 'OWNERSHIP_LOST', current: cur?.status ?? null };
 }
 export async function cancelSyncJob(db: Db, guildId: string, actor: string | null): Promise<boolean> {
-  const { rows } = await db.query<{ id: string }>(`UPDATE sync_jobs SET status='cancelled', finished_at=now() WHERE guild_id=$1 AND status='running' RETURNING id`, [guildId]);
+  const { rows } = await db.query<{ id: string }>(`UPDATE sync_jobs SET status='cancelled', finished_at=now(), lease_expires_at=NULL WHERE guild_id=$1 AND status='running' RETURNING id`, [guildId]);
   if (rows[0]) await audit(db, { guildId, actor, action: 'sync.cancelled', details: { jobId: rows[0].id } });
   return rows.length > 0;
 }
-export async function isJobRunning(db: Db, jobId: string): Promise<boolean> {
-  return (await db.query(`SELECT 1 FROM sync_jobs WHERE id=$1 AND status='running'`, [jobId])).rows.length > 0;
+/** Start time of a job (the order key of a synchronization run); null when unknown. */
+export async function getSyncJobStartedAt(db: Db, jobId: string): Promise<Date | null> {
+  if (!/^[0-9a-f-]{36}$/i.test(jobId)) return null;
+  return (await db.query<{ started_at: Date | null }>('SELECT started_at FROM sync_jobs WHERE id=$1::uuid', [jobId])).rows[0]?.started_at ?? null;
 }
-export async function recoverStaleJobs(db: Db, now: Date = new Date()): Promise<number> {
-  // After a crash/restart no job can still be running. Mark them failed so new ones can start, and make any
-  // auto-sync guild whose scheduled run was interrupted due again right away (the claim had already advanced its schedule).
-  const { rows } = await db.query<{ guild_id: string; kind: string }>(`UPDATE sync_jobs SET status='failed', error='interrupted by restart', finished_at=now() WHERE status IN ('running','queued') RETURNING guild_id, kind`);
-  const interrupted = [...new Set(rows.filter((r) => r.kind === 'scheduled').map((r) => r.guild_id))];
-  for (const g of interrupted) await db.query(`UPDATE guilds SET next_sync_at = $2::timestamptz WHERE guild_id=$1 AND auto_sync_enabled`, [g, now.toISOString()]);
-  return rows.length;
+/** True when this job exists as a SUCCEEDED scheduled run of this guild (the only kind of run that may count toward an ambassador streak). */
+export async function isSucceededScheduledRun(db: Db, guildId: string, jobId: string): Promise<boolean> {
+  if (!/^[0-9a-f-]{36}$/i.test(jobId)) return false;
+  return (await db.query(`SELECT 1 FROM sync_jobs WHERE id=$1::uuid AND guild_id=$2 AND kind='scheduled' AND status='succeeded'`, [jobId, guildId])).rows.length > 0;
+}
+/**
+ * Recovery by LEASE EXPIRY (any instance may run it at any time; replaces the old "fail everything at startup", which killed the healthy
+ * jobs of other instances). A job is recovered only when its lease has run out, or - for a row with no lease (written by pre-6.2 code) -
+ * when it is older than the legacy grace. A scheduled guild whose run was interrupted becomes due again at once (the claim had already
+ * advanced its schedule). The row is flipped by one conditional UPDATE, so a worker that finishes at the same instant either wins
+ * (its finish is applied first) or loses cleanly (it learns it lost): never both.
+ */
+export async function expireStaleSyncJobs(db: Db, o: { now?: Date; legacyGraceMs?: number } = {}): Promise<{ expired: number; guilds: string[] }> {
+  const { rows } = await db.query<{ guild_id: string; kind: string }>(
+    `UPDATE sync_jobs SET status='failed', error='lease expired (the worker stopped responding)', finished_at=COALESCE($1::timestamptz, now()), lease_expires_at=NULL
+     WHERE status IN ('queued','running') AND (
+       lease_expires_at < COALESCE($1::timestamptz, now())
+       OR (lease_expires_at IS NULL AND COALESCE(started_at, created_at) < COALESCE($1::timestamptz, now()) - ($2::bigint * interval '1 millisecond')))
+     RETURNING guild_id, kind`, [at(o.now), o.legacyGraceMs ?? SYNC_JOB_LEGACY_GRACE_MS]);
+  const guilds = [...new Set(rows.filter((r) => r.kind === 'scheduled').map((r) => r.guild_id))];
+  for (const g of guilds) await db.query(`UPDATE guilds SET next_sync_at = COALESCE($2::timestamptz, now()) WHERE guild_id=$1 AND auto_sync_enabled`, [g, at(o.now)]);
+  return { expired: rows.length, guilds };
 }
 
 // ---- scheduler ----------------------------------------------------------------------------------
 /**
  * Atomically CLAIMS every due guild (auto-sync on, next_sync_at <= now, no sync currently running) by advancing its
  * next_sync_at by one interval in the same statement. Two workers can never claim the same guild for the same slot
- * (the second one re-checks the row after the first commits). Manual syncs do not move the schedule.
+ * (the second one re-checks the row after the first commits). Manual syncs do not move the schedule. `now` defaults to the DATABASE clock.
  */
-export async function claimDueGuilds(db: Db, now: Date): Promise<string[]> {
+export async function claimDueGuilds(db: Db, now?: Date): Promise<string[]> {
   const { rows } = await db.query<{ guild_id: string }>(
-    `UPDATE guilds g SET next_sync_at = $1::timestamptz + (g.sync_interval_minutes * interval '1 minute')
-     WHERE g.auto_sync_enabled AND g.next_sync_at <= $1::timestamptz
+    `UPDATE guilds g SET next_sync_at = COALESCE($1::timestamptz, now()) + (g.sync_interval_minutes * interval '1 minute')
+     WHERE g.auto_sync_enabled AND g.next_sync_at <= COALESCE($1::timestamptz, now())
        AND NOT EXISTS (SELECT 1 FROM sync_jobs j WHERE j.guild_id=g.guild_id AND j.kind IN ('all','scheduled') AND j.status IN ('queued','running'))
-     RETURNING g.guild_id`, [now.toISOString()]);
+     RETURNING g.guild_id`, [at(now)]);
   return rows.map((r) => r.guild_id).sort();
 }
 /** A scheduled run that could not complete is retried soon instead of waiting a whole interval. */
-export async function scheduleRetry(db: Db, guildId: string, now: Date, delayMs = 30 * 60_000): Promise<void> {
-  await db.query(`UPDATE guilds SET next_sync_at = LEAST(next_sync_at, $2::timestamptz) WHERE guild_id=$1 AND auto_sync_enabled`, [guildId, new Date(now.getTime() + delayMs).toISOString()]);
+export async function scheduleRetry(db: Db, guildId: string, now?: Date, delayMs = 30 * 60_000): Promise<void> {
+  await db.query(`UPDATE guilds SET next_sync_at = LEAST(next_sync_at, COALESCE($2::timestamptz, now()) + ($3::bigint * interval '1 millisecond')) WHERE guild_id=$1 AND auto_sync_enabled`, [guildId, at(now), delayMs]);
 }
 export interface SyncStatus {
   enabled: boolean; intervalMinutes: number; nextSyncAt: Date | null; running: boolean;

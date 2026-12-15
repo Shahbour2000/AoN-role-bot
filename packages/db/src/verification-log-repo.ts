@@ -10,6 +10,7 @@
  */
 import { buildSearchKey, escapeLike, parseSearchQuery } from '@aon/core';
 import type { Db } from './db.js';
+import { dbNow } from './clock.js';
 import { getGuildConfig } from './guild-repo.js';
 
 export type VerificationEventKind = 'verified' | 'activated' | 'locked' | 'test';
@@ -30,13 +31,15 @@ export interface VerificationEvent {
   /** Names the member had in Discord when the event happened (M3). Display / search only; absent on older rows. */
   discordUsername?: string | null; discordDisplayName?: string | null;
   payload: VerificationEventPayload; createdAt: Date; status: VerificationEventStatus; attempts: number; nextAttemptAt: Date; lastError: string | null; sentAt: Date | null; channelId: string | null; messageId: string | null;
+  /** Fencing token of the claim that returned this event: every result write must pass it (a re-claimed event cannot be changed by its old worker). */
+  fence: number;
 }
 interface Row {
   id: string; guild_id: string; kind: VerificationEventKind; discord_user_id: string | null; player_id: string | null; player_username: string | null; attempt_id: string | null;
   discord_username?: string | null; discord_display_name?: string | null;
-  payload: VerificationEventPayload; created_at: Date; status: VerificationEventStatus; attempts: number; next_attempt_at: Date; last_error: string | null; sent_at: Date | null; channel_id: string | null; message_id: string | null;
+  payload: VerificationEventPayload; created_at: Date; status: VerificationEventStatus; attempts: number; next_attempt_at: Date; last_error: string | null; sent_at: Date | null; channel_id: string | null; message_id: string | null; fence?: string | number;
 }
-const map = (r: Row): VerificationEvent => ({ id: r.id, guildId: r.guild_id, kind: r.kind, discordUserId: r.discord_user_id, playerId: r.player_id, playerUsername: r.player_username, attemptId: r.attempt_id, discordUsername: r.discord_username ?? null, discordDisplayName: r.discord_display_name ?? null, payload: r.payload ?? {}, createdAt: new Date(r.created_at), status: r.status, attempts: r.attempts, nextAttemptAt: new Date(r.next_attempt_at), lastError: r.last_error, sentAt: r.sent_at ? new Date(r.sent_at) : null, channelId: r.channel_id, messageId: r.message_id });
+const map = (r: Row): VerificationEvent => ({ id: r.id, guildId: r.guild_id, kind: r.kind, discordUserId: r.discord_user_id, playerId: r.player_id, playerUsername: r.player_username, attemptId: r.attempt_id, discordUsername: r.discord_username ?? null, discordDisplayName: r.discord_display_name ?? null, payload: r.payload ?? {}, createdAt: new Date(r.created_at), status: r.status, attempts: r.attempts, nextAttemptAt: new Date(r.next_attempt_at), lastError: r.last_error, sentAt: r.sent_at ? new Date(r.sent_at) : null, channelId: r.channel_id, messageId: r.message_id, fence: Number(r.fence ?? 0) });
 
 /**
  * Records an event. When this server has no enabled log channel the row is stored as `skipped` (`log_disabled`): it stays in the history for M3 but is never
@@ -45,7 +48,7 @@ const map = (r: Row): VerificationEvent => ({ id: r.id, guildId: r.guild_id, kin
 export async function enqueueVerificationEvent(db: Db, e: { guildId: string; kind: VerificationEventKind; discordUserId?: string | null; playerId?: string | null; playerUsername?: string | null; discordUsername?: string | null; discordDisplayName?: string | null; attemptId?: string | null; payload?: VerificationEventPayload; now?: Date }): Promise<{ id: string; status: 'pending' | 'skipped' } | null> {
   const cfg = await getGuildConfig(db, e.guildId); if (!cfg) return null;
   const queue = e.kind === 'test' || (cfg.verificationLogEnabled && !!cfg.verificationLogChannelId);
-  const now = (e.now ?? new Date()).toISOString();
+  const now = (await dbNow(db, e.now)).toISOString();
   const clip = (x: string | null | undefined): string | null => { const v = typeof x === 'string' ? x.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 100) : ''; return v || null; };   // names are display text: control characters out, bounded
   const uname = clip(e.discordUsername); const dname = clip(e.discordDisplayName); const pname = e.playerUsername ?? null;
   const { rows } = await db.query<{ id: string }>(
@@ -59,48 +62,54 @@ export async function enqueueVerificationEvent(db: Db, e: { guildId: string; kin
  * Atomically claims due events (pending, due, not leased). At most `perGuild` per server and `limit` overall, so one server with a long backlog
  * (or a broken channel) can never starve the others. The claim sets a lease; if the process dies the lease simply expires and the row is claimable again.
  */
-export async function claimDueVerificationEvents(db: Db, a: { now: Date; limit: number; perGuild: number; leaseMs: number }): Promise<VerificationEvent[]> {
-  const now = a.now.toISOString(); const lease = new Date(a.now.getTime() + a.leaseMs).toISOString();
+export async function claimDueVerificationEvents(db: Db, a: { now?: Date; limit: number; perGuild: number; leaseMs: number }): Promise<VerificationEvent[]> {
+  const t = await dbNow(db, a.now); const now = t.toISOString(); const lease = new Date(t.getTime() + a.leaseMs).toISOString();
   const { rows } = await db.query<Row>(
     `WITH due AS (
        SELECT id, created_at, row_number() OVER (PARTITION BY guild_id ORDER BY created_at, id) AS rn
          FROM verification_log_events WHERE status='pending' AND next_attempt_at <= $1::timestamptz AND (lease_until IS NULL OR lease_until < $1::timestamptz)),
      pick AS (SELECT id FROM due WHERE rn <= $2 ORDER BY created_at LIMIT $3)
-     UPDATE verification_log_events e SET lease_until=$4::timestamptz, last_attempt_at=$1::timestamptz
+     UPDATE verification_log_events e SET lease_until=$4::timestamptz, last_attempt_at=$1::timestamptz, fence=e.fence+1
       FROM pick WHERE e.id = pick.id AND e.status='pending' AND (e.lease_until IS NULL OR e.lease_until < $1::timestamptz)
       RETURNING e.*`, [now, a.perGuild, a.limit, lease]);
   return rows.map(map).sort((x, y) => x.createdAt.getTime() - y.createdAt.getTime());
 }
 
 /** Claims ONE specific pending event (used by the dashboard test message so it never leases other events). */
-export async function claimVerificationEventById(db: Db, id: string, a: { now: Date; leaseMs: number }): Promise<VerificationEvent | null> {
-  const { rows } = await db.query<Row>(`UPDATE verification_log_events SET lease_until=$3::timestamptz, last_attempt_at=$2::timestamptz WHERE id=$1 AND status='pending' AND (lease_until IS NULL OR lease_until < $2::timestamptz) RETURNING *`, [id, a.now.toISOString(), new Date(a.now.getTime() + a.leaseMs).toISOString()]);
+export async function claimVerificationEventById(db: Db, id: string, a: { now?: Date; leaseMs: number }): Promise<VerificationEvent | null> {
+  const t = await dbNow(db, a.now);
+  const { rows } = await db.query<Row>(`UPDATE verification_log_events SET lease_until=$3::timestamptz, last_attempt_at=$2::timestamptz, fence=fence+1 WHERE id=$1 AND status='pending' AND (lease_until IS NULL OR lease_until < $2::timestamptz) RETURNING *`, [id, t.toISOString(), new Date(t.getTime() + a.leaseMs).toISOString()]);
   return rows[0] ? map(rows[0]) : null;
 }
-export async function markEventSent(db: Db, id: string, a: { channelId: string; messageId: string; now: Date }): Promise<boolean> {
-  const { rows } = await db.query(`UPDATE verification_log_events SET status='sent', attempts=attempts+1, sent_at=$2::timestamptz, channel_id=$3, message_id=$4, lease_until=NULL, last_error=NULL WHERE id=$1 AND status='pending' RETURNING id`, [id, a.now.toISOString(), a.channelId, a.messageId]);
+/** Every result write below is FENCED: it only applies while `claim.fence` is still the row's fence (nobody re-claimed it). false = this worker lost the event. */
+export interface EventClaim { id: string; fence: number }
+export async function markEventSent(db: Db, claim: EventClaim, a: { channelId: string; messageId: string; now?: Date }): Promise<boolean> {
+  const t = await dbNow(db, a.now);
+  const { rows } = await db.query(`UPDATE verification_log_events SET status='sent', attempts=attempts+1, sent_at=$2::timestamptz, channel_id=$3, message_id=$4, lease_until=NULL, last_error=NULL WHERE id=$1 AND status='pending' AND fence=$5 RETURNING id`, [claim.id, t.toISOString(), a.channelId, a.messageId, claim.fence]);
   return rows.length === 1;
 }
 /** Transient failure: stays pending, due again at `nextAttemptAt`. */
-export async function markEventRetry(db: Db, id: string, a: { error: string; nextAttemptAt: Date }): Promise<boolean> {
-  const { rows } = await db.query(`UPDATE verification_log_events SET attempts=attempts+1, next_attempt_at=$2::timestamptz, last_error=$3, lease_until=NULL WHERE id=$1 AND status='pending' RETURNING id`, [id, a.nextAttemptAt.toISOString(), a.error.slice(0, 200)]);
+export async function markEventRetry(db: Db, claim: EventClaim, a: { error: string; nextAttemptAt: Date }): Promise<boolean> {
+  const { rows } = await db.query(`UPDATE verification_log_events SET attempts=attempts+1, next_attempt_at=$2::timestamptz, last_error=$3, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$4 RETURNING id`, [claim.id, a.nextAttemptAt.toISOString(), a.error.slice(0, 200), claim.fence]);
   return rows.length === 1;
 }
-export async function markEventFailed(db: Db, id: string, error: string): Promise<boolean> {
-  const { rows } = await db.query(`UPDATE verification_log_events SET status='failed', attempts=attempts+1, last_error=$2, lease_until=NULL WHERE id=$1 AND status='pending' RETURNING id`, [id, error.slice(0, 200)]);
+export async function markEventFailed(db: Db, claim: EventClaim, error: string): Promise<boolean> {
+  const { rows } = await db.query(`UPDATE verification_log_events SET status='failed', attempts=attempts+1, last_error=$2, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$3 RETURNING id`, [claim.id, error.slice(0, 200), claim.fence]);
   return rows.length === 1;
 }
-export async function markEventSkipped(db: Db, id: string, reason: string): Promise<boolean> {
-  const { rows } = await db.query(`UPDATE verification_log_events SET status='skipped', last_error=$2, lease_until=NULL WHERE id=$1 AND status='pending' RETURNING id`, [id, reason.slice(0, 200)]);
+export async function markEventSkipped(db: Db, claim: EventClaim, reason: string): Promise<boolean> {
+  const { rows } = await db.query(`UPDATE verification_log_events SET status='skipped', last_error=$2, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$3 RETURNING id`, [claim.id, reason.slice(0, 200), claim.fence]);
   return rows.length === 1;
 }
 /** Hands claimed-but-unsent events back (lease released, no attempt counted) so a later tick can pick them up. */
-export async function releaseEvents(db: Db, ids: string[], nextAttemptAt: Date): Promise<void> {
-  if (!ids.length) return;
-  await db.query(`UPDATE verification_log_events SET lease_until=NULL, next_attempt_at=GREATEST(next_attempt_at,$2::timestamptz) WHERE id = ANY($1::uuid[]) AND status='pending'`, [ids, nextAttemptAt.toISOString()]);
+export async function releaseEvents(db: Db, claims: EventClaim[], nextAttemptAt: Date): Promise<void> {
+  if (!claims.length) return;
+  // fenced per event: an event that was re-claimed by a newer worker keeps ITS lease
+  await db.query(`UPDATE verification_log_events e SET lease_until=NULL, next_attempt_at=GREATEST(e.next_attempt_at,$3::timestamptz) FROM unnest($1::uuid[], $2::bigint[]) AS c(id, fence) WHERE e.id = c.id AND e.fence = c.fence AND e.status='pending'`, [claims.map((c) => c.id), claims.map((c) => c.fence), nextAttemptAt.toISOString()]);
 }
 /** Delays every other pending event of one server (a rate limit applies to the channel, not to one message). Other servers are untouched. */
-export async function delayGuildEvents(db: Db, guildId: string, until: Date, now: Date = new Date()): Promise<void> {
+export async function delayGuildEvents(db: Db, guildId: string, until: Date, nowIn?: Date): Promise<void> {
+  const now = await dbNow(db, nowIn);
   await db.query(`UPDATE verification_log_events SET next_attempt_at=GREATEST(next_attempt_at,$2::timestamptz) WHERE guild_id=$1 AND status='pending' AND (lease_until IS NULL OR lease_until < $3::timestamptz)`, [guildId, until.toISOString(), now.toISOString()]);
 }
 /** After an administrator fixed the channel / permissions: failed events of the last `sinceMs` are queued again. */

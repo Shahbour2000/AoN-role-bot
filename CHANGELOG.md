@@ -1,5 +1,25 @@
 # Changelog
 
+## Phase 6.2: ownership of sync jobs, panel publishing and outbox across instances; database clock; migration lock
+**Migrations 0025 and 0026 (additive, forward-only; docs/MIGRATION_0025_0026.md).** Stop all Phase 6.1 instances before starting 6.2 (6.1's startup fails every running sync job).
+**Added**
+- **Sync job ownership**: lease + heartbeat + fence on `sync_jobs`; every worker write is conditional on still owning the job; recovery by lease expiry (scheduler tick and new runs), not at startup.
+- **Panel publish guard in PostgreSQL** (`panel_publish_claims`): lease + fence + intent, nonce, adoption of a message created before a crash; replaces the in-process `Set`.
+- **Outbox fencing** (`verification_log_events.fence`): result writes and releases are conditional on the claim's fence.
+- **Ambassador streak ordering**: a run counts once, only if it is a recorded succeeded scheduled run of that server, and never if older than the last counted run.
+- **Migration lock** (transaction-level advisory lock + ledger re-check), `AON_MIGRATIONS=auto|check|off`, `npm run migrate`, and a secret-free startup line naming the DB connection kind.
+- `dbNow()`: PostgreSQL time for every lease/claim/schedule (embassy, template, outbox, grants, applications, panel); tests inject `now`.
+**Fixed**
+- A worker that finished after an administrator's cancel (or after its job was recovered) overwrote the job's state with `succeeded`; it can no longer write.
+- A new instance's startup failed the healthy running jobs of other instances (`recoverStaleJobs`, removed).
+- A stale outbox worker could clear the lease of the worker that re-claimed an event.
+- Docker healthcheck port now follows `SERVER_PORT` then `PORT` like the application.
+- Test suite: removed a dependency on a fixed calendar date (38 sync tests started failing on 2026-12-13); the embassy tests now start from the real time of the run.
+- Panel adoption is stricter (same author, same channel, same embed incl. colour/thumbnail, same button; several matches: newest adopted, others reported, none deleted). Discord failures are classified: 4xx except 408/429 = nothing created; 429 = `rate_limited` (HTTP 429 with the wait in the dashboard API); 408 / 5xx / network = ambiguous (intent kept).
+- A sync worker re-proves ownership before every member (a frozen worker that wakes up touches at most the member it was in).
+- `AON_INTERACTIONS=on|off`, `DATABASE_STATEMENT_TIMEOUT_MS`, `npm run verify:gateway`.
+**Not changed / not settled**: gateway interaction delivery across instances (unverified, documented, `npm run verify:gateway`); shared game-API budget, permanent Auto-Sync (6.3); guild-isolation review (6.4); Docker build and production hardening (6.5).
+
 ## Phase 6.1: Application Engine across instances (claims, fencing, recovery, manual notice retry)
 **Migration 0024 (additive, forward-only; see docs/MIGRATION_0024.md).** Apply it from ONE instance before starting the others; there is no migration lock between instances.
 **Added**

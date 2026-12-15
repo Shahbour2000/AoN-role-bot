@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cancelSyncJob, startSyncJob } from '@aon/db';
+import { cancelSyncJob, expireStaleSyncJobs, startSyncJob } from '@aon/db';
 import { syncGuild } from '../src/index.js';
 import { ROLE, link, map, rosterOf, setup } from './harness.js';
 
@@ -98,5 +98,72 @@ describe('memoizeCountryData', () => {
     h.game.citizens = { status: 'rate_limited' };
     await g.countryCitizens('eg'); await g.countryCitizens('eg');
     expect(h.game.requests.citizens).toBe(2);                          // rate-limited results are retried each time
+  });
+});
+
+// ---- Phase 6.2: a worker owns its job; losing it stops the worker and nothing it computed is written -----------------------------------------------------------------
+describe('job ownership during a run', () => {
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const jobRow = async (h: Awaited<ReturnType<typeof setup>>) => (await h.db.query<{ id: string; status: string; error: string | null; counts: Record<string, number> }>(`SELECT id, status, error, counts FROM sync_jobs WHERE guild_id='A' ORDER BY created_at DESC LIMIT 1`)).rows[0]!;
+  const audits = async (h: Awaited<ReturnType<typeof setup>>) => (await h.db.query<{ action: string }>(`SELECT action FROM audit_events WHERE guild_id='A' AND action LIKE 'sync.%' ORDER BY id`)).rows.map((r) => r.action);
+  const world = async (n = 4) => {
+    const h = await setup(); await map(h.db, 'A', 'president', ROLE.pres);
+    for (let i = 1; i <= n; i++) { await link(h.db, 'A', `d${i}`, `p${i}`); h.discord.give('A', `d${i}`); }
+    h.game.roster = rosterOf('eg', [{ userId: 'p1', role: 'president' }]); return h;
+  };
+  /** Another instance recovers this job as dead (lease forced to the past, then the sweep that any instance runs). */
+  const recoverAsDead = async (h: Awaited<ReturnType<typeof setup>>) => { await h.db.query(`UPDATE sync_jobs SET lease_expires_at = now() - interval '1 minute' WHERE guild_id='A' AND status='running'`); return expireStaleSyncJobs(h.db); };
+
+  it('a worker whose job was recovered by another instance stops at the next batch and reports the DATABASE truth: nothing is marked succeeded', async () => {
+    const h = await world();
+    const r = await syncGuild({ db: h.db, game: h.game, discord: h.discord, batchSize: 1 }, { guildId: 'A', kind: 'all', requestedBy: 'adm', onProgress: (c) => { if (c.processed === 1) void recoverAsDead(h); } });
+    expect(r).toMatchObject({ ok: true, ownershipLost: true, status: 'failed', error: 'ownership_lost' });
+    const row = await jobRow(h); expect(row.status).toBe('failed'); expect(row.error).toMatch(/lease expired/);
+    expect(await audits(h)).toContain('sync.all.ownership_lost'); expect(await audits(h)).not.toContain('sync.all.succeeded');
+    if (r.ok) expect(r.counts.processed).toBeLessThan(4);                                                       // it stopped instead of finishing the whole guild
+  });
+  it('REGRESSION: losing the job during the LAST batch (no further check happens) still cannot turn the recovered job into "succeeded"', async () => {
+    const h = await world(2);
+    const r = await syncGuild({ db: h.db, game: h.game, discord: h.discord, batchSize: 5 }, { guildId: 'A', kind: 'all', requestedBy: 'adm', onProgress: (c) => { if (c.processed === 2) void recoverAsDead(h); } });
+    await sleep(100);
+    expect(r).toMatchObject({ ok: true }); expect((await jobRow(h)).status).not.toBe('succeeded');
+  });
+  it('REGRESSION: an administrator\'s cancel in the last batch is final (the old worker used to overwrite it with "succeeded")', async () => {
+    const h = await world(2);
+    const r = await syncGuild({ db: h.db, game: h.game, discord: h.discord, batchSize: 5 }, { guildId: 'A', kind: 'all', requestedBy: 'adm', onProgress: (c) => { if (c.processed === 2) void cancelSyncJob(h.db, 'A', 'adm'); } });
+    await sleep(100);
+    expect(r).toMatchObject({ ok: true, status: 'cancelled' }); expect((await jobRow(h)).status).toBe('cancelled');
+  });
+  it('HEARTBEAT: a run much longer than its lease survives a recovery sweeper that runs the whole time; without heartbeats the same run is recovered and stops', async () => {
+    const slow = (h: Awaited<ReturnType<typeof setup>>) => new Proxy(h.discord, { get: (t, p) => { const v = (t as never)[p]; return typeof v === 'function' ? async (...a: unknown[]) => { await sleep(200); return (v as (...x: unknown[]) => unknown).apply(t, a); } : v; } });
+    for (const beating of [true, false]) {
+      const h = await world(3); const sweeper = setInterval(() => { void expireStaleSyncJobs(h.db); }, 60);
+      try {
+        const r = await syncGuild({ db: h.db, game: h.game, discord: slow(h), batchSize: 1, leaseMs: 250, heartbeatMs: beating ? 50 : 3_600_000 }, { guildId: 'A', kind: 'all', requestedBy: 'adm' });
+        if (beating) { expect(r).toMatchObject({ ok: true, status: 'succeeded' }); expect((await jobRow(h)).status).toBe('succeeded'); }
+        else { expect(r).toMatchObject({ ok: true, ownershipLost: true }); expect((await jobRow(h)).status).toBe('failed'); }
+      } finally { clearInterval(sweeper); }
+    }
+  }, 30_000);
+  it('another instance starting up (recovery pass) does not disturb a healthy job of this one', async () => {
+    const h = await world(3); let swept = 0;
+    const r = await syncGuild({ db: h.db, game: h.game, discord: h.discord, batchSize: 1 }, { guildId: 'A', kind: 'all', requestedBy: 'adm', onProgress: () => { void expireStaleSyncJobs(h.db).then((x) => { swept += x.expired; }); } });
+    await sleep(50);
+    expect(r).toMatchObject({ ok: true, status: 'succeeded' }); expect(swept).toBe(0); expect((await jobRow(h)).counts).toMatchObject({ processed: 3 });
+  });
+  it('a FROZEN worker that wakes up after its job was recovered completes at most the member it was already in: no further member is touched', async () => {
+    const h = await world(8);
+    h.game.roster = rosterOf('eg', Array.from({ length: 8 }, (_, i) => ({ userId: `p${i + 1}`, role: 'president' })));
+    let freeze!: () => void; const gate = new Promise<void>((r) => { freeze = r; }); let reached!: () => void; const atMember3 = new Promise<void>((r) => { reached = r; });
+    const frozen = new Proxy(h.discord, { get: (t, p) => { const v = (t as never)[p]; if (p !== 'getMemberRoles') return v; return async (g: string, u: string) => { if (u === 'd3') { reached(); await gate; } return (v as (...x: unknown[]) => unknown).call(t, g, u); }; } });
+    const run = syncGuild({ db: h.db, game: h.game, discord: frozen, batchSize: 8 }, { guildId: 'A', kind: 'all', requestedBy: 'adm' });
+    await atMember3;                                                    // the worker is inside member 3 ... and stalls
+    expect((await recoverAsDead(h)).expired).toBe(1);                   // ... its lease ran out and another instance recovered the job
+    freeze();                                                           // it wakes up
+    const r = await run;
+    expect(r).toMatchObject({ ok: true, ownershipLost: true });
+    const writes = h.discord.calls.filter((c) => c.startsWith('+')).map((c) => c.split(':')[0]);
+    expect(writes).not.toContain('+d4'); expect(writes).not.toContain('+d8');   // nothing after the member it was already processing
+    expect((await jobRow(h)).status).toBe('failed');
   });
 });

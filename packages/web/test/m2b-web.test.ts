@@ -54,7 +54,7 @@ describe('verification log API (M2b)', () => {
   it('enabling again re-queues the failed events of the last 24 h (and wakes the worker) so nothing is lost after a permissions fix', async () => {
     const { c, l, kicks } = await ctx(); await mut(c, l, 'PUT', LOG, { enabled: true, channelId: '700004' });
     const q = (await enqueueVerificationEvent(c.db, { guildId: G1, kind: 'verified', discordUserId: 'u1', playerId: 'p1', now: new Date() }))!;
-    await claimVerificationEventById(c.db, q.id, { now: new Date(), leaseMs: 1000 }); await markEventFailed(c.db, q.id, 'missing_permissions');
+    const claimed = await claimVerificationEventById(c.db, q.id, { now: new Date(), leaseMs: 1000 }); await markEventFailed(c.db, claimed!, 'missing_permissions');
     const r = await mut(c, l, 'PUT', LOG, { enabled: true, channelId: '700004' }); expect(r.json().requeued).toBe(1); expect(kicks()).toBe(1);
     expect((await getVerificationEvent(c.db, q.id))!.status).toBe('pending'); expect(r.json().log.outbox.pending).toBe(1);
   });

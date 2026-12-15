@@ -1,6 +1,7 @@
 import type { TemplateKind, TemplatePlan, TemplateResourceType, TrackedResource } from '@aon/core';
 import { audit } from './audit.js';
 import type { Db } from './db.js';
+import { dbNow } from './clock.js';
 
 /**
  * Server template runs (migration 0023). A run is the record of one preview -> confirmation -> execution. The database says what was planned and what was done;
@@ -28,7 +29,7 @@ const ACTIVE: RunStatus[] = ['queued', 'running', 'paused'];
 export async function createTemplateRun(db: Db, a: { guildId: string; plan: TemplatePlan; createdBy: string | null; now?: Date }): Promise<TemplateRun> {
   const r = (await db.query<Row>(
     `INSERT INTO template_runs (guild_id, kind, template_version, definition_hash, plan_hash, plan, created_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-    [a.guildId, a.plan.kind, a.plan.version, a.plan.definitionHash, a.plan.planHash, JSON.stringify(a.plan), a.createdBy, a.now ?? new Date()])).rows[0]!;
+    [a.guildId, a.plan.kind, a.plan.version, a.plan.definitionHash, a.plan.planHash, JSON.stringify(a.plan), a.createdBy, await dbNow(db, a.now)])).rows[0]!;
   await audit(db, { guildId: a.guildId, actor: a.createdBy, action: 'template.previewed', target: r.id, details: { kind: a.plan.kind, version: a.plan.version, counts: a.plan.counts, planHash: a.plan.planHash } });
   return map(r);
 }
@@ -49,7 +50,7 @@ export type ConfirmResult = { ok: true; run: TemplateRun } | { ok: false; code: 
  * worker (or the caller) executes it. A second confirmation of the same run, or of another run of the same server, is refused.
  */
 export async function confirmTemplateRun(db: Db, a: { id: string; guildId: string; planHash: string; actor: string; now?: Date }): Promise<ConfirmResult> {
-  const now = a.now ?? new Date();
+  const now = await dbNow(db, a.now);
   try {
     return await db.tx(async (t): Promise<ConfirmResult> => {
       const cur = (await t.query<Row>('SELECT * FROM template_runs WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.id, a.guildId])).rows[0];
@@ -78,7 +79,7 @@ export class StaleLeaseError extends Error { constructor() { super('template run
  * that was too slow can no longer change anything. Concurrent callers (any process) get different runs or nothing.
  */
 export async function claimTemplateRun(db: Db, o: { now?: Date; owner?: string; leaseMs?: number } = {}): Promise<TemplateRun | null> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   const r = (await db.query<Row>(
     `UPDATE template_runs SET status='running', started_at=COALESCE(started_at,$1), attempts=attempts+1, fence=fence+1, lease_owner=$2, lease_expires_at=$3 WHERE id = (
        SELECT id FROM template_runs WHERE (status IN ('queued','paused') AND (resume_at IS NULL OR resume_at <= $1)) OR (status='running' AND (lease_expires_at IS NULL OR lease_expires_at <= $1))
@@ -87,12 +88,12 @@ export async function claimTemplateRun(db: Db, o: { now?: Date; owner?: string; 
 }
 /** Extends the lease while the worker is still alive. False = the lease was lost: stop. */
 export async function renewTemplateLease(db: Db, run: { id: string; fence: number }, o: { now?: Date; leaseMs?: number } = {}): Promise<boolean> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   return (await db.query(`UPDATE template_runs SET lease_expires_at=$3 WHERE id=$1 AND fence=$2 AND status='running' RETURNING id`, [run.id, run.fence, new Date(now.getTime() + (o.leaseMs ?? TEMPLATE_LEASE_MS))])).rows.length > 0;
 }
 /** An administrator asks a stopped run (partial / failed) to try its unfinished steps again. Finished steps stay finished. */
 export async function requeueTemplateRun(db: Db, a: { id: string; guildId: string; actor: string; now?: Date }): Promise<{ ok: true } | { ok: false; code: 'NOT_FOUND' | 'NOT_RESUMABLE' | 'ACTIVE_RUN' }> {
-  const now = a.now ?? new Date();
+  const now = await dbNow(db, a.now);
   try {
     return await db.tx(async (t) => {
       const cur = (await t.query<Row>('SELECT * FROM template_runs WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.id, a.guildId])).rows[0];
@@ -109,8 +110,9 @@ export async function pauseTemplateRun(db: Db, run: { id: string; fence: number 
   return (await db.query(`UPDATE template_runs SET status='paused', resume_at=$3, last_error=$4, lease_owner=NULL, lease_expires_at=NULL WHERE id=$1 AND fence=$2 AND status='running' RETURNING id`, [run.id, run.fence, o.resumeAt, o.error.slice(0, 300)])).rows.length > 0;
 }
 export async function finishTemplateRun(db: Db, run: { id: string; fence: number }, o: { status: 'completed' | 'partial' | 'failed'; summary: Record<string, unknown>; error?: string | null; now?: Date }): Promise<boolean> {
+  const finishedAt = await dbNow(db, o.now);
   return db.tx(async (t) => {
-    const r = (await t.query<Row>(`UPDATE template_runs SET status=$3, finished_at=$4, summary=$5, last_error=$6, resume_at=NULL, lease_owner=NULL, lease_expires_at=NULL WHERE id=$1 AND fence=$2 AND status='running' RETURNING *`, [run.id, run.fence, o.status, o.now ?? new Date(), JSON.stringify(o.summary), o.error?.slice(0, 300) ?? null])).rows[0];
+    const r = (await t.query<Row>(`UPDATE template_runs SET status=$3, finished_at=$4, summary=$5, last_error=$6, resume_at=NULL, lease_owner=NULL, lease_expires_at=NULL WHERE id=$1 AND fence=$2 AND status='running' RETURNING *`, [run.id, run.fence, o.status, finishedAt, JSON.stringify(o.summary), o.error?.slice(0, 300) ?? null])).rows[0];
     if (r) await audit(t, { guildId: r.guild_id, actor: null, action: `template.${o.status}`, target: run.id, details: { kind: r.kind, summary: o.summary } });
     return !!r;
   });

@@ -2,13 +2,13 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Client, Events, GatewayIntentBits, REST, Routes } from 'discord.js';
 import { AonClient } from '@aon/client';
-import { createPgDb, migrate, recoverStaleJobs } from '@aon/db';
+import { createPgDb, describeConnection, expireStaleSyncJobs, parseMigrationMode, prepareSchema } from '@aon/db';
 import { afterScheduledSync, previewOneUser, retryPendingGrants, runEmbassyLifecycle, runTemplateWorkerPass, syncGuild, syncOneUser } from '@aon/sync';
 import { shippedTemplates } from '@aon/core';
 import { buildApp, createDiscordBotRest, createDiscordOAuth, loadWebConfig } from '@aon/web';
 import { purgeExpiredSessions } from '@aon/db';
 import { buildCommands } from './commands.js';
-import { loadConfig } from './config.js';
+import { loadConfig, parseInteractionsMode } from './config.js';
 import { DiscordJsGateway } from './discord-gateway.js';
 import { handleButton, handleCommand, handleModal, onGuildInstalled, type BotDeps } from './handlers.js';
 import { createDiscordPanelPublisher } from './panel-publisher.js';
@@ -26,11 +26,14 @@ const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
 
 async function main() {
   const cfg = loadConfig(process.env);
-  const db = createPgDb(cfg.databaseUrl, { ssl: cfg.dbSsl });
-  // Forward-only, checksummed migrations. There is deliberately no reset / db-push path at startup.
-  const m = await migrate(db, fileURLToPath(new URL('../../db/migrations', import.meta.url)));
-  log(`migrations applied: ${m.applied.length ? m.applied.join(', ') : 'none (up to date)'}`);
-  log(`recovered ${await recoverStaleJobs(db)} interrupted sync job(s) (their guilds are rescheduled immediately)`);
+  const db = createPgDb(cfg.databaseUrl, { ssl: cfg.dbSsl, statementTimeoutMs: cfg.dbStatementTimeoutMs });
+  log(`database: ${describeConnection(cfg.databaseUrl).summary}${cfg.dbSsl ? ', TLS verified' : ', TLS not forced by DATABASE_SSL'}`);
+  // Forward-only, checksummed migrations, serialized across instances by a transaction-level advisory lock (pooler-safe).
+  // AON_MIGRATIONS=auto (default) applies them, check only verifies (and waits for a separate `npm run migrate`), off skips the check.
+  const mig = await prepareSchema(db, fileURLToPath(new URL('../../db/migrations', import.meta.url)), { mode: parseMigrationMode(process.env['AON_MIGRATIONS']), ...(process.env['AON_MIGRATIONS_WAIT_MS'] ? { waitMs: Number(process.env['AON_MIGRATIONS_WAIT_MS']) } : {}), log });
+  log(`migrations (${mig.mode}): ${mig.applied.length ? `applied ${mig.applied.join(', ')}` : 'none applied by this instance'}`);
+  // Sync jobs are recovered by LEASE EXPIRY (never "everything running at startup": other instances' healthy jobs are not ours to fail).
+  { const r = await expireStaleSyncJobs(db); log(`recovered ${r.expired} sync job(s) whose lease had expired`); }
 
   const game = new AonClient({ baseUrl: cfg.apiBaseUrl });
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });   // no privileged intents required
@@ -44,7 +47,11 @@ async function main() {
     httpStats: () => ({ ...game.http.stats }), log, ...(cfg.mediaBaseUrl ? { mediaBaseUrl: cfg.mediaBaseUrl } : {}) };
 
   client.on(Events.GuildCreate, (g) => { onGuildInstalled(db, g.id, g.name).catch((e) => log(`guildCreate failed: ${e instanceof Error ? e.message : e}`)); });
-  client.on(Events.InteractionCreate, async (i) => {
+  // AON_INTERACTIONS=off: this instance keeps its gateway connection (workers, role sync) but does NOT handle commands, buttons or modals. It is the enforcement
+  // for "exactly one instance answers interactions" if duplicate delivery across instances is confirmed (docs/CONCURRENCY.md). Default: on.
+  const handleInteractions = parseInteractionsMode(process.env['AON_INTERACTIONS']);
+  log(`interactions: ${handleInteractions ? 'handled by this instance' : 'NOT handled by this instance (AON_INTERACTIONS=off)'}`);
+  if (handleInteractions) client.on(Events.InteractionCreate, async (i) => {
     try {
       if (i.isChatInputCommand()) await handleCommand(deps, toInvocation(i));
       else if (i.isButton()) await handleButton(deps, toButtonInvocation(i));

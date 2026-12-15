@@ -115,3 +115,75 @@ after acknowledging that a duplicate DM is possible. The action is idempotent, s
 * **Mock-tested:** the Discord side is an in-memory fake (`FakeReview`); the discord.js adapter was exercised only against fakes of the objects it uses.
 * **Not verified:** separate OS processes, Docker, and real Discord.
 
+## Phase 6.2: ownership of sync jobs, panel publishing, outbox, clock, migrations
+
+**Rule that runs through all of it:** the database is the coordinator and the **database clock** is the only clock. Process-local state (a `Set`, a mutex, an in-memory flag) is never the guarantee.
+
+| Workflow | Guarantee (mechanism) | Where proven |
+|---|---|---|
+| Guild sync jobs | one active job per guild (unique index); the job is OWNED: `lease_owner` + `fence` + `lease_expires_at`, renewed by a heartbeat timer and by every progress write; every write is `WHERE status='running' AND fence AND owner`; recovery is by **lease expiry** (any instance, every scheduler tick, and when a new run starts), never "everything running at startup" | `db/test/sync-job-ownership.test.ts`, `sync/test/guild-sync.test.ts`, `sync/test/sync-job-processes.test.ts` (real OS processes) |
+| `finishSyncJob` | atomic: the owner's finish and the sweeper's expiry race on one row, exactly one wins; a loser learns the truth (`OWNERSHIP_LOST` + current status) and writes nothing else. Also fixes the old bug that a worker finishing after an administrator's **cancel** overwrote `cancelled` with `succeeded` | same |
+| Ambassador streak | a run counts only if the database records it as a **succeeded scheduled run of that guild** (`isSucceededScheduledRun`), at most once per run key, and only if it is **not older than the last run already counted** (`last_check_run_started_at`). A late or duplicate result is ignored, so it can delay a revocation but never cause one | `sync/test/embassy-lifecycle.test.ts` (streak policy) |
+| Panel publishing | DB claim per (guild, kind): lease + fence; **intent** (channel + exact message) written before Discord is called; the message id is saved and the intent cleared in ONE transaction that re-proves ownership; Discord `nonce` + `enforce_nonce`; crash recovery by **adoption** (see below) | `sync/test/panel.test.ts`, `sync/test/panel-processes.test.ts` (real OS processes, fake Discord table) |
+| Verification-log outbox | each claim bumps `fence`; sent / retry / failed / skipped / release all carry it; a worker that lost the claim changes nothing (and a stale release no longer clears the new holder's lease) | `db/test/verification-log.test.ts` |
+| Embassy / template / outbox / grant leases | stamped and compared with `dbNow()` = PostgreSQL `now()` (tests inject `now`) | `db/test/clock.test.ts`, `sync/test/sync-job-processes.test.ts` (workers whose own clock is 400 days off) |
+| Migrations | transaction-level advisory lock + re-read of the ledger; `AON_MIGRATIONS=auto|check|off`; `npm run migrate` | `db/test/migrate-concurrency.test.ts` (up to 5 OS processes) |
+| No server-session state | scanned: no session-level advisory locks, `SET` without `LOCAL`, LISTEN/NOTIFY, temp tables, named prepared statements | `sync/test/pooler-safety.test.ts` |
+
+### Panel adoption: what Discord really allows
+Discord cannot attach an invisible marker to a message. What exists: (1) `nonce` + `enforce_nonce` on message creation (a repeated nonce from the same author returns the first
+message for a few minutes, so an automatic retry cannot post twice) and (2) reading the channel history. The implementation therefore **recognizes** an interrupted publish by
+*content* (title, description, footer, button id and label) AND *time* (created by this bot since the recorded intent, minus 30 s for clock difference), never adopting the message that is
+already recorded. If it finds nothing and the intent is younger than 2 minutes it answers `busy` (the first request may still be delivered); after that it posts a new panel.
+**Remaining window:** a message Discord created but that is neither findable (deleted by someone, hidden from the bot) nor reported back can be followed by a second panel after the settle window.
+Only *ambiguous* failures (network error, timeout, HTTP 5xx) keep the intent; a Discord refusal (4xx) clears it. A claim whose lease (2 min) ends while one Discord request is still in flight is treated as lost (a later holder may adopt or repeat).
+
+### Outbox: what stays unavoidable
+Sending a Discord message and recording it are two systems. If a worker's lease expires **during** a send, a second worker may send the same event. The event's nonce (the sink uses
+`enforceNonce`) makes Discord return the first message when the second send comes within its de-duplication window; beyond that window a duplicate log message is possible. The late
+worker's result write is refused (fence), so the database never records two outcomes.
+
+### Interactions and several gateway connections (status: NOT settled)
+`main.ts` creates one `Client` with the `Guilds` intent and no sharding. Two instances with the same token each open a gateway connection that identifies as shard 0 of 1. Discord's documentation
+describes sharding as splitting guilds across connections, but does **not state in the pages checked** what happens when two connections both claim the same shard; community reports say both
+receive every event. **No live test was possible from the development environment** (no route to Discord, no test token). Status: **probable, unverified** - not a confirmed defect, and no
+deduplication table was added (no migration 0027).
+* What is already true: a duplicate delivery cannot crash a handler (the second acknowledge fails with Discord error 40060 and is caught in `main.ts`), but any side effect performed *before* the first acknowledge can run twice.
+* **What `npm run verify:gateway` measures:** it opens TWO gateway connections with the same token and the same intent (`Guilds`) and no sharding, exactly like two instances, and counts for every interaction
+  how many of the connections received it (`deliveredToBoth` / `deliveredToOne`). Its verdict is "DUPLICATE DELIVERY CONFIRMED" only if at least one interaction reached both; with zero interactions it says nothing is
+  proven. It needs a test bot token and one click in a test server; it never prints the token and does not answer interactions. (Both connections live in one process; Discord's delivery does not depend on that.)
+* **How a single interaction-handling instance is enforced if it is confirmed:** `AON_INTERACTIONS=off` on every instance except one. An instance with `off` keeps its gateway connection (workers, role sync,
+  panel publishing) but registers no `InteractionCreate` handler, so it never answers or performs side effects for a command, button or modal; the startup log states which mode it runs in
+  (`parseInteractionsMode`, tested). Default is `on`, so a single instance behaves exactly as before. This is an operational rule, not a self-detecting guard: nothing stops an operator from leaving two instances on.
+* A database claim per interaction is NOT built (premise unconfirmed). If it is ever built it must not swallow a valid interaction: a short lease, with another instance allowed to take over an interaction that was not
+  acknowledged within Discord's 3-second window.
+
+### Reviewed and left as is (with reasons)
+* **member-sync per-member lock** (`memberChains`, `userLocks`) is per process. Two instances syncing the same member compute the same role difference from the same inputs and apply idempotent adds/removes; they converge. Assessed from the code; no test drives two real instances at one member. Revisit in 6.4.
+* **Game API budget (60 requests/minute per IP) is per process.** Several instances behind one IP can exceed it (HTTP 429, handled by the client's back-off). Needs a shared budget: Phase 6.3.
+* **`auto_sync`** exists consistently in the database column, `/sync status`, the settings API and the dashboard; the scheduler, `claimDueGuilds` and the recovery pass all respect it. Making it permanent (removing the toggle) is Phase 6.3.
+* **Docker healthcheck** now reads `SERVER_PORT`, then `PORT`, then 8080, like `loadConfig` (tested statically; the image itself has never been built: no Docker here). Phase 6.5 for the rest.
+
+### Review notes added at the end of Phase 6.2
+* **Legacy 30-minute grace (migration 0025).** A pre-6.2 job in flight when the migration runs gets a 30-minute lease owned by `legacy-6.1`. The number is a judgement, not a measurement: a sync is paced by the game API
+  (the client budgets 45 requests/minute per process) and by Discord, so a guild of several hundred members takes minutes, and 30 minutes comfortably exceeds that while still recovering a job whose 6.1 worker died within a
+  deploy window. It only delays the recovery of an ALREADY DEAD job; it cannot fail a live 6.2 job (those carry real leases). A live 6.1 worker older than 30 minutes could be marked failed and would then overwrite that
+  (6.1 has no guard): that is exactly the mixed-version situation the rollout rule forbids (stop every 6.1 instance first).
+* **Effects outside PostgreSQL after a lease is lost.** The fence stops every database write of the old worker. It cannot recall a Discord call already in flight. Bound: before EVERY member the worker re-proves ownership
+  against the database, so a worker that was frozen and wakes up completes at most the member it was already inside (tested: `guild-sync.test.ts`, "FROZEN worker"). That member's role writes may land after the new worker's
+  pass computed the member; the next run (or the new worker, if it reaches the member later) converges them. The panel and outbox have the analogous documented windows above.
+* **Member-sync across processes (tested).** `member-sync-processes.test.ts` runs 4 real OS processes on the same member at the same instant against PostgreSQL 16 (fake Discord tables with latency): all succeed, the final
+  role set is exactly the wanted one, only the wanted add / the unwanted removal are ever performed (duplicates of the same idempotent operation are possible and recorded), the wanted role is never removed, and a fifth
+  sync changes nothing. This holds while the game data is stable; changing game data during overlapping syncs can leave the member on the older answer until the next sync.
+* **Game API limit with several instances.** `aon-client` budgets 45 requests/minute **per process** (the API allows 60 per IP) and honours `Retry-After`. Instances that share an egress IP can therefore exceed 60/minute
+  when they sync at the same time. What then happens (from the code, not observed against the live API): the API answers 429, each client waits out `Retry-After`, lookups return `rate_limited`, a sync stops early after
+  `maxConsecutiveRateLimited` consecutive rate-limited members and ends as `failed` ("remaining members were not processed"), and a failed scheduled run is retried within 30 minutes. No data is corrupted; sync is slower
+  and members are processed in later runs. **Operational limit until Phase 6.3 adds a shared budget: let at most ONE instance run scheduled syncs per egress IP** (others can serve the dashboard, panels, outbox and
+  interactions as decided above); two instances are tolerable only if their syncs rarely coincide and you accept degraded runs.
+* **Connection modes and `statement_timeout`.** The migration runner and the claims use only transaction-scoped state (proven by the source scan and by a test that gives every non-transactional statement its own
+  connection). One thing was NOT proven: `pg` sends the pool's `statement_timeout` to the server as a STARTUP parameter (`node_modules/pg/lib/client.js`: `data.statement_timeout`). PgBouncer refuses it
+  ("unsupported startup parameter: statement_timeout") unless `ignore_startup_parameters` lists it (PostgreSQL mailing-list thread, 2025, with exactly this client). **I found no documentation either way for Supabase's
+  Supavisor, and no real Supabase connection was available, so compatibility of that one parameter with your pooler is unverified.** The project already sent it before 6.2, so a deployment that runs today accepts it.
+  If a pooler refuses it, set `DATABASE_STATEMENT_TIMEOUT_MS=0`: no startup parameter is sent and a client-side `query_timeout` (30 s; stops waiting but does not cancel the server query) is used instead. The migration runner
+  uses `SET LOCAL statement_timeout` / `lock_timeout` inside its transaction, which every pooler mode supports.
+

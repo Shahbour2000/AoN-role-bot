@@ -249,10 +249,10 @@ describe('migration 0024 on top of the exact Phase 5 schema (0023) with represen
     const snapshot = async () => ({
       apps: (await db.query(`SELECT ${OLD} FROM applications ORDER BY id`)).rows,
       events: (await db.query('SELECT id, application_id, guild_id, action, actor, details FROM application_events ORDER BY id')).rows,
-      tables: (await db.query(`SELECT table_name, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', table_schema, table_name), false, true, '')))[1]::text AS n FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name <> 'schema_migrations' ORDER BY table_name`)).rows,
+      tables: (await db.query(`SELECT table_name, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', table_schema, table_name), false, true, '')))[1]::text AS n FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name <> 'panel_publish_claims' AND table_name <> 'schema_migrations' ORDER BY table_name`)).rows,
     });
     const before = await snapshot();
-    const res = await migrate(db, MIGRATIONS_DIR); expect(res.applied).toEqual(['0024_application_work_claims.sql']);
+    const res = await migrate(db, MIGRATIONS_DIR); expect(res.applied).toEqual(['0024_application_work_claims.sql', '0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql']);
     expect(await snapshot()).toEqual(before);                                                    // not one existing value or row count changed
     const cols = (await db.query<{ channel_fence: string; notice_fence: string; completion_fence: string; channel_lease_expires_at: Date | null; channel_creating_since: Date | null; notice_sending_since: Date | null; notice_error: string | null }>(
       'SELECT channel_fence, notice_fence, completion_fence, channel_lease_expires_at, channel_creating_since, notice_sending_since, notice_error FROM applications')).rows;

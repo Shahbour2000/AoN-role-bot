@@ -501,6 +501,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
         case 'publisher_unavailable': return fail(reply, 503, 'publisher_unavailable');
         case 'missing_permissions': return fail(reply, 422, 'bot_missing_permissions', { missing: r.missing ?? [] });
         case 'channel_unavailable': return fail(reply, 422, 'invalid_channel');
+        case 'rate_limited': return fail(reply, 429, 'rate_limited', r.retryAfterMs ? { retryAfterMs: r.retryAfterMs } : {});   // Discord created nothing: retry later
         default: return fail(reply, 502, 'discord_error');
       }
     }
@@ -1001,6 +1002,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
         case 'publisher_unavailable': return fail(reply, 503, 'publisher_unavailable');
         case 'missing_permissions': return fail(reply, 422, 'bot_missing_permissions', { missing: r.missing ?? [] });
         case 'channel_unavailable': return fail(reply, 422, 'invalid_channel');
+        case 'rate_limited': return fail(reply, 429, 'rate_limited', r.retryAfterMs ? { retryAfterMs: r.retryAfterMs } : {});   // Discord created nothing: retry later
         default: return fail(reply, 502, 'discord_error');
       }
     }

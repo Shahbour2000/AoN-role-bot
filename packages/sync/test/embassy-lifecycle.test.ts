@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { EMBASSY_LIFECYCLE, decideLifecycle, rolesToRemove } from '@aon/core';
-import { forceLink, getEmbassyByCountry, getEmbassyById, listAuthorizationsPage, requeueRevocation, revokeAllForEmbassy, revokeAuthorization, updateEmbassy } from '@aon/db';
+import { finishSyncJob, startSyncJob, forceLink, getEmbassyByCountry, getEmbassyById, listAuthorizationsPage, requeueRevocation, revokeAllForEmbassy, revokeAuthorization, updateEmbassy } from '@aon/db';
 import { afterScheduledSync, applyRevocations, checkGuildAuthorizations, deliverRevocationNotices, ensureEmbassyResources, refreshEmbassyHealth, retryPendingGrants, runEmbassyLifecycle, type LifecycleDeps } from '../src/index.js';
-import { G, PLAYER, PLAYER2, R, USER, USER2, approveAndComplete, held, world, type W } from './embassy-world.js';
+import { G, NOW, PLAYER, PLAYER2, R, USER, USER2, approveAndComplete, held, world, type W } from './embassy-world.js';
 
-const T0 = new Date('2026-12-06T12:00:00Z'); const at = (ms: number) => new Date(T0.getTime() + ms); const H = 3_600_000;
+const T0 = NOW(); const at = (ms: number) => new Date(T0.getTime() + ms); const H = 3_600_000;
 const lc = (w: W, now: Date = T0): LifecycleDeps => ({ db: w.db, game: w.game, discord: w.discord, embassyGateway: w.gw, now: () => now });
 let seq = 0; const nextRun = () => `sync-job-${++seq}`;
+/** A real SUCCEEDED scheduled run of guild G as the database records it (what the scheduler hands to afterScheduledSync). */
+const realRun = async (w: W) => { const j = await startSyncJob(w.db, { guildId: G, kind: 'scheduled', requestedBy: null }); if (!j.ok) throw new Error('job'); expect((await finishSyncJob(w.db, j, 'succeeded', {})).ok).toBe(true); return j.jobId; };
 const authOf = async (w: W, u = USER, country = 'pl') => (await listAuthorizationsPage(w.db, G, { state: 'all', limit: 100 })).rows.find((a) => a.discordUserId === u && a.countryId === country)!;
 /** An ACTIVE ambassador of Poland, approved by a reviewer the only way possible. */
 async function ambassador(o: Parameters<typeof world>[0] = {}) { const w = await world(o); const r = await approveAndComplete(w); if (r.authorization?.status !== 'active') throw new Error('setup'); return w; }
@@ -65,7 +67,9 @@ describe('eligibility checks follow the synchronization runs', () => {
   it('only a SUCCEEDED scheduled run counts: a failed / unidentified run checks nothing', async () => {
     const w = await ambassador(); w.game.set(PLAYER, { office: 'congress' });
     expect(await afterScheduledSync(lc(w), { ok: false }, G)).toBeNull(); expect(await afterScheduledSync(lc(w), { ok: true, jobId: 'j1', status: 'failed' }, G)).toBeNull(); expect(await afterScheduledSync(lc(w), { ok: true, status: 'succeeded' }, G)).toBeNull();
-    expect(await authOf(w)).toMatchObject({ ineligibleStreak: 0, lastCheckRun: null }); expect(await afterScheduledSync(lc(w), { ok: true, jobId: 'j2', status: 'succeeded' }, G)).toMatchObject({ checked: 1, confirming: 1 });
+    expect(await authOf(w)).toMatchObject({ ineligibleStreak: 0, lastCheckRun: null }); expect(await afterScheduledSync(lc(w), { ok: true, jobId: 'j2', status: 'succeeded' }, G)).toBeNull();   // a made-up key is refused: the database has no such run
+    expect(await authOf(w)).toMatchObject({ ineligibleStreak: 0, lastCheckRun: null });
+    expect(await afterScheduledSync(lc(w), { ok: true, jobId: await realRun(w), status: 'succeeded' }, G)).toMatchObject({ checked: 1, confirming: 1 });
   });
   it('another server\'s runs never check this server\'s ambassadors', async () => {
     const w = await ambassador(); w.game.set(PLAYER, { office: 'congress' }); expect(await checkGuildAuthorizations(lc(w), { guildId: 'OTHER', runKey: nextRun() })).toMatchObject({ checked: 0 }); expect(await authOf(w)).toMatchObject({ ineligibleStreak: 0 });
@@ -139,5 +143,49 @@ describe('deactivation, missing resources, recovery', () => {
     const w = await ambassador(); const e = (await getEmbassyByCountry(w.db, G, 'pl'))!; expect(await updateEmbassy(w.db, { guildId: G, id: e.id, roleId: '800000000000000555', actor: 'adm' })).toMatchObject({ ok: false, code: 'HAS_AUTHORIZATIONS' });
     w.gw.roles.delete(e.roleId!); await refreshEmbassyHealth(lc(w, at(H))); w.gw.addRole('800000000000000555', 'Replacement');
     expect(await updateEmbassy(w.db, { guildId: G, id: e.id, roleId: '800000000000000555', actor: 'adm' })).toMatchObject({ ok: true, embassy: { health: 'ok', roleOrigin: 'manual' } }); expect((await authOf(w)).status).toBe('granting');
+  });
+});
+
+// ---- Phase 6.2: the consecutive-result streak is about ORDERED, DISTINCT runs --------------------------------------------------------------------------------
+describe('streak policy: duplicate, delayed, out-of-order and overlapping executions', () => {
+  const check = (w: W, runKey: string, startedAt: Date, now: Date = startedAt) => checkGuildAuthorizations(lc(w, now), { guildId: G, runKey, runStartedAt: startedAt });
+  it('DUPLICATE: the same run delivered twice (retry, two instances) counts once, whatever start time the duplicate carries', async () => {
+    const w = await ambassador(); w.game.set(PLAYER, { office: 'congress' });
+    expect(await check(w, 'run-A', at(0))).toMatchObject({ checked: 1, confirming: 1 });
+    expect(await check(w, 'run-A', at(0))).toMatchObject({ checked: 0 }); expect(await check(w, 'run-A', at(5 * H))).toMatchObject({ checked: 0 });
+    expect(await authOf(w)).toMatchObject({ status: 'active', ineligibleStreak: 1, lastCheckRun: 'run-A' });
+  });
+  it('OUT OF ORDER: a result of an OLDER run that arrives after a newer run was counted is ignored (it can never produce a revocation)', async () => {
+    const w = await ambassador(); w.game.set(PLAYER, { office: 'congress' });
+    expect(await check(w, 'run-B', at(2 * H))).toMatchObject({ checked: 1, confirming: 1 });          // the newer run is delivered first
+    expect(await check(w, 'run-A', at(1 * H), at(3 * H))).toMatchObject({ checked: 0, revoked: 0 });   // the older one arrives late: refused
+    expect(await authOf(w)).toMatchObject({ status: 'active', ineligibleStreak: 1, lastCheckRun: 'run-B' });
+    expect(await check(w, 'run-C', at(4 * H))).toMatchObject({ revoked: 1 });                          // the next real run makes the second consecutive negative
+  });
+  it('OUT OF ORDER with a recovery: negative(older) delivered after eligible(newer) must not restart a streak', async () => {
+    const w = await ambassador();
+    w.game.set(PLAYER, { office: 'president' }); await check(w, 'run-B', at(2 * H));                    // newer run: eligible
+    w.game.set(PLAYER, { office: 'congress' }); await check(w, 'run-A', at(1 * H), at(3 * H));          // older run (when it started the member was ineligible), delivered late
+    expect(await authOf(w)).toMatchObject({ ineligibleStreak: 0, lastCheckResult: 'eligible', lastCheckRun: 'run-B' });
+  });
+  it('DELAYED: a run that is delivered hours late but is still the NEWEST one counts normally', async () => {
+    const w = await ambassador(); w.game.set(PLAYER, { office: 'congress' });
+    await check(w, 'run-A', at(0)); expect(await check(w, 'run-B', at(1 * H), at(9 * H))).toMatchObject({ revoked: 1 });
+  });
+  it('runs with the same start time but different keys are two runs (no arbitrary minimum gap exists)', async () => {
+    const w = await ambassador(); w.game.set(PLAYER, { office: 'congress' });
+    await check(w, 'run-A', at(0)); expect(await check(w, 'run-B', at(0))).toMatchObject({ revoked: 1 });
+  });
+  it('a run key the database does not know as a succeeded scheduled run of THIS server never reaches the streak through afterScheduledSync', async () => {
+    const w = await ambassador(); w.game.set(PLAYER, { office: 'congress' });
+    for (const bad of ['run-A', 'not-a-uuid', '00000000-0000-0000-0000-000000000000']) expect(await afterScheduledSync(lc(w), { ok: true, jobId: bad, status: 'succeeded' }, G)).toBeNull();
+    expect(await afterScheduledSync(lc(w), { ok: true, jobId: await realRun(w), status: 'succeeded', ownershipLost: true }, G)).toBeNull();   // a worker that lost its job reports nothing
+    expect(await authOf(w)).toMatchObject({ ineligibleStreak: 0, lastCheckRun: null });
+  });
+  it.skipIf(!process.env['TEST_DATABASE_URL'])('OVERLAPPING executions of the SAME run (two instances at once) count once (PostgreSQL)', async () => {
+    const w = await ambassador(); w.game.set(PLAYER, { office: 'congress' });
+    const rs = await Promise.all([check(w, 'run-A', at(0)), check(w, 'run-A', at(0)), check(w, 'run-A', at(0))]);
+    expect(rs.reduce((n, r) => n + r.checked, 0)).toBe(1);
+    expect(await authOf(w)).toMatchObject({ status: 'active', ineligibleStreak: 1 });
   });
 });

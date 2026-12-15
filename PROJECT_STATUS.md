@@ -1,9 +1,10 @@
 # AoN Role Bot — project status
 
-## Phase 6 — multi-instance reliability (in progress: only Phase 6.1 is delivered)
+## Phase 6 — multi-instance reliability (in progress: Phases 6.1 and 6.2 are delivered)
+**Phase 6.2 — sync job ownership, PostgreSQL panel publish guard, fenced outbox, database clock, migration lock** (migrations 0025, 0026: `docs/MIGRATION_0025_0026.md`; design and evidence: `docs/CONCURRENCY.md`, "Phase 6.2"; changes: `CHANGELOG.md`). Gateway interaction duplication across instances is **unverified** (see the same section).
+
 **Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (this delivery).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
-Phases 6.2 to 6.5 (the remaining worker / scheduler audit, Auto-Sync always on and coordinated across instances, strict per-server isolation audit, Docker and
-production hardening) are **not started**; the Phase 5 limitation "the panel publish guard is per process" still stands.
+Phases 6.3 to 6.5 (Auto-Sync always on with a shared game-API budget, strict per-server isolation audit, Docker and production hardening) are **not started**.
 
 | Item | Evidence level |
 |---|---|

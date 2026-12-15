@@ -14,8 +14,7 @@ import { restoreUnverifiedRole } from './unverified.js';
 import { randomUUID } from 'node:crypto';
 import {
   claimAuthorizationsForRun, getAuthorization, getEmbassyById, getProvenGlobalLinkForUser, listEmbassiesDueForHealth, listPendingRevocationNotices, listPendingRevocations, recordLifecycleCheck, recordRevocationNotice,
-  recordRevocationResult, requiredEmbassyRoles, revokeAuthorization, setEmbassyHealth, getApprovalSettings, type Db, type EmbassyAuthorization,
-} from '@aon/db';
+  recordRevocationResult, requiredEmbassyRoles, revokeAuthorization, setEmbassyHealth, getApprovalSettings, getSyncJobStartedAt, isSucceededScheduledRun, type Db, type EmbassyAuthorization, dbNow } from '@aon/db';
 import type { Fetched } from '@aon/core';
 import type { GovernmentRoster, PlayerProfile } from '@aon/client';
 import { checkEmbassyEligibility, type EmbassyGame } from './embassy.js';
@@ -23,7 +22,7 @@ import { GatewayError, type EmbassyGateway } from './application-ports.js';
 import type { DiscordGateway } from './ports.js';
 
 export interface LifecycleDeps { db: Db; game: EmbassyGame; discord: Pick<DiscordGateway, 'addRole' | 'removeRole' | 'assignableRoles' | 'getMemberRoles'>; embassyGateway: EmbassyGateway; now?: () => Date; log?: (m: string) => void }
-const nowOf = (d: { now?: () => Date }) => (d.now ?? (() => new Date()))();
+const nowOf = (d: { db: Db; now?: () => Date }) => dbNow(d.db, d.now?.());   // the DATABASE clock unless a test injects one
 const errText = (e: unknown): string => (e instanceof GatewayError ? `${e.kind}: ${e.message}` : e instanceof Error ? e.message : String(e)).slice(0, 250);
 
 /** Game access for ONE pass: a player and a country's roster are fetched at most once per pass however many authorizations share them (few API calls, no hammering). */
@@ -59,10 +58,10 @@ const EMPTY_SUMMARY: CheckSummary = { checked: 0, eligible: 0, confirming: 0, re
  *   - Rows are leased with a fencing token: other workers / processes skip them, and a worker that stalls past its lease can neither record a result nor revoke.
  *   - A negative needs `confirmationsRequired` CONSECUTIVE runs; an unreadable run is not a negative and breaks the chain (see `decideLifecycle`).
  */
-export async function checkGuildAuthorizations(deps: LifecycleDeps, a: { guildId: string; runKey: string }): Promise<CheckSummary> {
-  const now = nowOf(deps); const s: CheckSummary = { ...EMPTY_SUMMARY };
+export async function checkGuildAuthorizations(deps: LifecycleDeps, a: { guildId: string; runKey: string; /** when the synchronization run started: the ORDER key of runs (a run older than the last counted one is ignored). Defaults to now. */ runStartedAt?: Date }): Promise<CheckSummary> {
+  const now = await nowOf(deps); const runStartedAt = a.runStartedAt ?? now; const s: CheckSummary = { ...EMPTY_SUMMARY };
   const game = passCache(deps.game); const token = randomUUID();
-  const rows = await claimAuthorizationsForRun(deps.db, { guildId: a.guildId, runKey: a.runKey, token, now });
+  const rows = await claimAuthorizationsForRun(deps.db, { guildId: a.guildId, runKey: a.runKey, runStartedAt, token, now });
   await pool(rows, EMBASSY_LIFECYCLE.concurrency, async (auth) => {
     try {
       const out = await evaluateAuthorization({ db: deps.db, game }, auth);
@@ -73,7 +72,7 @@ export async function checkGuildAuthorizations(deps: LifecycleDeps, a: { guildId
         if (r.ok) s.revoked++; else if (r.code === 'STALE') s.stale++;
         return;
       }
-      if (!(await recordLifecycleCheck(deps.db, auth.id, { token, runKey: a.runKey, result: out.result, reason: out.reason, decision: d, currentOffice: out.office ?? null, now }))) { s.stale++; return; }
+      if (!(await recordLifecycleCheck(deps.db, auth.id, { token, runKey: a.runKey, runStartedAt, result: out.result, reason: out.reason, decision: d, currentOffice: out.office ?? null, now }))) { s.stale++; return; }
       if (d.action === 'keep') s.eligible++; else if (d.action === 'confirm') s.confirming++; else s.unknown++;
     } catch (e) { deps.log?.(`embassy lifecycle check failed (${errText(e)})`); }       // the lease expires by itself: the row is checked again by the next run, nothing was changed
   });
@@ -116,7 +115,7 @@ export async function applyRevocation(deps: LifecycleDeps, auth: EmbassyAuthoriz
   } catch (e) { return { ok: false, error: errText(e) }; }
 }
 export async function applyRevocations(deps: LifecycleDeps, limit = 25): Promise<{ done: number; failed: number }> {
-  const now = nowOf(deps); let done = 0, failed = 0;
+  const now = await nowOf(deps); let done = 0, failed = 0;
   for (const a of await listPendingRevocations(deps.db, now, limit)) {
     const r = await applyRevocation(deps, a);
     await recordRevocationResult(deps.db, a.id, r.ok ? { ok: true } : { ok: false, error: r.error, ...(r.permanent ? { permanent: true } : {}), now });
@@ -127,7 +126,7 @@ export async function applyRevocations(deps: LifecycleDeps, limit = 25): Promise
 
 /** Looks at the resources of embassies that are due: a role / channel that Discord says does not exist marks the embassy "needs attention". An unreadable answer changes nothing. */
 export async function refreshEmbassyHealth(deps: Pick<LifecycleDeps, 'db' | 'embassyGateway' | 'now' | 'log'>, limit = 25): Promise<{ checked: number; attention: number }> {
-  const now = nowOf(deps); let checked = 0, attention = 0;
+  const now = await nowOf(deps); let checked = 0, attention = 0;
   for (const e of await listEmbassiesDueForHealth(deps.db, now, limit)) {
     try {
       const problems: string[] = [];
@@ -141,7 +140,7 @@ export async function refreshEmbassyHealth(deps: Pick<LifecycleDeps, 'db' | 'emb
 }
 
 export async function deliverRevocationNotices(deps: Pick<LifecycleDeps, 'db' | 'embassyGateway' | 'now' | 'log'>, limit = 25): Promise<number> {
-  let n = 0; const now = nowOf(deps);
+  let n = 0; const now = await nowOf(deps);
   for (const a of await listPendingRevocationNotices(deps.db, limit)) {
     if (a.revokedAt && now.getTime() - a.revokedAt.getTime() > 7 * 86_400_000) { await recordRevocationNotice(deps.db, a.id, 'blocked'); continue; }       // stop trying after a week
     try { const r = await deps.embassyGateway.sendDirectMessage(a.discordUserId, { guildId: a.guildId, kind: 'revoked', countryId: a.countryId, reason: a.revokedReason ?? 'revoked' }); await recordRevocationNotice(deps.db, a.id, r); if (r === 'sent') n++; }
@@ -163,7 +162,12 @@ export async function runEmbassyLifecycle(deps: LifecycleDeps): Promise<{ revoca
 }
 
 /** What the scheduler calls after a SCHEDULED guild synchronization: only a run that actually finished counts as a run. */
-export async function afterScheduledSync(deps: LifecycleDeps, result: { ok: boolean; jobId?: string; status?: string }, guildId: string): Promise<CheckSummary | null> {
-  if (!result.ok || result.status !== 'succeeded' || !result.jobId) return null;
-  try { return await checkGuildAuthorizations(deps, { guildId, runKey: result.jobId }); } catch (e) { deps.log?.(`embassy lifecycle after sync failed (${errText(e)})`); return null; }
+export async function afterScheduledSync(deps: LifecycleDeps, result: { ok: boolean; jobId?: string; status?: string; ownershipLost?: boolean }, guildId: string): Promise<CheckSummary | null> {
+  if (!result.ok || result.status !== 'succeeded' || !result.jobId || result.ownershipLost) return null;
+  try {
+    // Only a run the DATABASE records as a succeeded SCHEDULED run of this guild counts (a worker that lost its job can never reach this point, and a made-up key is refused).
+    if (!(await isSucceededScheduledRun(deps.db, guildId, result.jobId))) return null;
+    const started = await getSyncJobStartedAt(deps.db, result.jobId);
+    return await checkGuildAuthorizations(deps, { guildId, runKey: result.jobId, ...(started ? { runStartedAt: started } : {}) });
+  } catch (e) { deps.log?.(`embassy lifecycle after sync failed (${errText(e)})`); return null; }
 }

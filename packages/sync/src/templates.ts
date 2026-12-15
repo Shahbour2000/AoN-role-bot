@@ -20,8 +20,7 @@ import {
 } from '@aon/core';
 import {
   StaleLeaseError, addRunEvent, claimTemplateRun, confirmTemplateRun, createTemplateRun, ensureRunSteps, finishTemplateRun, getActiveTemplateRun, getGuildConfig, getTemplateRun, listRunSteps, listTemplateResources, pauseTemplateRun,
-  recordTemplateResource, renewTemplateLease, trackedOf, updateRunStep, type Db, type RunStep, type TemplateRun,
-} from '@aon/db';
+  recordTemplateResource, renewTemplateLease, trackedOf, updateRunStep, type Db, type RunStep, type TemplateRun, dbNow } from '@aon/db';
 import { GatewayError } from './application-ports.js';
 
 export interface ResolvedOverwrite { targetId: string; allow: string[]; deny: string[] }
@@ -35,7 +34,7 @@ export interface TemplateGateway {
   orderRoles(guildId: string, idsHighestFirst: readonly string[], reason: string): Promise<void>;
 }
 export interface TemplateDeps { db: Db; gateway: TemplateGateway; templates: TemplateSource; now?: () => Date; log?: (m: string) => void; workerId?: string }
-const nowOf = (d: { now?: () => Date }) => (d.now ?? (() => new Date()))();
+const nowOf = (d: { db: Db; now?: () => Date }) => dbNow(d.db, d.now?.());   // the DATABASE clock unless a test injects one
 const errText = (e: unknown): string => (e instanceof GatewayError ? `${e.kind}: ${e.message}` : e instanceof Error ? e.message : String(e)).slice(0, 250);
 
 const KIND_BY_COMMUNITY: Record<string, TemplateKind | undefined> = { country: 'country', party: 'party', military_unit: 'unit' };
@@ -94,8 +93,8 @@ const discordKind = (t: TemplateResourceType): 'category' | 'text' | 'voice' => 
 export async function executeTemplateRun(deps: TemplateDeps, run: TemplateRun): Promise<ExecutionOutcome> {
   const fenced = { id: run.id, fence: run.fence };
   const ev = (level: 'info' | 'warn' | 'error', msg: string, d: Record<string, unknown> = {}) => addRunEvent(deps.db, run, level, msg, d).catch(() => undefined);
-  const alive = async () => { if (!(await renewTemplateLease(deps.db, fenced, { now: nowOf(deps) }))) throw new StaleLeaseError(); };
-  const fail = async (error: string): Promise<ExecutionOutcome> => { await ev('error', error); return (await finishTemplateRun(deps.db, fenced, { status: 'failed', summary: {}, error, now: nowOf(deps) })) ? 'failed' : 'stale'; };
+  const alive = async () => { if (!(await renewTemplateLease(deps.db, fenced, { now: await nowOf(deps) }))) throw new StaleLeaseError(); };
+  const fail = async (error: string): Promise<ExecutionOutcome> => { await ev('error', error); return (await finishTemplateRun(deps.db, fenced, { status: 'failed', summary: {}, error, now: await nowOf(deps) })) ? 'failed' : 'stale'; };
   try {
     const entry = deps.templates.entry(run.kind);
     if (entry.state !== 'ready' || entry.hash !== run.definitionHash) return await fail('definition_changed');         // the confirmed definition is not the one shipped now: nothing is executed
@@ -127,7 +126,7 @@ export async function executeTemplateRun(deps: TemplateDeps, run: TemplateRun): 
       if (i.action === 'conflict' && !done) return await fail(`name_conflict: ${i.key}; resolve it in Discord, then preview and confirm again`);
       if ((i.action === 'create' || i.action === 'blocked') && !confirmedCreate.has(i.key) && !done && !confirmedExisting.has(i.key)) return await fail(`plan_drifted: ${i.key} was not part of the confirmed plan`);
     }
-    if (plan.blockers.includes('missing_bot_permissions') || plan.blockers.includes('bot_role_too_low')) { await ev('error', 'bot lacks permissions', { missing: plan.missingPermissions, blockers: plan.blockers }); await finishTemplateRun(deps.db, fenced, { status: 'failed', summary: { missingPermissions: plan.missingPermissions }, error: `missing_permissions: ${plan.missingPermissions.join(',') || plan.blockers.join(',')}`, now: nowOf(deps) }); return 'failed'; }
+    if (plan.blockers.includes('missing_bot_permissions') || plan.blockers.includes('bot_role_too_low')) { await ev('error', 'bot lacks permissions', { missing: plan.missingPermissions, blockers: plan.blockers }); await finishTemplateRun(deps.db, fenced, { status: 'failed', summary: { missingPermissions: plan.missingPermissions }, error: `missing_permissions: ${plan.missingPermissions.join(',') || plan.blockers.join(',')}`, now: await nowOf(deps) }); return 'failed'; }
     await ensureRunSteps(deps.db, run, plan.items.map((i) => ({ position: i.position, key: i.key, type: i.type, action: stepAction(i), discordId: i.discordId ?? null, state: i.action === 'blocked' ? 'skipped' : 'pending' })));
     await ev('info', existingSteps.length ? 'resumed' : 'started', { attempt: run.attempts, counts: plan.counts });
 
@@ -174,7 +173,7 @@ export async function executeTemplateRun(deps: TemplateDeps, run: TemplateRun): 
     const summary = { created, untouched, skipped, failed, total: order.order.length };
     const status = failed ? 'partial' : 'completed';
     await ev(failed ? 'warn' : 'info', failed ? 'finished with problems' : 'finished', summary);
-    return (await finishTemplateRun(deps.db, fenced, { status, summary, error: failed ? 'some resources need attention' : null, now: nowOf(deps) })) ? status : 'stale';
+    return (await finishTemplateRun(deps.db, fenced, { status, summary, error: failed ? 'some resources need attention' : null, now: await nowOf(deps) })) ? status : 'stale';
   } catch (e) {
     if (e instanceof StaleLeaseError) { deps.log?.(`template run ${run.id}: lease lost, stopping`); return 'stale'; }
     deps.log?.(`template run ${run.id} crashed (${errText(e)})`);
@@ -186,7 +185,7 @@ const stepAction = (i: PlanItem): RunStep['action'] => (i.action === 'existing' 
 
 /** After a rate limit / outage: the run waits and then continues by itself, at most 5 times; after that it stops as `partial` for an administrator to look at. */
 async function pauseFor(deps: TemplateDeps, run: TemplateRun, e: unknown, where: string): Promise<ExecutionOutcome> {
-  const now = nowOf(deps); const fenced = { id: run.id, fence: run.fence };
+  const now = await nowOf(deps); const fenced = { id: run.id, fence: run.fence };
   if (run.attempts >= 6) { await addRunEvent(deps.db, run, 'error', `giving up after ${run.attempts} attempts (${where})`).catch(() => undefined); return (await finishTemplateRun(deps.db, fenced, { status: 'partial', summary: { stoppedAt: where }, error: errText(e), now })) ? 'partial' : 'stale'; }
   const wait = e instanceof GatewayError && e.retryAfterMs ? e.retryAfterMs : Math.min(60_000 * 2 ** run.attempts, 30 * 60_000);
   if (!(await pauseTemplateRun(deps.db, fenced, { resumeAt: new Date(now.getTime() + wait), error: errText(e) }))) return 'stale';
@@ -218,6 +217,6 @@ async function reconcileCreating(deps: TemplateDeps, run: TemplateRun, st: RunSt
 /** Worker pass: executes every run that is due (queued, paused with its time up, or whose worker's lease expired). Safe to run in any number of processes. Returns how many were processed. */
 export async function runTemplateWorkerPass(deps: TemplateDeps, max = 3): Promise<number> {
   let n = 0;
-  for (; n < max; n++) { const run = await claimTemplateRun(deps.db, { now: nowOf(deps), owner: deps.workerId ?? 'worker' }); if (!run) break; await executeTemplateRun(deps, run); }
+  for (; n < max; n++) { const run = await claimTemplateRun(deps.db, { now: await nowOf(deps), owner: deps.workerId ?? 'worker' }); if (!run) break; await executeTemplateRun(deps, run); }
   return n;
 }

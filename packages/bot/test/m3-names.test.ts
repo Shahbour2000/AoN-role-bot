@@ -7,7 +7,7 @@ import { botSetup, click, inv, verifyViaTicket } from './bot-harness.js';
 import { handleCommand } from '../src/index.js';
 
 const NOW = new Date('2026-11-21T10:00:00Z');
-const ev = (o: Partial<VerificationEvent> = {}): VerificationEvent => ({ id: 'e1', guildId: 'A', kind: 'verified', discordUserId: '111222333', playerId: 'usr_abc', playerUsername: 'Abu_Dujana', attemptId: null, payload: {}, createdAt: NOW, status: 'pending', attempts: 0, nextAttemptAt: NOW, lastError: null, sentAt: null, channelId: null, messageId: null, ...o });
+const ev = (o: Partial<VerificationEvent> = {}): VerificationEvent => ({ id: 'e1', guildId: 'A', kind: 'verified', discordUserId: '111222333', playerId: 'usr_abc', playerUsername: 'Abu_Dujana', attemptId: null, payload: {}, createdAt: NOW, status: 'pending', attempts: 0, nextAttemptAt: NOW, lastError: null, sentAt: null, channelId: null, messageId: null, fence: 1, ...o });
 const field = (e: ReturnType<typeof buildVerificationLogEmbed>, name: string) => e.fields?.find((f) => f.name === name)?.value ?? '';
 const text = (e: ReturnType<typeof buildVerificationLogEmbed>) => JSON.stringify(e);
 

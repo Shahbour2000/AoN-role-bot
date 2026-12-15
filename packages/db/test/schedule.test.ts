@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { claimDueGuilds, getGuildConfig, getSyncStatus, recoverStaleJobs, scheduleRetry, startSyncJob, updateGuildSettings, type Db } from '../src/index.js';
+import { claimDueGuilds, getGuildConfig, getSyncStatus, expireStaleSyncJobs, scheduleRetry, startSyncJob, updateGuildSettings, type Db } from '../src/index.js';
 import { addGuild, freshDb, rejects } from './helpers.js';
 
 const T0 = new Date('2026-10-18T00:00:00Z');
@@ -117,21 +117,21 @@ describe('claiming due guilds (durable, atomic)', () => {
 describe('worker restart', () => {
   it('the schedule survives: a brand-new connection/worker sees and claims it', async () => {
     await enable('A', 360);
-    expect(await recoverStaleJobs(db, at(1 * H))).toBe(0);                                              // nothing interrupted
+    expect((await expireStaleSyncJobs(db, { now: at(1 * H) })).expired).toBe(0);                                              // nothing interrupted
     expect(await claimDueGuilds(db, at(6 * H))).toEqual(['A']);
   });
   it('an interrupted SCHEDULED run is marked failed and its guild becomes due immediately', async () => {
     await enable('A', 1440);
     await job('A', 'scheduled', 'running', at(-1 * M));
-    expect(await recoverStaleJobs(db, at(1 * H))).toBe(1);
+    expect((await expireStaleSyncJobs(db, { now: at(1 * H) })).expired).toBe(1);
     const s = await getSyncStatus(db, 'A');
-    expect(s!.running).toBe(false); expect(s!.lastJob!.status).toBe('failed'); expect(s!.lastJob!.error).toMatch(/interrupted/);
+    expect(s!.running).toBe(false); expect(s!.lastJob!.status).toBe('failed'); expect(s!.lastJob!.error).toMatch(/lease expired/);
     expect(await claimDueGuilds(db, at(1 * H))).toEqual(['A']);                                          // re-run right away, not 24 h later
   });
   it('an interrupted MANUAL run is cleaned up but does not touch the schedule; other guilds are unaffected', async () => {
     await enable('A', 1440); await enable('B', 360);
     await job('A', 'all', 'running', at(-1 * M)); const a0 = await nextMs('A'), b0 = await nextMs('B');
-    await recoverStaleJobs(db, at(1 * H));
+    await expireStaleSyncJobs(db, { now: at(1 * H) });
     expect(await nextMs('A')).toBe(a0); expect(await nextMs('B')).toBe(b0);
   });
 });

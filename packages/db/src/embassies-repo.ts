@@ -1,6 +1,7 @@
 import { EMBASSY_LIFECYCLE, revocationBackoffMs, type LifecycleDecision, type RevocationReason } from '@aon/core';
 import { audit } from './audit.js';
 import type { Db } from './db.js';
+import { dbNow } from './clock.js';
 
 /**
  * Embassy registry and ambassador authorizations (migration 0022). The database is the truth: a Discord role or channel existing proves nothing.
@@ -180,7 +181,7 @@ export async function countLiveAuthorizations(db: Db, guildId: string): Promise<
  * (and refreshes the verification time), so a retry after a crash never creates a second authorization.
  */
 export async function authorizeAmbassador(db: Db, a: { guildId: string; embassyId: string; discordUserId: string; playerId: string; countryId: string; office: string; applicationId?: string | null; decidedBy: string; now?: Date }): Promise<{ created: boolean; authorization: EmbassyAuthorization }> {
-  const now = a.now ?? new Date();
+  const now = await dbNow(db, a.now);
   return db.tx(async (t) => {
     await t.query('SELECT 1 FROM embassies WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.embassyId, a.guildId]);       // serialises concurrent grants for one embassy
     const live = (await t.query<ARow>(`SELECT * FROM embassy_authorizations WHERE embassy_id=$1 AND discord_user_id=$2 AND status <> 'revoked' FOR UPDATE`, [a.embassyId, a.discordUserId])).rows[0];
@@ -193,7 +194,7 @@ export async function authorizeAmbassador(db: Db, a: { guildId: string; embassyI
   });
 }
 export async function recordGrant(db: Db, id: string, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date; channelAccess?: boolean; currentOffice?: string }): Promise<void> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   if (o.ok) {
     // Active = everything Discord-side is done. From here every scheduled synchronization run of the server re-checks the member against the game.
     await db.query(`UPDATE embassy_authorizations SET status='active', granted_at=COALESCE(granted_at,$2), grant_error=NULL, grant_next_attempt_at=NULL,
@@ -208,7 +209,8 @@ export async function recordGrant(db: Db, id: string, o: { ok: boolean; error?: 
  * Authorizations whose Discord effects are still to be done, LEASED to the caller: their next attempt moves forward by the lease, so two workers (any process) never
  * grant the same member at once; a crashed worker's rows become due again by themselves. The grant itself is idempotent.
  */
-export async function listPendingGrants(db: Db, now: Date = new Date(), limit = 25, leaseMs: number = EMBASSY_LIFECYCLE.claimLeaseMs): Promise<EmbassyAuthorization[]> {
+export async function listPendingGrants(db: Db, nowIn?: Date, limit = 25, leaseMs: number = EMBASSY_LIFECYCLE.claimLeaseMs): Promise<EmbassyAuthorization[]> {
+  const now = await dbNow(db, nowIn);
   return (await db.query<ARow>(`UPDATE embassy_authorizations SET grant_next_attempt_at=$3 WHERE id IN (
       SELECT id FROM embassy_authorizations WHERE status='granting' AND grant_attempts < 10 AND (grant_next_attempt_at IS NULL OR grant_next_attempt_at <= $1) ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING *`,
     [now, limit, new Date(now.getTime() + leaseMs)])).rows.map(mapA);
@@ -279,7 +281,7 @@ export async function recordEmbassyChannel(db: Db, id: string, o: { channelId: s
  * the caller never passes a guess made from a Discord outage. An audit row is written only when the health actually changes.
  */
 export async function setEmbassyHealth(db: Db, id: string, o: { health: EmbassyHealth; problems?: string[]; now?: Date; actor?: string | null }): Promise<Embassy | null> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   return db.tx(async (t) => {
     const cur = (await t.query<ERow>('SELECT * FROM embassies WHERE id=$1 FOR UPDATE', [id])).rows[0]; if (!cur) return null;
     const health: EmbassyHealth = o.health === 'ok' && (!cur.role_id || !cur.channel_id) ? 'provisioning' : o.health;
@@ -291,7 +293,7 @@ export async function setEmbassyHealth(db: Db, id: string, o: { health: EmbassyH
   });
 }
 export async function recordProvisionFailure(db: Db, id: string, o: { error: string; now?: Date; retryAfterMs?: number }): Promise<void> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   await db.query(`UPDATE embassies SET provision_attempts=provision_attempts+1, provision_error=$2, provision_next_attempt_at=$3, updated_at=$4 WHERE id=$1`, [id, o.error.slice(0, 300), new Date(now.getTime() + Math.max(o.retryAfterMs ?? 0, 60_000)), now]);
 }
 /** Active embassies whose resources are due for a health read (never read more often than the interval). */
@@ -330,24 +332,24 @@ export async function getEmbassyCategory(db: Db, guildId: string): Promise<strin
  * (any process) get disjoint rows (`FOR UPDATE SKIP LOCKED`), a run counts at most once per authorization (`last_check_run`), and a worker that stalls past the lease can no
  * longer record anything (its token is no longer the row's token).
  */
-export async function claimAuthorizationsForRun(db: Db, o: { guildId: string; runKey: string; token: string; now?: Date; limit?: number; leaseMs?: number }): Promise<EmbassyAuthorization[]> {
-  const now = o.now ?? new Date();
+export async function claimAuthorizationsForRun(db: Db, o: { guildId: string; runKey: string; /** when the synchronization run STARTED (the order key): a row already counted by a LATER run is not claimed by an older one. Defaults to now. */ runStartedAt?: Date; token: string; now?: Date; limit?: number; leaseMs?: number }): Promise<EmbassyAuthorization[]> {
+  const now = await dbNow(db, o.now);
   return (await db.query<ARow>(
     `UPDATE embassy_authorizations SET lifecycle_claim_token=$4, lifecycle_claim_expires_at=$5 WHERE id IN (
-       SELECT id FROM embassy_authorizations WHERE guild_id=$1 AND status='active' AND last_check_run IS DISTINCT FROM $2 AND (lifecycle_claim_token IS NULL OR lifecycle_claim_expires_at <= $3)
+       SELECT id FROM embassy_authorizations WHERE guild_id=$1 AND status='active' AND last_check_run IS DISTINCT FROM $2 AND (last_check_run_started_at IS NULL OR last_check_run_started_at <= $7) AND (lifecycle_claim_token IS NULL OR lifecycle_claim_expires_at <= $3)
        ORDER BY created_at LIMIT $6 FOR UPDATE SKIP LOCKED) RETURNING *`,
-    [o.guildId, o.runKey, now, o.token, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.claimLeaseMs)), o.limit ?? 500])).rows.map(mapA);
+    [o.guildId, o.runKey, now, o.token, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.claimLeaseMs)), o.limit ?? 500, o.runStartedAt ?? now])).rows.map(mapA);
 }
 
 /** Stores the outcome of one run's check (decided by `decideLifecycle`). Never revokes. Refused (false) when the caller's lease token is not the row's current one. */
-export async function recordLifecycleCheck(db: Db, id: string, o: { token: string; runKey: string; result: 'eligible' | 'not_eligible' | 'unknown'; reason?: string | null; decision: Exclude<LifecycleDecision, { action: 'revoke' }>; currentOffice?: string | null; now?: Date }): Promise<boolean> {
-  const now = o.now ?? new Date(); const d = o.decision;
+export async function recordLifecycleCheck(db: Db, id: string, o: { token: string; runKey: string; runStartedAt?: Date; result: 'eligible' | 'not_eligible' | 'unknown'; reason?: string | null; decision: Exclude<LifecycleDecision, { action: 'revoke' }>; currentOffice?: string | null; now?: Date }): Promise<boolean> {
+  const now = await dbNow(db, o.now); const d = o.decision;
   const r = await db.query<{ id: string }>(
-    `UPDATE embassy_authorizations SET lifecycle_checked_at=$2, last_check_result=$3, last_check_reason=$4, ineligible_streak=$5, unknown_streak=$6, last_check_run=$7, lifecycle_claim_token=NULL, lifecycle_claim_expires_at=NULL,
+    `UPDATE embassy_authorizations SET lifecycle_checked_at=$2, last_check_result=$3, last_check_reason=$4, ineligible_streak=$5, unknown_streak=$6, last_check_run=$7, last_check_run_started_at=COALESCE($10::timestamptz, $2), lifecycle_claim_token=NULL, lifecycle_claim_expires_at=NULL,
        ineligible_since = CASE WHEN $5 = 0 THEN NULL WHEN ineligible_since IS NULL THEN $2 ELSE ineligible_since END,
        last_verified_at = CASE WHEN $3 = 'eligible' THEN $2 ELSE last_verified_at END, current_office = COALESCE($8, current_office)
      WHERE id=$1 AND status='active' AND lifecycle_claim_token=$9 RETURNING id`,
-    [id, now, o.result, o.reason ?? null, d.ineligibleStreak, d.unknownStreak, o.runKey, o.currentOffice ?? null, o.token]);
+    [id, now, o.result, o.reason ?? null, d.ineligibleStreak, d.unknownStreak, o.runKey, o.currentOffice ?? null, o.token, o.runStartedAt ?? null]);
   return r.rows.length > 0;
 }
 
@@ -357,7 +359,7 @@ export async function recordLifecycleCheck(db: Db, id: string, o: { token: strin
  * Nothing is removed from Discord here: the clean-up worker does that, safely, and may be retried.
  */
 export async function revokeAuthorization(db: Db, a: { id: string; guildId?: string; reason: RevocationReason; by: string; state?: Record<string, unknown>; now?: Date; claimToken?: string }): Promise<{ ok: true; authorization: EmbassyAuthorization } | { ok: false; code: 'NOT_FOUND' | 'ALREADY_REVOKED' | 'STALE' }> {
-  const now = a.now ?? new Date();
+  const now = await dbNow(db, a.now);
   return db.tx(async (t) => {
     const cur = (await t.query<ARow>(a.guildId ? 'SELECT * FROM embassy_authorizations WHERE id=$1 AND guild_id=$2 FOR UPDATE' : 'SELECT * FROM embassy_authorizations WHERE id=$1 FOR UPDATE', a.guildId ? [a.id, a.guildId] : [a.id])).rows[0];
     if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
@@ -386,7 +388,7 @@ export async function listPendingRevocations(db: Db, now: Date, limit = 25, leas
     [now, limit, new Date(now.getTime() + leaseMs)])).rows.map(mapA);
 }
 export async function recordRevocationResult(db: Db, id: string, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date }): Promise<void> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   await db.tx(async (t) => {
     const r = (await t.query<ARow>(`SELECT * FROM embassy_authorizations WHERE id=$1 AND status='revoked' FOR UPDATE`, [id])).rows[0]; if (!r) return;
     if (o.ok) { await t.query(`UPDATE embassy_authorizations SET revocation_state='done', revocation_error=NULL, revocation_next_attempt_at=NULL WHERE id=$1`, [id]); return; }
@@ -438,14 +440,14 @@ export async function listAuthorizationsPage(db: Db, guildId: string, o: { state
  * expires and another process takes over, the first holder's later writes are refused (STALE) and it must stop. A claim never blocks forever: an abandoned lease expires.
  */
 export async function claimEmbassyProvisioning(db: Db, id: string, o: { owner: string; now?: Date; leaseMs?: number }): Promise<{ ok: true; fence: number; embassy: Embassy } | { ok: false; code: 'BUSY' | 'NOT_FOUND' }> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   const r = (await db.query<ERow>(`UPDATE embassies SET provision_owner=$2, provision_lease_expires_at=$3, provision_fence=provision_fence+1 WHERE id=$1 AND (provision_lease_expires_at IS NULL OR provision_lease_expires_at <= $4) RETURNING *`,
     [id, o.owner, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.provisionLeaseMs)), now])).rows[0];
   if (r) return { ok: true, fence: Number(r.provision_fence), embassy: mapE(r) };
   return (await db.query('SELECT 1 FROM embassies WHERE id=$1', [id])).rows.length ? { ok: false, code: 'BUSY' } : { ok: false, code: 'NOT_FOUND' };
 }
 export async function renewEmbassyProvisioning(db: Db, id: string, fence: number, o: { now?: Date; leaseMs?: number } = {}): Promise<boolean> {
-  const now = o.now ?? new Date();
+  const now = await dbNow(db, o.now);
   return (await db.query(`UPDATE embassies SET provision_lease_expires_at=$3 WHERE id=$1 AND provision_fence=$2 RETURNING id`, [id, fence, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.provisionLeaseMs))])).rows.length > 0;
 }
 export async function releaseEmbassyProvisioning(db: Db, id: string, fence: number): Promise<void> {
@@ -455,7 +457,8 @@ export async function releaseEmbassyProvisioning(db: Db, id: string, fence: numb
  * Writes the INTENT to create a role / channel, BEFORE the Discord call. If the process dies after Discord answered and before the id was stored, the intent tells the next
  * holder exactly what to look for (see `embassy provisioning` in docs/EMBASSIES.md). Returns false when the lease was lost.
  */
-export async function markEmbassyIntent(db: Db, id: string, fence: number, kind: 'role' | 'channel', now: Date = new Date()): Promise<boolean> {
+export async function markEmbassyIntent(db: Db, id: string, fence: number, kind: 'role' | 'channel', nowIn?: Date): Promise<boolean> {
+  const now = await dbNow(db, nowIn);
   const col = kind === 'role' ? 'role_creating_since' : 'channel_creating_since';
   return (await db.query(`UPDATE embassies SET ${col}=$3 WHERE id=$1 AND provision_fence=$2 RETURNING id`, [id, fence, now])).rows.length > 0;
 }

@@ -109,7 +109,7 @@ describe('deleting ranks safely', () => {
     expect(await saveLadder(db, 'A', without, 'adm')).toMatchObject({ ok: false, code: 'SYNC_RUNNING' });
     expect(await getLadder(db, 'A')).toHaveLength(17);
     expect((await saveLadder(db, 'A', DEFAULT_RANKS.map((r) => (r.key === 'captain' ? { ...r, minDamage: 6_000_000 } : { ...r })), 'adm')).ok).toBe(true);
-    if (job.ok) await finishSyncJob(db, job.jobId, 'A', 'succeeded', {});
+    if (job.ok) await finishSyncJob(db, job, 'succeeded', {});
     expect((await saveLadder(db, 'A', without, 'adm')).ok).toBe(true);               // allowed once the run finished
     expect(await getLadder(db, 'A')).toHaveLength(16);
   });

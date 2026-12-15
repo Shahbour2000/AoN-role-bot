@@ -102,6 +102,11 @@ describe('panel publish API', () => {
     c.panel.failWith = new PanelPublishError('channel_unavailable'); expect((await mut(c, l, 'POST', `${P()}/publish`, {})).json().error).toBe('invalid_channel');
     expect((await get(c, l, P())).json().published).toBeNull();
   });
+  it('a Discord rate limit is answered 429 with the wait (Discord created nothing), not as a generic 502', async () => {
+    const { c, l } = await ctx(); await setCh(c, l, '700001'); c.panel.failWith = new PanelPublishError('rate_limited', [], false, 6_000);
+    const r = await mut(c, l, 'POST', `${P()}/publish`, {}); expect(r.statusCode).toBe(429); expect(r.json()).toMatchObject({ error: 'rate_limited', retryAfterMs: 6_000 });
+    expect((await get(c, l, P())).json().published).toBeNull();
+  });
   it('a double click publishes once; the second request is told it is busy', async () => {
     const { c, l } = await ctx(); await setCh(c, l, '700001'); let open!: () => void; c.panel.gate = new Promise<void>((r) => { open = r; });
     const first = mut(c, l, 'POST', `${P()}/publish`, {}); await new Promise((r) => setTimeout(r, 30));

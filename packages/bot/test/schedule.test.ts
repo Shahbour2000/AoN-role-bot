@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claimDueGuilds, getSyncStatus, listSyncJobs, recoverStaleJobs, updateGuildSettings, type Db } from '@aon/db';
+import { claimDueGuilds, getSyncStatus, listSyncJobs, expireStaleSyncJobs, updateGuildSettings, type Db } from '@aon/db';
 import { syncGuild } from '@aon/sync';
 import { schedulerTick } from '../src/index.js';
 import { ROLE, link, map, noSleep, rosterOf, setup } from '../../sync/test/harness.js';
@@ -86,7 +86,8 @@ describe('13. manual synchronization is independent of the schedule', () => {
   it('a manual run that is still going postpones (does not skip) the automatic one', async () => {
     const h = await setup(); await withMember(h); const w = worker(h);
     await updateGuildSettings(h.db, 'A', { auto_sync_enabled: true, sync_interval_minutes: 180 }, 'adm', T0);
-    await h.db.query(`INSERT INTO sync_jobs (guild_id, kind, status) VALUES ('A','all','running')`);
+    // a LIVE manual run: it owns a lease that is still valid at the tick (a worker that is gone has an expired lease and is recovered instead)
+    await h.db.query(`INSERT INTO sync_jobs (guild_id, kind, status, lease_owner, lease_expires_at, fence) VALUES ('A','all','running','w1',$1,1)`, [at(4 * H).toISOString()]);
     expect(await w.tick(at(3 * H))).toEqual([]);
     await h.db.query(`UPDATE sync_jobs SET status='succeeded', finished_at=now() WHERE guild_id='A'`);
     expect(await w.tick(at(3 * H + M))).toEqual(['A']);
@@ -99,7 +100,7 @@ describe('14. synchronization remains operational after a worker restart', () =>
     await updateGuildSettings(h1.db, 'A', { auto_sync_enabled: true, sync_interval_minutes: 360 }, 'adm', T0);
     await w1.tick(at(6 * H));
     // --- process dies; a new one starts with new in-memory objects but the same database
-    const h2 = { db: h1.db, game: h1.game, discord: h1.discord }; expect(await recoverStaleJobs(h2.db, at(7 * H))).toBe(0);
+    const h2 = { db: h1.db, game: h1.game, discord: h1.discord }; expect((await expireStaleSyncJobs(h2.db, { now: at(7 * H) })).expired).toBe(0);
     const w2 = worker(h2);
     expect(await w2.tick(at(11 * H))).toEqual([]); expect(await w2.tick(at(12 * H))).toEqual(['A']);
     expect(w1.ran).toEqual(['A']); expect(w2.ran).toEqual(['A']);
@@ -109,7 +110,7 @@ describe('14. synchronization remains operational after a worker restart', () =>
     await updateGuildSettings(h.db, 'A', { auto_sync_enabled: true, sync_interval_minutes: 1440 }, 'adm', T0);
     expect(await claimDueGuilds(h.db, at(24 * H))).toEqual(['A']);                          // worker 1 claimed the slot ...
     await h.db.query(`INSERT INTO sync_jobs (guild_id, kind, status) VALUES ('A','scheduled','running')`);   // ... and died mid-run
-    expect(await recoverStaleJobs(h.db, at(24 * H + 5 * M))).toBe(1);
+    expect((await expireStaleSyncJobs(h.db, { now: at(24 * H + 5 * M) })).expired).toBe(1);
     const w = worker(h);
     expect(await w.tick(at(24 * H + 5 * M))).toEqual(['A']);
     expect(h.discord.has('A', 'd1').has(ROLE.pres)).toBe(true);

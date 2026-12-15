@@ -97,7 +97,7 @@ describe('sendWithEmbedFallback: a presentation problem never leaves the user wi
 });
 
 describe('verification log embed', () => {
-  const ev = (over: Partial<VerificationEvent> = {}): VerificationEvent => ({ id: 'e1', guildId: 'A', kind: 'verified', discordUserId: '111222333', playerId: 'usr_abc', playerUsername: 'Abu_Dujana', attemptId: null, payload: {}, createdAt: NOW, status: 'pending', attempts: 0, nextAttemptAt: NOW, lastError: null, sentAt: null, channelId: null, messageId: null, ...over });
+  const ev = (over: Partial<VerificationEvent> = {}): VerificationEvent => ({ id: 'e1', guildId: 'A', kind: 'verified', discordUserId: '111222333', playerId: 'usr_abc', playerUsername: 'Abu_Dujana', attemptId: null, payload: {}, createdAt: NOW, status: 'pending', attempts: 0, nextAttemptAt: NOW, lastError: null, sentAt: null, channelId: null, messageId: null, fence: 1, ...over });
   it('verified: both accounts, link meaning, roles granted / removed, role-sync outcome, and the Unverified-role result', () => {
     const e = buildVerificationLogEmbed('en', ev({ payload: { rolesAdded: ['11', '12'], rolesRemoved: ['13'], syncOutcome: 'updated', unverified: { status: 'removed', roleId: '99' } } }));
     expect(validateEmbed(e)).toEqual([]); expect(e.title).toBe('Account verified'); expect(e.color).toBe(COLORS.success); expect(e.timestamp).toBe(NOW.toISOString());

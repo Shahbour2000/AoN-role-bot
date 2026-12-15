@@ -10,7 +10,9 @@
     "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "start": "npm start -w @aon/bot",
-    "brand": "python3 scripts/make-brand-assets.py"
+    "brand": "python3 scripts/make-brand-assets.py",
+    "migrate": "tsx scripts/migrate.ts",
+    "verify:gateway": "tsx scripts/verify-gateway-delivery.ts"
   },
   "description": "AoN Role Bot \u2014 Age of Nations Discord role management (bot + dashboard)"
 }

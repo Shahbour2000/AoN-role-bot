@@ -79,7 +79,7 @@ of *this* server, and the bot needs View Channel, Send Messages and Embed Links 
 * **Post as a new message** posts a fresh panel, then removes the old one (new first, so there is never a moment without a working panel).
 * Changing the channel and publishing moves the panel (new channel first, old message removed afterwards, best effort).
 * The page shows *Published in #channel*, an *Open in Discord* link, and whether the live message is *up to date* or *changed since publishing* (fingerprint of channel + content).
-* Two simultaneous publishes in one server: one runs, the other gets "busy" (in-process lock; the bot runs as one process).
+* Two simultaneous publishes in one server: one runs, the other gets "busy" (a database claim shared by all instances; see docs/CONCURRENCY.md, Phase 6.2).
 * A panel posted **before** this version by `/admin verify-panel` is not tracked: the first dashboard publish posts a new one; delete the old message by hand. The old button keeps working.
 
 Permissions: dashboard = same gate as every other settings route (Discord owner / Administrator / Manage Server, re-read from Discord, CSRF + same-origin on writes, per-session write rate limit). Trusted bot-administrator roles come in a later phase and will plug into this same gate.

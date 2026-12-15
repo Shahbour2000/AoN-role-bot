@@ -5,7 +5,13 @@ import { FakeDiscord, legacyMap, profileOf, rosterOf, setup } from './harness.js
 
 export const G = 'A'; export const USER = '300000000000000001'; export const PLAYER = 'usr_pl'; export const USER2 = '300000000000000002'; export const PLAYER2 = 'usr_vp';
 export const R = { general: '800000000000000001', poland: '800000000000000002', president: '800000000000000011', vp: '800000000000000012', fm: '800000000000000013' }; export const CH = { poland: '810000000000000001' }; export const CAT = '820000000000000001';
-export const NOW = () => new Date('2026-12-06T12:00:00Z');
+/**
+ * The clock of the embassy tests: the real time when the test process started (minute precision), fixed for the whole run.
+ * It must NOT be a calendar date written in the test: the code under test also reads the DATABASE clock (leases, expiry), and a fixed date in the past
+ * turns every application into an expired one the day its lifetime ends. Tests that need another moment add offsets to it (`at(ms)`).
+ */
+const BASE = new Date(Math.floor(Date.now() / 60_000) * 60_000);
+export const NOW = () => new Date(BASE.getTime());
 
 /** A scripted game: every person has a country and (maybe) one office in it. */
 export type Person = { country: string | null; office: string | null; profileOffices?: string[] };

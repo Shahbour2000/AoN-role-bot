@@ -9,6 +9,8 @@ const CH = (n: number) => String(500000 + n);
 const T0 = new Date('2026-11-21T10:00:00Z');
 const at = (sec: number) => new Date(T0.getTime() + sec * 1000);
 let db: Db;
+/** the claim (id + current fence) of an event that this test claimed just before */
+const cl = async (id: string) => ({ id, fence: Number((await db.query<{ fence: string }>('SELECT fence FROM verification_log_events WHERE id=$1', [id])).rows[0]!.fence) });
 const enable = async (g = 'A', ch = CH(1)) => { expect(await setVerificationLog(db, { guildId: g, enabled: true, channelId: ch, actor: 'staff' })).toEqual({ ok: true }); };
 const ev = (g = 'A', extra: Partial<Parameters<typeof enqueueVerificationEvent>[1]> = {}) => enqueueVerificationEvent(db, { guildId: g, kind: 'verified', discordUserId: '111111', playerId: 'usr_1', playerUsername: 'Abu', now: T0, ...extra });
 beforeEach(async () => { db = await freshDb(); await ensureGuild(db, 'A', 'A'); await ensureGuild(db, 'B', 'B'); });
@@ -92,7 +94,7 @@ describe('outbox claiming, leases and state changes', () => {
     expect(first.map((e) => e.id)).toEqual([a, b]);
     expect(await claimDueVerificationEvents(db, { now: at(20), limit: 10, perGuild: 10, leaseMs: 60_000 })).toEqual([]);            // still leased
     expect((await claimDueVerificationEvents(db, { now: at(100), limit: 10, perGuild: 10, leaseMs: 60_000 })).map((e) => e.id)).toEqual([a, b]);   // lease expired (crash safety)
-    await markEventSent(db, a, { channelId: CH(1), messageId: '1', now: at(101) }); await markEventSent(db, b, { channelId: CH(1), messageId: '2', now: at(101) });
+    await markEventSent(db, await cl(a), { channelId: CH(1), messageId: '1', now: at(101) }); await markEventSent(db, await cl(b), { channelId: CH(1), messageId: '2', now: at(101) });
     expect((await claimDueVerificationEvents(db, { now: at(700), limit: 10, perGuild: 10, leaseMs: 60_000 })).map((e) => e.id)).toEqual([later]);
   });
   it('per-server and global caps: one busy server cannot starve another', async () => {
@@ -110,11 +112,11 @@ describe('outbox claiming, leases and state changes', () => {
   it('markEventSent / Retry / Failed / Skipped only act on a pending event (a late worker cannot overwrite a finished one)', async () => {
     await enable(); const id = (await ev())!.id;
     await claimDueVerificationEvents(db, { now: at(1), limit: 1, perGuild: 1, leaseMs: 60_000 });
-    expect(await markEventRetry(db, id, { error: 'transient', nextAttemptAt: at(60) })).toBe(true);
+    expect(await markEventRetry(db, await cl(id), { error: 'transient', nextAttemptAt: at(60) })).toBe(true);
     expect(await getVerificationEvent(db, id)).toMatchObject({ status: 'pending', attempts: 1, lastError: 'transient' });
-    expect(await markEventSent(db, id, { channelId: CH(1), messageId: '900', now: at(70) })).toBe(true);
+    expect(await markEventSent(db, await cl(id), { channelId: CH(1), messageId: '900', now: at(70) })).toBe(true);
     expect(await getVerificationEvent(db, id)).toMatchObject({ status: 'sent', attempts: 2, messageId: '900', channelId: CH(1), lastError: null });
-    expect(await markEventFailed(db, id, 'x')).toBe(false); expect(await markEventRetry(db, id, { error: 'x', nextAttemptAt: at(1) })).toBe(false); expect(await markEventSkipped(db, id, 'x')).toBe(false);
+    expect(await markEventFailed(db, await cl(id), 'x')).toBe(false); expect(await markEventRetry(db, await cl(id), { error: 'x', nextAttemptAt: at(1) })).toBe(false); expect(await markEventSkipped(db, await cl(id), 'x')).toBe(false);
     expect((await getVerificationEvent(db, id))!.status).toBe('sent');
   });
   it('claimVerificationEventById leases only that event; releaseEvents and delayGuildEvents move others without counting attempts', async () => {
@@ -122,25 +124,96 @@ describe('outbox claiming, leases and state changes', () => {
     expect((await claimVerificationEventById(db, a, { now: at(5), leaseMs: 60_000 }))!.id).toBe(a);
     expect(await claimVerificationEventById(db, a, { now: at(6), leaseMs: 60_000 })).toBeNull();
     expect((await claimDueVerificationEvents(db, { now: at(7), limit: 5, perGuild: 5, leaseMs: 60_000 })).map((e) => e.id)).toEqual([b]);
-    await markEventSent(db, a, { channelId: CH(1), messageId: '1', now: at(8) });
-    await releaseEvents(db, [b], at(300)); await delayGuildEvents(db, 'A', at(400), at(8));
+    await markEventSent(db, await cl(a), { channelId: CH(1), messageId: '1', now: at(8) });
+    await releaseEvents(db, [await cl(b)], at(300)); await delayGuildEvents(db, 'A', at(400), at(8));
     expect(await claimDueVerificationEvents(db, { now: at(350), limit: 5, perGuild: 5, leaseMs: 60_000 })).toEqual([]);
     expect(await getVerificationEvent(db, b)).toMatchObject({ attempts: 0, status: 'pending' });
   });
   it('requeueFailedEvents re-queues recent failed events of that server only (never test events, never other servers)', async () => {
     await enable('A', CH(1)); await enable('B', CH(2));
     const a = (await ev('A'))!.id, old = (await ev('A', { now: at(-3 * 86400) }))!.id, t = (await ev('A', { kind: 'test' }))!.id, b = (await ev('B'))!.id;
-    for (const id of [a, old, t, b]) { await claimVerificationEventById(db, id, { now: at(1), leaseMs: 1000 }); await markEventFailed(db, id, 'missing_permissions'); }
+    for (const id of [a, old, t, b]) { await claimVerificationEventById(db, id, { now: at(1), leaseMs: 1000 }); await markEventFailed(db, await cl(id), 'missing_permissions'); }
     expect(await requeueFailedEvents(db, { guildId: 'A', now: at(10), sinceMs: 86_400_000 })).toBe(1);
     expect((await getVerificationEvent(db, a))).toMatchObject({ status: 'pending', attempts: 0, lastError: null });
     expect((await getVerificationEvent(db, old))!.status).toBe('failed'); expect((await getVerificationEvent(db, t))!.status).toBe('failed'); expect((await getVerificationEvent(db, b))!.status).toBe('failed');
   });
   it('summary counts this server only; pruning removes old finished rows but never pending ones', async () => {
     await enable('A', CH(1)); await enable('B', CH(2));
-    const s = (await ev('A', { now: at(-100 * 86400) }))!.id; await claimVerificationEventById(db, s, { now: at(-100 * 86400), leaseMs: 1000 }); await markEventSent(db, s, { channelId: CH(1), messageId: '1', now: at(-100 * 86400) });
+    const s = (await ev('A', { now: at(-100 * 86400) }))!.id; await claimVerificationEventById(db, s, { now: at(-100 * 86400), leaseMs: 1000 }); await markEventSent(db, await cl(s), { channelId: CH(1), messageId: '1', now: at(-100 * 86400) });
     const p = (await ev('A', { now: at(-100 * 86400) }))!.id; await ev('A'); await ev('B');
     expect(await pruneVerificationEvents(db, { olderThan: at(-90 * 86400), limit: 100 })).toBe(1);
     expect(await getVerificationEvent(db, s)).toBeNull(); expect(await getVerificationEvent(db, p)).not.toBeNull();
     const sum = await getOutboxSummary(db, 'A'); expect(sum).toMatchObject({ pending: expect.any(Number) }); expect(sum.pending).toBe(1);   // p is older than 30 days: not counted; B's event is another server's
+  });
+});
+
+// ---- Phase 6.2: every claim of the outbox has a verifiable owner (fence) -----------------------------------------------------------------------------------
+describe('outbox claims are fenced: a worker whose lease ran out cannot change an event that a newer worker owns', () => {
+  const LEASE = 60_000;
+  const lease = async (id: string) => (await db.query<{ lease_until: Date | null; status: string; attempts: number; fence: string; last_error: string | null }>('SELECT lease_until, status, attempts, fence, last_error FROM verification_log_events WHERE id=$1', [id])).rows[0]!;
+  const twoClaims = async () => {
+    await enable(); const e = await ev(); const id = e!.id;
+    const first = (await claimDueVerificationEvents(db, { now: at(0), limit: 10, perGuild: 10, leaseMs: LEASE }))[0]!;
+    const second = (await claimDueVerificationEvents(db, { now: at(61), limit: 10, perGuild: 10, leaseMs: LEASE }))[0]!;   // the first lease ran out: re-claimed
+    return { id, first, second };
+  };
+  it('every claim returns a NEW, growing fence; a live lease is not claimable by anybody else', async () => {
+    await enable(); await ev();
+    const a = await claimDueVerificationEvents(db, { now: at(0), limit: 10, perGuild: 10, leaseMs: LEASE });
+    expect(a).toHaveLength(1); expect(a[0]!.fence).toBe(1);
+    expect(await claimDueVerificationEvents(db, { now: at(30), limit: 10, perGuild: 10, leaseMs: LEASE })).toEqual([]);       // still leased
+    const b = await claimDueVerificationEvents(db, { now: at(61), limit: 10, perGuild: 10, leaseMs: LEASE });
+    expect(b[0]!.fence).toBe(2); expect(b[0]!.id).toBe(a[0]!.id);
+  });
+  it('the OLD worker can neither complete, retry, fail, skip nor release the event: false every time, and nothing changes', async () => {
+    const { id, first, second } = await twoClaims();
+    const before = await lease(id);
+    expect(await markEventSent(db, first, { channelId: CH(1), messageId: 'm', now: at(70) })).toBe(false);
+    expect(await markEventRetry(db, first, { error: 'x', nextAttemptAt: at(500) })).toBe(false);
+    expect(await markEventFailed(db, first, 'x')).toBe(false);
+    expect(await markEventSkipped(db, first, 'x')).toBe(false);
+    await releaseEvents(db, [first], at(500));
+    expect(await lease(id)).toEqual(before);                                                       // status, attempts, lease of the NEW holder: all untouched
+    expect(before.status).toBe('pending'); expect(before.lease_until).not.toBeNull();
+    expect(await markEventSent(db, second, { channelId: CH(1), messageId: 'm2', now: at(71) })).toBe(true);   // the current holder still can
+    expect((await lease(id)).status).toBe('sent');
+  });
+  it('a stale RELEASE does not clear the lease of the new holder (it would let a third worker claim and send a duplicate)', async () => {
+    const { id, first } = await twoClaims();
+    await releaseEvents(db, [first], at(500));
+    expect((await lease(id)).lease_until).not.toBeNull();
+    expect(await claimDueVerificationEvents(db, { now: at(80), limit: 10, perGuild: 10, leaseMs: LEASE })).toEqual([]);
+  });
+  it('after a crash (no result ever written) the event is recovered by lease expiry and delivered once', async () => {
+    await enable(); await ev();
+    await claimDueVerificationEvents(db, { now: at(0), limit: 10, perGuild: 10, leaseMs: LEASE });         // worker 1 claims and dies
+    const heir = (await claimDueVerificationEvents(db, { now: at(LEASE / 1000 + 1), limit: 10, perGuild: 10, leaseMs: LEASE }))[0]!;
+    expect(await markEventSent(db, heir, { channelId: CH(1), messageId: 'm', now: at(70) })).toBe(true);
+    expect(await claimDueVerificationEvents(db, { now: at(10_000), limit: 10, perGuild: 10, leaseMs: LEASE })).toEqual([]);   // nothing left to send
+  });
+  it('claimVerificationEventById bumps the fence as well', async () => {
+    await enable(); const e = (await ev())!;
+    const c = await claimVerificationEventById(db, e.id, { now: at(0), leaseMs: LEASE }); expect(c?.fence).toBe(1);
+    expect(await claimVerificationEventById(db, e.id, { now: at(10), leaseMs: LEASE })).toBeNull();
+    expect((await claimVerificationEventById(db, e.id, { now: at(61), leaseMs: LEASE }))?.fence).toBe(2);
+  });
+  it('time: with no injected clock the lease is stamped by the DATABASE clock (no application clock involved)', async () => {
+    await enable(); await ev();
+    const claimed = (await claimDueVerificationEvents(db, { limit: 10, perGuild: 10, leaseMs: LEASE }))[0]!;
+    const r = (await db.query<{ ok: boolean }>(`SELECT (lease_until > now() + interval '50 seconds' AND lease_until <= now() + interval '61 seconds') AS ok FROM verification_log_events WHERE id=$1`, [claimed.id])).rows[0]!;
+    expect(r.ok).toBe(true);
+  });
+});
+
+describe.skipIf(!process.env['TEST_DATABASE_URL'])('outbox claims under real concurrency (PostgreSQL)', () => {
+  it('8 workers claim at once from 40 due events: every event is claimed by exactly one worker (SKIP LOCKED), none twice, none lost', async () => {
+    await enable(); for (let i = 0; i < 40; i++) await ev('A', { discordUserId: String(100000 + i) });
+    const lists = await Promise.all(Array.from({ length: 8 }, () => claimDueVerificationEvents(db, { limit: 10, perGuild: 10, leaseMs: 60_000 })));
+    const ids = lists.flat().map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);                                                    // no event handed to two workers
+    expect(ids.length).toBeGreaterThanOrEqual(10); expect(ids.length).toBeLessThanOrEqual(40);
+    // drain: keep claiming until nothing is left; the union is exactly the 40 events, each claimed once
+    const all = new Set(ids); for (;;) { const more = await claimDueVerificationEvents(db, { limit: 10, perGuild: 10, leaseMs: 60_000 }); if (!more.length) break; for (const e of more) { expect(all.has(e.id)).toBe(false); all.add(e.id); } }
+    expect(all.size).toBe(40);
   });
 });
