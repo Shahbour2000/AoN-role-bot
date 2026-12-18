@@ -26,7 +26,7 @@ takes a brief `ACCESS EXCLUSIVE` lock on `applications`.
 ## Deployment procedure
 
 1. **Back up the database.**
-2. **Apply the migration once, from one instance.** The bot applies pending migrations at startup (`packages/bot/src/main.ts`) and **there is no lock between instances**:
+2. **Apply the migration once, from one instance.** *(Historical, Phase 6.1: since Phase 6.2 the runner takes a database lock and re-reads the ledger, so concurrent starts are safe; see `docs/MIGRATION_0025_0026.md`. The text below describes Phase 6.1 only.)* The bot applies pending migrations at startup (`packages/bot/src/main.ts`) and **there was no lock between instances in Phase 6.1**:
    measured on PostgreSQL 16, three instances migrating a fresh database at the same moment produced one success and two aborted starts (duplicate-key errors, rolled
    back, ledger consistent). So start **one** instance of the new version first and wait until it is up, then start the others. (Making migrations
    safe to start concurrently is a later Phase 6 stage and is not part of 6.1.)

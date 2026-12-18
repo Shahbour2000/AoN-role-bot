@@ -1,4 +1,4 @@
-# Multi-process / multi-instance safety (Phase 5 investigation, extended by Phase 6.1)
+# Multi-process / multi-instance safety (Phase 5 investigation, extended by Phases 6.1 and 6.2; closure notes at the end)
 
 ## Question
 Phase 5 first relied on a per-process in-memory lock for embassy provisioning, and on exact-name matching for crash recovery. Could the bot run as several processes / workers?
@@ -12,7 +12,7 @@ Phase 5 first relied on a per-process in-memory lock for embassy provisioning, a
 | Embassy lifecycle claim | time-based claim without a token; results written without proof of holding the row | **unsafe** – fenced |
 | Grants / revocation clean-up | `list…` then work; two workers could take the same row (effects idempotent) | **leased** |
 | Crash between "Discord created it" and "id stored" | matched by exact name only | **unsafe** – evidence-based |
-| `publishPanel` `inFlight` Set | in-memory duplicate guard | **single process** – NOT changed (see limitations) |
+| `publishPanel` `inFlight` Set | in-memory duplicate guard | **single process** – *historical (Phase 5 / 6.1)*; replaced in Phase 6.2 by a PostgreSQL claim (see "Phase 6.2" below) |
 | Existing: `claim`s in the application engine, `FOR UPDATE SKIP LOCKED`, unique constraints, advisory transaction locks | already database-based | kept |
 
 ## Solution: database leases with fencing tokens (no new infrastructure)
@@ -28,8 +28,8 @@ Two processes provision the same country at once · a holder whose lease expired
 
 ## Limitations and assumptions
 * Discord cannot take part in a database transaction: a worker holding an expired lease may still complete one in-flight Discord call after losing the lease; its resource then exists without being recorded under its fence. The new holder recognises it by the evidence rules above or reports a conflict – it is never duplicated silently, but it can require an administrator in the ambiguous case.
-* Lease lengths (embassy 2 min, template 3 min renewed per step, claims 10 min) assume clocks of the processes and of the database that are not minutes apart; Discord ids vs database time use a 2-minute skew allowance.
-* **Not changed:** the in-memory duplicate-publish guard of the verification / embassy **panel** (two processes could post two panel messages if two administrators publish at the same instant); the bot's startup, the scheduler and `startPeriodic` are per process by design (each process runs its own workers; the claims above make that safe). The Application Engine's own queues were audited and given claims in Phase 6.1 (see the last section); the panel guard, the scheduler and the other workers are covered by later Phase 6 stages and are unchanged here.
+* Lease lengths (embassy 2 min, template 3 min renewed per step; Application Engine claims: review channel 5 min, applicant DM 2 min, completion 10 min; sync job 2 min renewed by a heartbeat; panel publish claim 2 min, not renewed; verification-log outbox 60 s per claimed batch, not renewed) assume clocks of the processes and of the database that are not minutes apart; Discord ids vs database time use a 2-minute skew allowance.
+* **Not changed in Phase 5 (historical; superseded):** the in-memory duplicate-publish guard of the verification / embassy **panel** (two processes could post two panel messages if two administrators publish at the same instant). **Since Phase 6.2 the panel guard is a PostgreSQL claim** (see "Phase 6.2" below). The bot's startup, the scheduler and `startPeriodic` are per process by design (each process runs its own workers; the claims above make that safe). The Application Engine's own queues were given claims in Phase 6.1 (see the section below). Process-local state that STILL exists (interaction confirmations, cooldowns, member-sync locks) is listed under "Phase 6.2 closure" at the end of this file.
 * **What was and was not verified:** PGlite (in-process) and a local **real PostgreSQL 16** server over pooled connections with the new suites; **not** real OS processes against a production database and **not** real Discord.
 
 ---
@@ -37,7 +37,7 @@ Two processes provision the same country at once · a holder whose lease expired
 ## Phase 6.1: the Application Engine across instances
 
 Phase 6.1 covers **only** the Application Engine queues (review channels, applicant DMs, completion after approval) and the manual retry of an unconfirmed DM.
-The panel publish guard, the scheduler and the other background workers are not changed by it.
+The panel publish guard, the scheduler and the other background workers were not changed by Phase 6.1 (the panel guard became a PostgreSQL claim in Phase 6.2).
 
 ### Model
 
@@ -152,7 +152,7 @@ deduplication table was added (no migration 0027).
 * **What `npm run verify:gateway` measures:** it opens TWO gateway connections with the same token and the same intent (`Guilds`) and no sharding, exactly like two instances, and counts for every interaction
   how many of the connections received it (`deliveredToBoth` / `deliveredToOne`). Its verdict is "DUPLICATE DELIVERY CONFIRMED" only if at least one interaction reached both; with zero interactions it says nothing is
   proven. It needs a test bot token and one click in a test server; it never prints the token and does not answer interactions. (Both connections live in one process; Discord's delivery does not depend on that.)
-* **How a single interaction-handling instance is enforced if it is confirmed:** `AON_INTERACTIONS=off` on every instance except one. An instance with `off` keeps its gateway connection (workers, role sync,
+* **How a single interaction-handling instance is enforced (needed whether or not duplicate delivery is confirmed: see "Interaction state is per process" in the closure section):** `AON_INTERACTIONS=off` on every instance except one. An instance with `off` keeps its gateway connection (workers, role sync,
   panel publishing) but registers no `InteractionCreate` handler, so it never answers or performs side effects for a command, button or modal; the startup log states which mode it runs in
   (`parseInteractionsMode`, tested). Default is `on`, so a single instance behaves exactly as before. This is an operational rule, not a self-detecting guard: nothing stops an operator from leaving two instances on.
 * A database claim per interaction is NOT built (premise unconfirmed). If it is ever built it must not swallow a valid interaction: a short lease, with another instance allowed to take over an interaction that was not
@@ -162,7 +162,7 @@ deduplication table was added (no migration 0027).
 * **member-sync per-member lock** (`memberChains`, `userLocks`) is per process. Two instances syncing the same member compute the same role difference from the same inputs and apply idempotent adds/removes; they converge. Assessed from the code; no test drives two real instances at one member. Revisit in 6.4.
 * **Game API budget (60 requests/minute per IP) is per process.** Several instances behind one IP can exceed it (HTTP 429, handled by the client's back-off). Needs a shared budget: Phase 6.3.
 * **`auto_sync`** exists consistently in the database column, `/sync status`, the settings API and the dashboard; the scheduler, `claimDueGuilds` and the recovery pass all respect it. Making it permanent (removing the toggle) is Phase 6.3.
-* **Docker healthcheck** now reads `SERVER_PORT`, then `PORT`, then 8080, like `loadConfig` (tested statically; the image itself has never been built: no Docker here). Phase 6.5 for the rest.
+* **Docker healthcheck** now reads `SERVER_PORT`, then `PORT`, then 8080, like `loadConfig` (tested statically; the image itself has never been built: no Docker here). Phase 6.5 for the rest. Note: the Dockerfile copies only `package.json`, the lockfile and `packages/`, so `scripts/` (`npm run migrate`, `verify:gateway`, `recover-link`) does not exist inside the image, and its `npm install --no-save tsx` step re-installs the development dependencies; whether production uses the Dockerfile at all is not established by the repository (see `docs/DEPLOYMENT.md`).
 
 ### Review notes added at the end of Phase 6.2
 * **Legacy 30-minute grace (migration 0025).** A pre-6.2 job in flight when the migration runs gets a 30-minute lease owned by `legacy-6.1`. The number is a judgement, not a measurement: a sync is paced by the game API
@@ -187,3 +187,45 @@ deduplication table was added (no migration 0027).
   If a pooler refuses it, set `DATABASE_STATEMENT_TIMEOUT_MS=0`: no startup parameter is sent and a client-side `query_timeout` (30 s; stops waiting but does not cancel the server query) is used instead. The migration runner
   uses `SET LOCAL statement_timeout` / `lock_timeout` inside its transaction, which every pooler mode supports.
 
+---
+
+## Phase 6.2 closure
+
+This section was added after an independent audit of Phase 6.2. It corrects statements above that were true only for Phase 5 / 6.1, and records what is guaranteed, what is only mitigated, what is a known limitation and what is unverified. **Where the code and this file disagree, the code wins.**
+
+### Guarantee levels at the end of Phase 6.2
+*Guaranteed* = enforced by the database (unique index, conditional UPDATE, fence) whatever the timing. *Mitigated* = reduces the chance, does not remove it. *Evidence* names the kind of test behind a claim: **real PG** = a real PostgreSQL 16 server (single process, concurrent sessions or several OS processes), **fake Discord** = in-memory / table-backed fake, **not run** = never run against the real service.
+
+| Area | Guaranteed | Mitigated only | Known limitation | Unverified |
+|---|---|---|---|---|
+| Sync jobs | one active job per guild; every worker write is conditional on `status='running' AND fence AND owner`; the owner's finish and the sweeper's expiry race on one row and exactly one wins | the worker re-proves ownership before every member, so a frozen worker that wakes up touches at most the member it was inside | a game-API or Discord call already in flight when ownership is lost still completes | behaviour on the real Supabase pooler and real Discord |
+| Panel publishing | one holder of the claim per (guild, kind); the message id is recorded only by the holder (fence) | `nonce` + `enforce_nonce`; adoption of a message created before a crash (same author, channel, embed, button, created after the intent minus 30 s; only the last 50 messages of the channel are searched); 2-minute settle window | the claim lease is 2 min and is **not renewed** (`renewPanelClaim` exists in `panel-claims-repo.ts` but nothing calls it and no test covers it); a created-but-unfindable message can be followed by a second panel after the settle window | real Discord |
+| Verification-log outbox | every claim bumps the fence; result writes and releases carry it | the Discord nonce | the lease (60 s) is per claimed batch and is not renewed: a send that outlasts it can be repeated by another worker (a duplicate log message is possible) | real Discord |
+| Application Engine | claims, leases and fences (6.1); since the 6.2 closure its stored times and its time-based decisions use the database clock (below) | the 2-minute settle window plus the marker lookup that runs before any second review channel is created | a request an earlier attempt made may still land after the marker lookup: a second review channel can then exist; it is reported by the orphan sweep and never deleted by it | real Discord |
+| Interactions | nothing across instances | `AON_INTERACTIONS=off` on every instance but one (an operator rule, not self-detecting) | confirmation state is per process: **exactly one instance may answer interactions** (next section) | whether Discord delivers one interaction to every connection that shares a token (`npm run verify:gateway` measures it; never run) |
+| Migrations | transaction-level advisory lock with a ledger re-check; `AON_MIGRATIONS=auto\|check\|off`; an applied migration that was modified aborts | | `auto` lets every instance try at startup (safe, but a start can wait up to the lock timeout) | duration of `ALTER TABLE` and lock waits on production data; real Supabase |
+| Game API budget | | 45 requests/minute per process, `Retry-After` honoured | per process: at most **one** instance should run scheduled syncs per egress IP until Phase 6.3 | the live API |
+| Supabase connection | | the code uses only transaction-scoped state (source scan test) | `DATABASE_SSL=true` sets `rejectUnauthorized: true` and there is no option to pass a CA (`packages/db/src/pg.ts`) | **compatibility with each Supabase connection type is NOT confirmed**, including the `statement_timeout` startup parameter on the pooler; nothing was ever run against a real Supabase database |
+
+### Interaction state is per process: exactly one instance may answer interactions
+`packages/bot/src/handlers.ts` keeps two `Map`s in the memory of the process: `pending` (line 88: the confirmation tokens of `/unlink` and `/admin force-link`; each token lives 5 minutes) and `cooldowns` (line 89). The token is created when the command is answered (`pending.set` at lines 143 and 200) and is looked up when the confirm / cancel button is pressed (line 273): a token the process does not know, or that expired, is answered with `link_expired` and nothing is done.
+
+Consequence when more than one instance answers interactions: the instance that created a token is the only one that knows it. Another instance that receives the button press answers "expired"; which answer reaches Discord first is a race, so the user can be told "expired" for an action that did run, or the action can be skipped. Per-process cooldowns also do not add up across instances.
+
+This holds **whether Discord duplicates every interaction to every connection or distributes them** (the duplication question above is still unverified). It is therefore a **mandatory production constraint of the current code**: run **exactly one** instance with `AON_INTERACTIONS=on` (the default) and set `AON_INTERACTIONS=off` on every other instance. Nothing in the code detects a violation. Moving this state into PostgreSQL is deliberately NOT part of Phase 6.2; it is recorded as future work.
+
+### Application Engine clock (fixed in the 6.2 closure)
+Before the closure `packages/sync/src/applications.ts` (`nowOf`) and `packages/bot/src/applications.ts` (the review button) used the application server's clock whenever no test injected one, and passed that `Date` on to the repository. `dbNow(db, injected)` (`packages/db/src/clock.ts`) returns whatever it is given, so the database clock was bypassed. Claims were not affected (they use `claimNow`, i.e. SQL `now()`), and fences are numeric, so no ownership decision depended on a clock. Time did matter in four places: the 2-minute settle window that stops a second review channel after an interrupted attempt, the choice of which applications expire, whether a Reject / Approve click finds the request expired, and the stored retry / completion timestamps.
+
+Measured before the fix (ad-hoc experiment, real PostgreSQL 16 + `FakeReview` + `faketime`; not kept in the repository): an earlier attempt's intent was seconds old by the database clock; with the second instance's clock 0, +30, +100 or -100 seconds off it was refused (`skipped`, no channel created); with +130 and +600 seconds it created a **second** review channel at once.
+
+Now `nowOf` is `dbNow(d.db, d.now?.())` and the button passes `now` only when `deps.now` is set. **Tests keep injecting `deps.now`; production never does.** Tests: `packages/sync/test/application-clock.test.ts` (8 tests: 6 need `TEST_DATABASE_URL`, one of which checks that clock injection still works, plus 2 static guards that forbid reading the application clock in the two files) and `packages/bot/test/application-clock.test.ts` (2 tests, `TEST_DATABASE_URL`). They move only `Date` with fake timers while PostgreSQL keeps its real `now()`; on PGlite that distinction does not exist, so they are skipped there.
+
+What the fix does not do: `now` is read once at the start of each function (and once per `reconcileApplications` pass), so a stored timestamp can be seconds old (a whole pass at worst) by the database clock; that was already true. `listChannelWork` / `listChannelHealthChecks` in `applications-repo.ts` take a required `now` and have no production caller. The `ADMIN_UNFENCED` branch of `rowFenceOk` (`applications-repo.ts:50-51`) compares a lease with `Date.now()`; production reaches `ADMIN_UNFENCED` only through `recordChannelDeleted`, which compares with SQL `now()`, so the branch is reachable from tests only. It was deliberately left unchanged.
+
+### Application-clock and process-local state that remain (found by search, not changed, not analysed for ownership decisions)
+* Verification attempt expiry: `packages/db/src/verification-repo.ts` lines 19, 45, 53, 98, 131 and `packages/bot/src/handlers.ts` lines 16, 100, 109, 254, 265 (the clock difference between two instances shifts an attempt's expiry by that difference).
+* Rank demotion grace: `packages/sync/src/guild-sync.ts` lines 71 and 76, `member-sync.ts` lines 387-388 (`belowSince`, measured in days).
+* Dashboard timestamps of settings: `embassy-panel-repo.ts:36`, `panel-repo.ts:26`.
+* Process-local timers: `bot/src/verification-log-worker.ts:16` (prune), `bot/src/applications.ts` (`lastSweep` of the hourly orphan sweep).
+* In memory per process: `pending`, `cooldowns` (above), `memberChains` / `userLocks` (member sync; idempotent adds and removes make concurrent instances converge, assessed from the code only).

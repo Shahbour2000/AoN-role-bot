@@ -5,7 +5,7 @@ It is general-purpose: country, party, military-unit and alliance communities ea
 (nothing about any country, party, unit or Discord role ID is hard-coded).
 
 > **Status:** feature-complete for the current scope and tested against fakes (Discord, game API) and a real PostgreSQL server.
-> It has **not** been run against real Discord or the live game API, and nothing is deployed. See [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+> It has **not** been run against real Discord, the live game API, a real Supabase database, a built Docker image or a real browser session by the automated tests. Where (or whether) any instance is deployed is not recorded in this repository. See [`PROJECT_STATUS.md`](PROJECT_STATUS.md) and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 ## What it does
 - **Links** a Discord account (by immutable user ID) to a game player (by stable player ID) with `/link username:<name>`.
@@ -46,7 +46,7 @@ packages/sync        member + guild synchronization engine
 packages/bot         Discord bot (commands, /profile card, scheduler, entry point `main.ts`)
 packages/web         dashboard backend (Fastify, OAuth2, sessions, API) + static frontend in public/ (no build step)
 docs/                architecture, community types, linking, sync + scheduling
-scripts/             probe-api.sh (capture real API samples), make-brand-assets.py (regenerate logo variants)
+scripts/             migrate.ts (`npm run migrate`), verify-gateway-delivery.ts (`npm run verify:gateway`), recover-link.ts, preview-builds.mts, probe-api.sh (capture real API samples), make-brand-assets.py (regenerate logo variants)
 ```
 
 ## Development
@@ -60,19 +60,19 @@ TEST_DATABASE_URL=postgresql://user:pw@localhost:5432/postgres npm test -w @aon/
 ```
 Run the bot + dashboard (needs the environment variables below and a machine that can reach Discord):
 ```bash
-cp .env.example .env   # fill in your own values; never commit .env
+# create a .env file with your own values (the variables are listed under "Configuration" below; there is no .env.example in the repository); never commit .env
 npm start
 ```
 Migrations in `packages/db/migrations` are forward-only and checksummed (there is no reset path). By default every instance applies pending ones at startup under a database lock (safe with several instances); for production with several instances run `npm run migrate` as a deploy step and start the bot with `AON_MIGRATIONS=check` (docs/MIGRATION_0025_0026.md).
 **Back up the database before upgrading.**
 
-### Configuration (`.env.example` lists everything)
+### Configuration (the table below lists the variables the code reads; there is no `.env.example` file in the repository)
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | PostgreSQL connection string (Supabase direct, session pooler or transaction pooler all work: the code uses only transaction-scoped state; the startup log names the kind without printing secrets) |
+| `DATABASE_URL` | PostgreSQL connection string. The code uses only transaction-scoped state (checked by a source-scanning test), so it is *designed* to work behind a pooler; **compatibility with Supabase direct, session-pooler and transaction-pooler connections has NOT been verified against a real Supabase database** (including the `statement_timeout` startup parameter). The startup log names the connection kind without printing secrets |
 | `AON_MIGRATIONS` | `auto` (default: apply pending migrations under a lock), `check` (verify only, wait for `npm run migrate`), `off` |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | per-statement limit sent as a startup parameter (default 30000). `0` = send none (use only if your pooler answers "unsupported startup parameter: statement_timeout") |
-| `AON_INTERACTIONS` | `on` (default) or `off`: `off` keeps this instance's workers but makes it ignore commands/buttons/modals (use on all but one instance if duplicate interaction delivery is confirmed) |
+| `AON_INTERACTIONS` | `on` (default) or `off`: `off` keeps this instance's workers but makes it ignore commands/buttons/modals. **Exactly one instance must keep `on`**: confirmation tokens and cooldowns are kept in the memory of each process (`docs/CONCURRENCY.md`, "Interaction state is per process"), so set `off` on every other instance |
 | `AON_MIGRATIONS_WAIT_MS` | in `check` mode: how long to wait for a runner (default 120000) |
 | `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID` | the bot |
 | `APP_BASE_URL`, `DISCORD_CLIENT_SECRET`, `SESSION_SECRET` | dashboard (all three enable it); redirect = `APP_BASE_URL/auth/callback` |

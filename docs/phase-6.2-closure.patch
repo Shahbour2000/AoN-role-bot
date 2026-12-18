@@ -1,0 +1,560 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 3003d1c..295c362 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,16 @@
+ # Changelog
+ 
++## Phase 6.2 closure: Application Engine clock, documentation, deployment checklist
++No migration. No change to the Dockerfile or the package files.
++**Fixed**
++- The Application Engine used the application server's clock for stored timestamps and for time-based decisions whenever no test injected one (`nowOf` in `packages/sync/src/applications.ts`; the review button in `packages/bot/src/applications.ts`), because `dbNow(db, injected)` returns any value it is given. It now uses the database clock; `deps.now` still overrides it in tests. Affected: the 2-minute settle window before a second review channel is created, which applications expire, whether a Reject / Approve click finds the request expired, `channel_next_attempt_at`, `completed_at`, the scheduled channel checks. Measured before the fix: an instance whose clock was 130 s ahead created a second review channel for an intent that was seconds old.
++**Added**
++- `packages/sync/test/application-clock.test.ts` and `packages/bot/test/application-clock.test.ts` (real PostgreSQL required; `Date` moved with fake timers, PostgreSQL's `now()` untouched), including static guards against reading the application clock in the two engine files.
++- `docs/DEPLOYMENT.md`: checklist and environment variables (not verified against production services).
++**Documentation**
++- `docs/CONCURRENCY.md`: Phase 5 / 6.1 statements that the panel guard is in memory marked historical; lease lengths corrected (review channel 5 min, DM 2 min, completion 10 min); new closure section with guarantee levels, the single-interaction-instance constraint (`pending` and `cooldowns` are per process), and the application-clock uses that remain. `README.md`, `PROJECT_STATUS.md`, `docs/MIGRATION_0024.md`: stale or over-confident statements corrected (Supabase compatibility is unverified; nothing recorded about deployment).
++**Not changed (deliberately)**: migrations, the Dockerfile and package files (packaging issues are documented as a separate task), `ADMIN_UNFENCED`, panel-claim renewal, interaction state in memory.
++
+ ## Phase 6.2: ownership of sync jobs, panel publishing and outbox across instances; database clock; migration lock
+ **Migrations 0025 and 0026 (additive, forward-only; docs/MIGRATION_0025_0026.md).** Stop all Phase 6.1 instances before starting 6.2 (6.1's startup fails every running sync job).
+ **Added**
+@@ -8,7 +19,7 @@
+ - **Outbox fencing** (`verification_log_events.fence`): result writes and releases are conditional on the claim's fence.
+ - **Ambassador streak ordering**: a run counts once, only if it is a recorded succeeded scheduled run of that server, and never if older than the last counted run.
+ - **Migration lock** (transaction-level advisory lock + ledger re-check), `AON_MIGRATIONS=auto|check|off`, `npm run migrate`, and a secret-free startup line naming the DB connection kind.
+-- `dbNow()`: PostgreSQL time for every lease/claim/schedule (embassy, template, outbox, grants, applications, panel); tests inject `now`.
++- `dbNow()`: PostgreSQL time for every lease/claim/schedule (embassy, template, outbox, grants, panel, and the claims of the Application Engine); tests inject `now`. *(Correction: the Application Engine's own stored timestamps and decisions still used the application clock until the closure entry above.)*
+ **Fixed**
+ - A worker that finished after an administrator's cancel (or after its job was recovered) overwrote the job's state with `succeeded`; it can no longer write.
+ - A new instance's startup failed the healthy running jobs of other instances (`recoverStaleJobs`, removed).
+diff --git a/PROJECT_STATUS.md b/PROJECT_STATUS.md
+index 8bae85c..e691f4d 100644
+--- a/PROJECT_STATUS.md
++++ b/PROJECT_STATUS.md
+@@ -3,7 +3,9 @@
+ ## Phase 6 — multi-instance reliability (in progress: Phases 6.1 and 6.2 are delivered)
+ **Phase 6.2 — sync job ownership, PostgreSQL panel publish guard, fenced outbox, database clock, migration lock** (migrations 0025, 0026: `docs/MIGRATION_0025_0026.md`; design and evidence: `docs/CONCURRENCY.md`, "Phase 6.2"; changes: `CHANGELOG.md`). Gateway interaction duplication across instances is **unverified** (see the same section).
+ 
+-**Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (this delivery).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
++**Phase 6.2 closure (after an independent audit).** (1) The Application Engine's stored timestamps and time-based decisions now use the database clock (`dbNow`) instead of the application server's clock; tests inject a clock exactly as before. Evidence: real PostgreSQL 16 + fake Discord, with only the application `Date` moved (`sync/test/application-clock.test.ts`, `bot/test/application-clock.test.ts`); skipped on PGlite. (2) Documentation corrected: `docs/CONCURRENCY.md` now separates guaranteed / mitigated / known limitation / unverified, and states that **exactly one instance may answer interactions** (confirmation tokens and cooldowns live in process memory). (3) `docs/DEPLOYMENT.md` added: a checklist and the environment variables; it has **not** been verified against any production service. Unchanged and still open: the Dockerfile has never been built and its packaging problems are a separate task; `ADMIN_UNFENCED` and panel-claim renewal were left as they are; Supabase compatibility, real Discord, the live API and a real browser session are unverified.
++
++**Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (delivered before 6.2; its limitations about the panel guard and startup recovery are superseded by 6.2).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
+ Phases 6.3 to 6.5 (Auto-Sync always on with a shared game-API budget, strict per-server isolation audit, Docker and production hardening) are **not started**.
+ 
+ | Item | Evidence level |
+diff --git a/README.md b/README.md
+index 04ef987..435e45e 100644
+--- a/README.md
++++ b/README.md
+@@ -5,7 +5,7 @@ It is general-purpose: country, party, military-unit and alliance communities ea
+ (nothing about any country, party, unit or Discord role ID is hard-coded).
+ 
+ > **Status:** feature-complete for the current scope and tested against fakes (Discord, game API) and a real PostgreSQL server.
+-> It has **not** been run against real Discord or the live game API, and nothing is deployed. See [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
++> It has **not** been run against real Discord, the live game API, a real Supabase database, a built Docker image or a real browser session by the automated tests. Where (or whether) any instance is deployed is not recorded in this repository. See [`PROJECT_STATUS.md`](PROJECT_STATUS.md) and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+ 
+ ## What it does
+ - **Links** a Discord account (by immutable user ID) to a game player (by stable player ID) with `/link username:<name>`.
+@@ -46,7 +46,7 @@ packages/sync        member + guild synchronization engine
+ packages/bot         Discord bot (commands, /profile card, scheduler, entry point `main.ts`)
+ packages/web         dashboard backend (Fastify, OAuth2, sessions, API) + static frontend in public/ (no build step)
+ docs/                architecture, community types, linking, sync + scheduling
+-scripts/             probe-api.sh (capture real API samples), make-brand-assets.py (regenerate logo variants)
++scripts/             migrate.ts (`npm run migrate`), verify-gateway-delivery.ts (`npm run verify:gateway`), recover-link.ts, preview-builds.mts, probe-api.sh (capture real API samples), make-brand-assets.py (regenerate logo variants)
+ ```
+ 
+ ## Development
+@@ -60,19 +60,19 @@ TEST_DATABASE_URL=postgresql://user:pw@localhost:5432/postgres npm test -w @aon/
+ ```
+ Run the bot + dashboard (needs the environment variables below and a machine that can reach Discord):
+ ```bash
+-cp .env.example .env   # fill in your own values; never commit .env
++# create a .env file with your own values (the variables are listed under "Configuration" below; there is no .env.example in the repository); never commit .env
+ npm start
+ ```
+ Migrations in `packages/db/migrations` are forward-only and checksummed (there is no reset path). By default every instance applies pending ones at startup under a database lock (safe with several instances); for production with several instances run `npm run migrate` as a deploy step and start the bot with `AON_MIGRATIONS=check` (docs/MIGRATION_0025_0026.md).
+ **Back up the database before upgrading.**
+ 
+-### Configuration (`.env.example` lists everything)
++### Configuration (the table below lists the variables the code reads; there is no `.env.example` file in the repository)
+ | Variable | Purpose |
+ |---|---|
+-| `DATABASE_URL` | PostgreSQL connection string (Supabase direct, session pooler or transaction pooler all work: the code uses only transaction-scoped state; the startup log names the kind without printing secrets) |
++| `DATABASE_URL` | PostgreSQL connection string. The code uses only transaction-scoped state (checked by a source-scanning test), so it is *designed* to work behind a pooler; **compatibility with Supabase direct, session-pooler and transaction-pooler connections has NOT been verified against a real Supabase database** (including the `statement_timeout` startup parameter). The startup log names the connection kind without printing secrets |
+ | `AON_MIGRATIONS` | `auto` (default: apply pending migrations under a lock), `check` (verify only, wait for `npm run migrate`), `off` |
+ | `DATABASE_STATEMENT_TIMEOUT_MS` | per-statement limit sent as a startup parameter (default 30000). `0` = send none (use only if your pooler answers "unsupported startup parameter: statement_timeout") |
+-| `AON_INTERACTIONS` | `on` (default) or `off`: `off` keeps this instance's workers but makes it ignore commands/buttons/modals (use on all but one instance if duplicate interaction delivery is confirmed) |
++| `AON_INTERACTIONS` | `on` (default) or `off`: `off` keeps this instance's workers but makes it ignore commands/buttons/modals. **Exactly one instance must keep `on`**: confirmation tokens and cooldowns are kept in the memory of each process (`docs/CONCURRENCY.md`, "Interaction state is per process"), so set `off` on every other instance |
+ | `AON_MIGRATIONS_WAIT_MS` | in `check` mode: how long to wait for a runner (default 120000) |
+ | `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID` | the bot |
+ | `APP_BASE_URL`, `DISCORD_CLIENT_SECRET`, `SESSION_SECRET` | dashboard (all three enable it); redirect = `APP_BASE_URL/auth/callback` |
+diff --git a/docs/CONCURRENCY.md b/docs/CONCURRENCY.md
+index 6a1b6ba..62e2f8a 100644
+--- a/docs/CONCURRENCY.md
++++ b/docs/CONCURRENCY.md
+@@ -1,4 +1,4 @@
+-# Multi-process / multi-instance safety (Phase 5 investigation, extended by Phase 6.1)
++# Multi-process / multi-instance safety (Phase 5 investigation, extended by Phases 6.1 and 6.2; closure notes at the end)
+ 
+ ## Question
+ Phase 5 first relied on a per-process in-memory lock for embassy provisioning, and on exact-name matching for crash recovery. Could the bot run as several processes / workers?
+@@ -12,7 +12,7 @@ Phase 5 first relied on a per-process in-memory lock for embassy provisioning, a
+ | Embassy lifecycle claim | time-based claim without a token; results written without proof of holding the row | **unsafe** – fenced |
+ | Grants / revocation clean-up | `list…` then work; two workers could take the same row (effects idempotent) | **leased** |
+ | Crash between "Discord created it" and "id stored" | matched by exact name only | **unsafe** – evidence-based |
+-| `publishPanel` `inFlight` Set | in-memory duplicate guard | **single process** – NOT changed (see limitations) |
++| `publishPanel` `inFlight` Set | in-memory duplicate guard | **single process** – *historical (Phase 5 / 6.1)*; replaced in Phase 6.2 by a PostgreSQL claim (see "Phase 6.2" below) |
+ | Existing: `claim`s in the application engine, `FOR UPDATE SKIP LOCKED`, unique constraints, advisory transaction locks | already database-based | kept |
+ 
+ ## Solution: database leases with fencing tokens (no new infrastructure)
+@@ -28,8 +28,8 @@ Two processes provision the same country at once · a holder whose lease expired
+ 
+ ## Limitations and assumptions
+ * Discord cannot take part in a database transaction: a worker holding an expired lease may still complete one in-flight Discord call after losing the lease; its resource then exists without being recorded under its fence. The new holder recognises it by the evidence rules above or reports a conflict – it is never duplicated silently, but it can require an administrator in the ambiguous case.
+-* Lease lengths (embassy 2 min, template 3 min renewed per step, claims 10 min) assume clocks of the processes and of the database that are not minutes apart; Discord ids vs database time use a 2-minute skew allowance.
+-* **Not changed:** the in-memory duplicate-publish guard of the verification / embassy **panel** (two processes could post two panel messages if two administrators publish at the same instant); the bot's startup, the scheduler and `startPeriodic` are per process by design (each process runs its own workers; the claims above make that safe). The Application Engine's own queues were audited and given claims in Phase 6.1 (see the last section); the panel guard, the scheduler and the other workers are covered by later Phase 6 stages and are unchanged here.
++* Lease lengths (embassy 2 min, template 3 min renewed per step; Application Engine claims: review channel 5 min, applicant DM 2 min, completion 10 min; sync job 2 min renewed by a heartbeat; panel publish claim 2 min, not renewed; verification-log outbox 60 s per claimed batch, not renewed) assume clocks of the processes and of the database that are not minutes apart; Discord ids vs database time use a 2-minute skew allowance.
++* **Not changed in Phase 5 (historical; superseded):** the in-memory duplicate-publish guard of the verification / embassy **panel** (two processes could post two panel messages if two administrators publish at the same instant). **Since Phase 6.2 the panel guard is a PostgreSQL claim** (see "Phase 6.2" below). The bot's startup, the scheduler and `startPeriodic` are per process by design (each process runs its own workers; the claims above make that safe). The Application Engine's own queues were given claims in Phase 6.1 (see the section below). Process-local state that STILL exists (interaction confirmations, cooldowns, member-sync locks) is listed under "Phase 6.2 closure" at the end of this file.
+ * **What was and was not verified:** PGlite (in-process) and a local **real PostgreSQL 16** server over pooled connections with the new suites; **not** real OS processes against a production database and **not** real Discord.
+ 
+ ---
+@@ -37,7 +37,7 @@ Two processes provision the same country at once · a holder whose lease expired
+ ## Phase 6.1: the Application Engine across instances
+ 
+ Phase 6.1 covers **only** the Application Engine queues (review channels, applicant DMs, completion after approval) and the manual retry of an unconfirmed DM.
+-The panel publish guard, the scheduler and the other background workers are not changed by it.
++The panel publish guard, the scheduler and the other background workers were not changed by Phase 6.1 (the panel guard became a PostgreSQL claim in Phase 6.2).
+ 
+ ### Model
+ 
+@@ -152,7 +152,7 @@ deduplication table was added (no migration 0027).
+ * **What `npm run verify:gateway` measures:** it opens TWO gateway connections with the same token and the same intent (`Guilds`) and no sharding, exactly like two instances, and counts for every interaction
+   how many of the connections received it (`deliveredToBoth` / `deliveredToOne`). Its verdict is "DUPLICATE DELIVERY CONFIRMED" only if at least one interaction reached both; with zero interactions it says nothing is
+   proven. It needs a test bot token and one click in a test server; it never prints the token and does not answer interactions. (Both connections live in one process; Discord's delivery does not depend on that.)
+-* **How a single interaction-handling instance is enforced if it is confirmed:** `AON_INTERACTIONS=off` on every instance except one. An instance with `off` keeps its gateway connection (workers, role sync,
++* **How a single interaction-handling instance is enforced (needed whether or not duplicate delivery is confirmed: see "Interaction state is per process" in the closure section):** `AON_INTERACTIONS=off` on every instance except one. An instance with `off` keeps its gateway connection (workers, role sync,
+   panel publishing) but registers no `InteractionCreate` handler, so it never answers or performs side effects for a command, button or modal; the startup log states which mode it runs in
+   (`parseInteractionsMode`, tested). Default is `on`, so a single instance behaves exactly as before. This is an operational rule, not a self-detecting guard: nothing stops an operator from leaving two instances on.
+ * A database claim per interaction is NOT built (premise unconfirmed). If it is ever built it must not swallow a valid interaction: a short lease, with another instance allowed to take over an interaction that was not
+@@ -162,7 +162,7 @@ deduplication table was added (no migration 0027).
+ * **member-sync per-member lock** (`memberChains`, `userLocks`) is per process. Two instances syncing the same member compute the same role difference from the same inputs and apply idempotent adds/removes; they converge. Assessed from the code; no test drives two real instances at one member. Revisit in 6.4.
+ * **Game API budget (60 requests/minute per IP) is per process.** Several instances behind one IP can exceed it (HTTP 429, handled by the client's back-off). Needs a shared budget: Phase 6.3.
+ * **`auto_sync`** exists consistently in the database column, `/sync status`, the settings API and the dashboard; the scheduler, `claimDueGuilds` and the recovery pass all respect it. Making it permanent (removing the toggle) is Phase 6.3.
+-* **Docker healthcheck** now reads `SERVER_PORT`, then `PORT`, then 8080, like `loadConfig` (tested statically; the image itself has never been built: no Docker here). Phase 6.5 for the rest.
++* **Docker healthcheck** now reads `SERVER_PORT`, then `PORT`, then 8080, like `loadConfig` (tested statically; the image itself has never been built: no Docker here). Phase 6.5 for the rest. Note: the Dockerfile copies only `package.json`, the lockfile and `packages/`, so `scripts/` (`npm run migrate`, `verify:gateway`, `recover-link`) does not exist inside the image, and its `npm install --no-save tsx` step re-installs the development dependencies; whether production uses the Dockerfile at all is not established by the repository (see `docs/DEPLOYMENT.md`).
+ 
+ ### Review notes added at the end of Phase 6.2
+ * **Legacy 30-minute grace (migration 0025).** A pre-6.2 job in flight when the migration runs gets a 30-minute lease owned by `legacy-6.1`. The number is a judgement, not a measurement: a sync is paced by the game API
+@@ -187,3 +187,45 @@ deduplication table was added (no migration 0027).
+   If a pooler refuses it, set `DATABASE_STATEMENT_TIMEOUT_MS=0`: no startup parameter is sent and a client-side `query_timeout` (30 s; stops waiting but does not cancel the server query) is used instead. The migration runner
+   uses `SET LOCAL statement_timeout` / `lock_timeout` inside its transaction, which every pooler mode supports.
+ 
++---
++
++## Phase 6.2 closure
++
++This section was added after an independent audit of Phase 6.2. It corrects statements above that were true only for Phase 5 / 6.1, and records what is guaranteed, what is only mitigated, what is a known limitation and what is unverified. **Where the code and this file disagree, the code wins.**
++
++### Guarantee levels at the end of Phase 6.2
++*Guaranteed* = enforced by the database (unique index, conditional UPDATE, fence) whatever the timing. *Mitigated* = reduces the chance, does not remove it. *Evidence* names the kind of test behind a claim: **real PG** = a real PostgreSQL 16 server (single process, concurrent sessions or several OS processes), **fake Discord** = in-memory / table-backed fake, **not run** = never run against the real service.
++
++| Area | Guaranteed | Mitigated only | Known limitation | Unverified |
++|---|---|---|---|---|
++| Sync jobs | one active job per guild; every worker write is conditional on `status='running' AND fence AND owner`; the owner's finish and the sweeper's expiry race on one row and exactly one wins | the worker re-proves ownership before every member, so a frozen worker that wakes up touches at most the member it was inside | a game-API or Discord call already in flight when ownership is lost still completes | behaviour on the real Supabase pooler and real Discord |
++| Panel publishing | one holder of the claim per (guild, kind); the message id is recorded only by the holder (fence) | `nonce` + `enforce_nonce`; adoption of a message created before a crash (same author, channel, embed, button, created after the intent minus 30 s; only the last 50 messages of the channel are searched); 2-minute settle window | the claim lease is 2 min and is **not renewed** (`renewPanelClaim` exists in `panel-claims-repo.ts` but nothing calls it and no test covers it); a created-but-unfindable message can be followed by a second panel after the settle window | real Discord |
++| Verification-log outbox | every claim bumps the fence; result writes and releases carry it | the Discord nonce | the lease (60 s) is per claimed batch and is not renewed: a send that outlasts it can be repeated by another worker (a duplicate log message is possible) | real Discord |
++| Application Engine | claims, leases and fences (6.1); since the 6.2 closure its stored times and its time-based decisions use the database clock (below) | the 2-minute settle window plus the marker lookup that runs before any second review channel is created | a request an earlier attempt made may still land after the marker lookup: a second review channel can then exist; it is reported by the orphan sweep and never deleted by it | real Discord |
++| Interactions | nothing across instances | `AON_INTERACTIONS=off` on every instance but one (an operator rule, not self-detecting) | confirmation state is per process: **exactly one instance may answer interactions** (next section) | whether Discord delivers one interaction to every connection that shares a token (`npm run verify:gateway` measures it; never run) |
++| Migrations | transaction-level advisory lock with a ledger re-check; `AON_MIGRATIONS=auto\|check\|off`; an applied migration that was modified aborts | | `auto` lets every instance try at startup (safe, but a start can wait up to the lock timeout) | duration of `ALTER TABLE` and lock waits on production data; real Supabase |
++| Game API budget | | 45 requests/minute per process, `Retry-After` honoured | per process: at most **one** instance should run scheduled syncs per egress IP until Phase 6.3 | the live API |
++| Supabase connection | | the code uses only transaction-scoped state (source scan test) | `DATABASE_SSL=true` sets `rejectUnauthorized: true` and there is no option to pass a CA (`packages/db/src/pg.ts`) | **compatibility with each Supabase connection type is NOT confirmed**, including the `statement_timeout` startup parameter on the pooler; nothing was ever run against a real Supabase database |
++
++### Interaction state is per process: exactly one instance may answer interactions
++`packages/bot/src/handlers.ts` keeps two `Map`s in the memory of the process: `pending` (line 88: the confirmation tokens of `/unlink` and `/admin force-link`; each token lives 5 minutes) and `cooldowns` (line 89). The token is created when the command is answered (`pending.set` at lines 143 and 200) and is looked up when the confirm / cancel button is pressed (line 273): a token the process does not know, or that expired, is answered with `link_expired` and nothing is done.
++
++Consequence when more than one instance answers interactions: the instance that created a token is the only one that knows it. Another instance that receives the button press answers "expired"; which answer reaches Discord first is a race, so the user can be told "expired" for an action that did run, or the action can be skipped. Per-process cooldowns also do not add up across instances.
++
++This holds **whether Discord duplicates every interaction to every connection or distributes them** (the duplication question above is still unverified). It is therefore a **mandatory production constraint of the current code**: run **exactly one** instance with `AON_INTERACTIONS=on` (the default) and set `AON_INTERACTIONS=off` on every other instance. Nothing in the code detects a violation. Moving this state into PostgreSQL is deliberately NOT part of Phase 6.2; it is recorded as future work.
++
++### Application Engine clock (fixed in the 6.2 closure)
++Before the closure `packages/sync/src/applications.ts` (`nowOf`) and `packages/bot/src/applications.ts` (the review button) used the application server's clock whenever no test injected one, and passed that `Date` on to the repository. `dbNow(db, injected)` (`packages/db/src/clock.ts`) returns whatever it is given, so the database clock was bypassed. Claims were not affected (they use `claimNow`, i.e. SQL `now()`), and fences are numeric, so no ownership decision depended on a clock. Time did matter in four places: the 2-minute settle window that stops a second review channel after an interrupted attempt, the choice of which applications expire, whether a Reject / Approve click finds the request expired, and the stored retry / completion timestamps.
++
++Measured before the fix (ad-hoc experiment, real PostgreSQL 16 + `FakeReview` + `faketime`; not kept in the repository): an earlier attempt's intent was seconds old by the database clock; with the second instance's clock 0, +30, +100 or -100 seconds off it was refused (`skipped`, no channel created); with +130 and +600 seconds it created a **second** review channel at once.
++
++Now `nowOf` is `dbNow(d.db, d.now?.())` and the button passes `now` only when `deps.now` is set. **Tests keep injecting `deps.now`; production never does.** Tests: `packages/sync/test/application-clock.test.ts` (8 tests: 6 need `TEST_DATABASE_URL`, one of which checks that clock injection still works, plus 2 static guards that forbid reading the application clock in the two files) and `packages/bot/test/application-clock.test.ts` (2 tests, `TEST_DATABASE_URL`). They move only `Date` with fake timers while PostgreSQL keeps its real `now()`; on PGlite that distinction does not exist, so they are skipped there.
++
++What the fix does not do: `now` is read once at the start of each function (and once per `reconcileApplications` pass), so a stored timestamp can be seconds old (a whole pass at worst) by the database clock; that was already true. `listChannelWork` / `listChannelHealthChecks` in `applications-repo.ts` take a required `now` and have no production caller. The `ADMIN_UNFENCED` branch of `rowFenceOk` (`applications-repo.ts:50-51`) compares a lease with `Date.now()`; production reaches `ADMIN_UNFENCED` only through `recordChannelDeleted`, which compares with SQL `now()`, so the branch is reachable from tests only. It was deliberately left unchanged.
++
++### Application-clock and process-local state that remain (found by search, not changed, not analysed for ownership decisions)
++* Verification attempt expiry: `packages/db/src/verification-repo.ts` lines 19, 45, 53, 98, 131 and `packages/bot/src/handlers.ts` lines 16, 100, 109, 254, 265 (the clock difference between two instances shifts an attempt's expiry by that difference).
++* Rank demotion grace: `packages/sync/src/guild-sync.ts` lines 71 and 76, `member-sync.ts` lines 387-388 (`belowSince`, measured in days).
++* Dashboard timestamps of settings: `embassy-panel-repo.ts:36`, `panel-repo.ts:26`.
++* Process-local timers: `bot/src/verification-log-worker.ts:16` (prune), `bot/src/applications.ts` (`lastSweep` of the hourly orphan sweep).
++* In memory per process: `pending`, `cooldowns` (above), `memberChains` / `userLocks` (member sync; idempotent adds and removes make concurrent instances converge, assessed from the code only).
+diff --git a/docs/DEPLOYMENT.md b/docs/DEPLOYMENT.md
+new file mode 100644
+index 0000000..733c554
+--- /dev/null
++++ b/docs/DEPLOYMENT.md
+@@ -0,0 +1,78 @@
++# Deployment checklist and environment variables
++
++> **Status of this document.** It was written from the repository's code and from runs inside a development sandbox (a local PostgreSQL 16, fake Discord, fake game API). **None of it has been verified against a production service**: not Supabase, not real Discord, not the live game API, not a built Docker image, not a real browser session, not the host that runs the bot. Treat every step as a checklist to confirm, not as a tested procedure. Where the code and this file disagree, the code wins.
++
++## 1. How the application is started (from the code)
++
++* There is **no build step**. TypeScript is executed directly by `tsx`. `npm start` (root) runs `npm start -w @aon/bot`, i.e. `tsx src/main.ts` in `packages/bot`.
++* One process runs everything: the Discord gateway client, the schedulers and workers, and the HTTP server (dashboard + `/healthz`, bound to `0.0.0.0`, port = `SERVER_PORT`, else `PORT`, else `8080`).
++* Migrations are applied by `packages/bot/src/main.ts` at startup according to `AON_MIGRATIONS` (default `auto`), or by `npm run migrate` (`scripts/migrate.ts`).
++* Startup order in `main.ts`: read configuration, connect to the database, prepare the schema (migrations), recover sync jobs whose lease expired, register slash commands with Discord, log in, then start the workers and the HTTP server.
++
++## 2. Is the Dockerfile the production path? Not established
++
++The repository cannot tell. What is known:
++
++| Evidence | What it suggests | What it does not prove |
++|---|---|---|
++| `Dockerfile` line 1 says "UNTESTED"; the image was never built by anyone who reported it | nothing in the project has exercised it | whether a host builds it from GitHub |
++| the repository has no CI, `docker-compose`, Procfile or other deployment file besides `packages/web/vercel.json` | no automated image build lives here | what the host does on its own |
++| `packages/web/vercel.json` rewrites `/api`, `/auth`, `/healthz` to `https://aon-role-bot.apps.bot-hosting.cloud`; configuration prefers `SERVER_PORT` over `PORT` | a panel-style bot host that runs the code directly (inference) | that no Docker image is used |
++| the branch `deploy/vercel-static-proxy` holds only an older copy of `vercel.json` on top of an old code base | it is not a deployment of the current code | which branch any host builds from |
++
++**You must verify manually:** which command your host runs to start the bot (`npm start`? `npx tsx packages/bot/src/main.ts`? a Docker image built from this `Dockerfile`?), and which Git branch and commit it deploys.
++
++### Known problems of the Dockerfile (a separate, future task; not changed)
++* It copies only `package.json`, the lockfile and `packages/`. **`scripts/` is not in the image**, so `npm run migrate`, `npm run verify:gateway` and `recover-link` cannot run inside it. The migrations themselves (`packages/db/migrations`) are in the image, so `AON_MIGRATIONS=auto` works there.
++* `RUN npm ci --omit=dev ... && npm install --no-save tsx`: the second command re-installs the development dependencies (observed in a simulation outside Docker: 81 → 138 packages, ~159 MB, including vitest, jsdom and typescript) and ignores the lockfile for `tsx` (4.23.16 was installed while the lockfile pins 4.23.15).
++* A simulation of the same npm commands outside Docker showed that making `tsx` a production dependency and regenerating the lockfile gives 82 packages (~59 MB) with the lockfile's `tsx`. That is a proposal, **not applied**.
++* The image has never been built.
++
++Commands that exist only in a **full repository checkout** (`npm ci` with development dependencies): `npm test`, `npm run typecheck`, `npm run migrate`, `npm run verify:gateway`, `scripts/recover-link.ts`, `scripts/preview-builds.mts`, `scripts/probe-api.sh`, `npm run brand`.
++
++## 3. Checklist (in this order)
++
++1. **Back up the database.** Migrations are forward-only; there is no down migration.
++2. **Stop every Phase 6.1 instance.** Phase 6.1 code fails *all* running sync jobs at startup, which would kill the healthy jobs of a 6.2 instance, and it does not take part in the new panel claims or outbox fences. Never run 6.1 and 6.2 together.
++3. **Decide who applies the migrations (0025, 0026 are pending on a Phase 6.1 database):**
++   * *Recommended for several instances:* run `npm run migrate` once from a full checkout with `DATABASE_URL` (and `DATABASE_SSL`, if used) set, then start the instances with `AON_MIGRATIONS=check` (they verify the ledger and wait up to `AON_MIGRATIONS_WAIT_MS`).
++   * *Single instance:* start it with the default `AON_MIGRATIONS=auto`.
++   * `AON_MIGRATIONS=off` skips the check; use it only if you guarantee the schema yourself.
++   * The migration runner holds a transaction-level advisory lock. What was **not** measured: how long `ALTER TABLE sync_jobs` waits for locks on your real data (see `docs/MIGRATION_0025_0026.md`).
++4. **Find out the real connection kind** before relying on the pooler. Start one instance (or run `npm run migrate`) and read the log line `database: …`; it names the kind (`Supabase direct connection`, `Supabase session pooler`, `Supabase transaction pooler`, or `PostgreSQL (host not recognized as Supabase)`) and the port, never the password. The classification is a guess from the host name (`db.<ref>.supabase.co`; `*.pooler.supabase.com` with port 6543 = transaction pooler, 5432 = session pooler): a host with another name is reported as "not recognized" even if it is Supabase, so confirm the kind in your Supabase dashboard too. If the kind is a pooler and the start fails with `unsupported startup parameter: statement_timeout`, set `DATABASE_STATEMENT_TIMEOUT_MS=0`. **Neither the pooler's acceptance of that parameter nor TLS with `DATABASE_SSL=true` has been tested against Supabase** (`DATABASE_SSL=true` verifies the certificate and offers no way to pass a CA certificate).
++5. **Topology rules for several instances** (all from the current code):
++   * **Exactly one** instance answers interactions: leave `AON_INTERACTIONS=on` on one, set `AON_INTERACTIONS=off` on all others. Confirmation tokens (`/unlink`, `/admin force-link`) and cooldowns live in the memory of one process (`docs/CONCURRENCY.md`).
++   * At most **one** instance should run scheduled syncs per egress IP until Phase 6.3 (the game-API budget of 45 requests/minute is per process; the API allows 60 per IP).
++   * Instances behind one database coordinate sync jobs, panels, the outbox, review channels, embassy and template work through PostgreSQL leases and fences.
++6. **Run `npm run verify:gateway` with a TEST bot and a TEST server** (never the production token): it opens two gateway connections with one token and reports whether one interaction reaches both. This is the only way to learn whether Discord duplicates interactions; it has never been run.
++7. **Build/start the real production artifact** the way your host does and confirm it starts. Nothing about the production start path after command registration (`client.login`, the workers, the HTTP server) has been executed by any automated test.
++8. **After start, confirm:** `/healthz` answers; the log shows `migrations (…)`, `interactions: …`, `recovered N sync job(s)…`, `registered N commands`, and `dashboard + health on :PORT` (if you see `dashboard disabled …` one of the three dashboard variables is missing or misspelled); a real browser can log in through Discord and use the dashboard.
++
++## 4. If the dashboard is served through Vercel (`packages/web/vercel.json`)
++Verify in your Vercel project, because the repository does not say which is connected: the production branch and the commit of the last deployment; the Root Directory (`packages/web`, where `vercel.json` lives); that no project setting overrides the output directory (`public`) or the install command. Then on the bot host: `APP_BASE_URL` must be exactly the address the browser uses (the CSRF check compares the `Origin` header with it), the Discord application's redirect URI must be `APP_BASE_URL/auth/callback` (or the value of `DISCORD_OAUTH_REDIRECT_URI`), and `TRUST_PROXY=true` is needed for client IPs behind a proxy (without it every request seems to come from the proxy). The security headers (CSP, frame, nosniff) are added by the bot's HTTP server; pages that Vercel serves itself do not get them unless `vercel.json` adds a `headers` block (it has none): check the response headers of `/app` in a browser. Static pages and the API can come from different commits; deploy them together.
++
++## 5. Environment variables (read by the code)
++Names and defaults come from `packages/bot/src/config.ts`, `packages/web/src/config.ts`, `packages/bot/src/main.ts` and `scripts/*.ts`. There is no `.env.example` in the repository.
++
++| Variable | Required? | Meaning / default |
++|---|---|---|
++| `DATABASE_URL` | **yes** | PostgreSQL connection string |
++| `DISCORD_BOT_TOKEN` | **yes** | bot token (also needed by the dashboard) |
++| `DISCORD_CLIENT_ID` | **yes** | Discord application id |
++| `DATABASE_SSL` | no | `true` = TLS with certificate verification (no CA option); anything else = not forced |
++| `DATABASE_STATEMENT_TIMEOUT_MS` | no | default `30000`; `0` = send no `statement_timeout` startup parameter and use a client-side `query_timeout` instead; must be a whole number of milliseconds between 0 and 3600000, otherwise startup fails |
++| `AON_MIGRATIONS` | no | `auto` (default) / `check` / `off`; anything else is a startup error |
++| `AON_MIGRATIONS_WAIT_MS` | no | `check` mode: how long to wait for a runner (default 120000) |
++| `AON_INTERACTIONS` | no | `on` (default) / `off`; anything else is a startup error |
++| `SERVER_PORT`, `PORT` | no | HTTP port: `SERVER_PORT`, else `PORT`, else `8080` |
++| `AON_API_BASE_URL` | no | game API (default `https://app.ageofnations.world/api/v1`) |
++| `AON_MEDIA_BASE_URL` | no | base for relative avatar paths (https; an unverified assumption, default `https://app.ageofnations.world`) |
++| `DISCORD_DEV_GUILD_ID` | no | register commands in one guild instead of globally |
++| `APP_BASE_URL`, `DISCORD_CLIENT_SECRET`, `SESSION_SECRET` | all three or the dashboard is silently disabled | dashboard; `APP_BASE_URL` must be https (or localhost), `SESSION_SECRET` at least 32 characters; a missing one logs `dashboard disabled …` and only the health endpoint runs |
++| `DISCORD_OAUTH_REDIRECT_URI` | no | default `APP_BASE_URL/auth/callback` |
++| `SESSION_TTL_HOURS` | no | dashboard session length (default 6) |
++| `TRUST_PROXY` | no | `true` = trust the proxy's forwarded client address |
++| `AON_API_BASE`, `DISCORD_BOT_TOKEN` | scripts only | used by `scripts/preview-builds.mts` and `npm run verify:gateway` |
++
++## 6. What this checklist cannot tell you
++Whether your Supabase connection accepts the pooler startup parameter and TLS settings; how long the migrations take on your data; whether Discord duplicates interactions; whether the Docker image builds and starts; how the host starts the process; whether the dashboard works through your proxy in a real browser. Each is listed above as something to confirm.
+diff --git a/docs/MIGRATION_0024.md b/docs/MIGRATION_0024.md
+index 5604605..107a4af 100644
+--- a/docs/MIGRATION_0024.md
++++ b/docs/MIGRATION_0024.md
+@@ -26,7 +26,7 @@ takes a brief `ACCESS EXCLUSIVE` lock on `applications`.
+ ## Deployment procedure
+ 
+ 1. **Back up the database.**
+-2. **Apply the migration once, from one instance.** The bot applies pending migrations at startup (`packages/bot/src/main.ts`) and **there is no lock between instances**:
++2. **Apply the migration once, from one instance.** *(Historical, Phase 6.1: since Phase 6.2 the runner takes a database lock and re-reads the ledger, so concurrent starts are safe; see `docs/MIGRATION_0025_0026.md`. The text below describes Phase 6.1 only.)* The bot applies pending migrations at startup (`packages/bot/src/main.ts`) and **there was no lock between instances in Phase 6.1**:
+    measured on PostgreSQL 16, three instances migrating a fresh database at the same moment produced one success and two aborted starts (duplicate-key errors, rolled
+    back, ledger consistent). So start **one** instance of the new version first and wait until it is up, then start the others. (Making migrations
+    safe to start concurrently is a later Phase 6 stage and is not part of 6.1.)
+diff --git a/packages/bot/src/applications.ts b/packages/bot/src/applications.ts
+index 8d49a15..2013428 100644
+--- a/packages/bot/src/applications.ts
++++ b/packages/bot/src/applications.ts
+@@ -7,8 +7,6 @@ import { esc } from './shared.js';
+ import { finishCitizenship } from './verification.js';
+ import { embassyCompleter as embassyCompleterOf } from '@aon/sync';
+ 
+-const nowOf = (d: { now?: () => Date }): Date => (d.now ?? (() => new Date()))();
+-
+ /**
+  * Approve / Reject buttons of a review message. Nothing in the button is trusted except the application id: the server comes from the interaction,
+  * the reviewer's authority is what Discord reported for THIS click (re-checked every time, so seeing the channel never authorizes), and the type,
+@@ -21,7 +19,7 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
+   await inv.deferReply?.();
+   const trusted = await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? []);
+   const decision = parsed.action === 'approve' ? 'approved' : 'rejected';
+-  const r = await reviewApplication(deps.db, { applicationId: parsed.applicationId, guildId: inv.guildId, decision, reviewerId: inv.userId, canManageGuild: inv.canManageGuild, hasTrustedRole: trusted, now: nowOf(deps),
++  const r = await reviewApplication(deps.db, { applicationId: parsed.applicationId, guildId: inv.guildId, decision, reviewerId: inv.userId, canManageGuild: inv.canManageGuild, hasTrustedRole: trusted, ...(deps.now ? { now: deps.now() } : {}),      // the DATABASE clock decides "expired?" unless a test injects one
+     ...(deps.embassyGateway ? { context: { game: deps.game, embassyGateway: deps.embassyGateway } } : {}) });          // embassy approvals re-check the applicant against the game right now
+   if (r.ok) {
+     try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
+diff --git a/packages/bot/test/application-clock.test.ts b/packages/bot/test/application-clock.test.ts
+new file mode 100644
+index 0000000..45fcd09
+--- /dev/null
++++ b/packages/bot/test/application-clock.test.ts
+@@ -0,0 +1,36 @@
++/**
++ * Phase 6.2 closure: the Approve / Reject button decides "has this request expired?" with the DATABASE clock, not with the clock of the instance that received the click.
++ * The application clock is moved with fake timers (`Date` only); PostgreSQL keeps its real now(), which only a REAL server does: these tests need TEST_DATABASE_URL.
++ * Discord is a fake (the bot harness): this proves the time basis of the decision, nothing about real Discord.
++ */
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { createApplication, getApplication } from '@aon/db';
++import { handleButton } from '../src/index.js';
++import { botSetup, click } from './bot-harness.js';
++
++const URL_ = process.env['TEST_DATABASE_URL'];
++const HOUR = 3_600_000;
++afterEach(() => { vi.useRealTimers(); });
++
++async function pressWith(skew: number, expiresIn: string) {
++  const h = await botSetup({ guilds: ['A'] });
++  const r = await createApplication(h.db, { guildId: 'A', type: 'citizenship', applicantDiscordId: 'u1', playerId: 'p1', playerUsername: 'Alpha', wantsChannel: false });
++  if (!r.ok) throw new Error(r.code);
++  await h.db.query(`UPDATE applications SET expires_at = now() + interval '${expiresIn}' WHERE id=$1`, [r.application.id]);
++  const real = Date.now(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(real + skew);
++  const k = click(`ap:reject:${r.application.id}`, { userId: 'adm', admin: true });
++  await handleButton(h.deps, k.b);                                                  // h.deps has NO injected clock: the production configuration
++  vi.useRealTimers();
++  return { reply: k.last().content, app: (await getApplication(h.db, r.application.id, 'A'))! };
++}
++
++describe.skipIf(!URL_)('application review button: database clock (application clock moved, PostgreSQL real)', () => {
++  it('a request that expires in an hour can still be decided when this instance\'s clock is 2 hours ahead', async () => {
++    const { reply, app } = await pressWith(2 * HOUR, '1 hour');
++    expect(reply).toContain('Rejected'); expect(app.status).toBe('rejected');
++  });
++  it('a request that expired an hour ago (by the database) is refused when this instance\'s clock is 2 hours behind', async () => {
++    const { reply, app } = await pressWith(-2 * HOUR, '-1 hour');
++    expect(reply).toContain('expired'); expect(app.status).toBe('expired');
++  });
++});
+diff --git a/packages/sync/src/applications.ts b/packages/sync/src/applications.ts
+index b622436..04e80b3 100644
+--- a/packages/sync/src/applications.ts
++++ b/packages/sync/src/applications.ts
+@@ -13,7 +13,7 @@ import {
+   ADMIN_UNFENCED, CHANNEL_SETTLE_MS, claimChannelWork, claimChannelWorkById, claimCompletions, claimNotices, clearChannelIntent, deferChannelWork, expireDueApplications, getApplication, guildsWithApplicationActivity,
+   getEmbassyReviewTemplate, listAdminRoles, markChannelCreating, markChannelMissing, markNoticeSending, recordChannelCreated, recordChannelCreatedFenced, recordChannelDeleted, recordChannelFailure,
+   recordCompletion, recordMessagePosted, recordNotice, recordNoticeUnconfirmed, releaseChannelClaim, releaseCompletionClaim, releaseNoticeClaim, scheduleChannelCheck,
+-  type Application, type Claimed, type Db,
++  type Application, type Claimed, type Db, dbNow,
+ } from '@aon/db';
+ import { GatewayError, type ReviewGateway, type ReviewMessageData } from './application-ports.js';
+ 
+@@ -26,7 +26,12 @@ export interface ApplicationDeps {
+   /** Type specific work that must follow an approval. MUST be idempotent: it can run again after a crash. Registered by Phase 2 (citizenship) and Phase 4 (embassy). */
+   completers?: Partial<Record<ApplicationType, Completer>>;
+ }
+-const nowOf = (d: ApplicationDeps) => (d.now ?? (() => new Date()))();
++/**
++ * The clock of this engine: the DATABASE clock (`dbNow`), unless a test injects `deps.now`. Everything that is stored here (`*_next_attempt_at`, `completed_at`, ...)
++ * and every decision that compares with a stored time (the channel settle window, application expiry) is later compared in SQL with `now()` of the same database, so the
++ * application server's own clock (which differs between instances by seconds or more) must never be used for it.
++ */
++const nowOf = (d: ApplicationDeps): Promise<Date> => dbNow(d.db, d.now?.());
+ const PROCESS_ID = `${process.pid}-${randomUUID().slice(0, 8)}`;
+ const ownerOf = (d: ApplicationDeps) => d.instanceId ?? PROCESS_ID;
+ /** Production claims use the DATABASE clock (instances may disagree about time); only tests that inject a clock pass it on. */
+@@ -67,7 +72,7 @@ async function runClaimed(deps: ApplicationDeps, c: Claimed, fn: (c: Claimed) =>
+ }
+ 
+ async function provisionClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
+-  const now = nowOf(deps);
++  const now = await nowOf(deps);
+   if (app.status !== 'pending' || app.channelState !== 'pending_create') return 'skipped';
+   try {
+     const missing = await deps.gateway.missingPermissions(app.guildId);
+@@ -144,7 +149,7 @@ export async function closeReviewChannel(deps: ApplicationDeps, applicationId: s
+   return withChannelClaim(deps, applicationId, (c) => closeClaimed(deps, c));
+ }
+ async function closeClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
+-  const now = nowOf(deps);
++  const now = await nowOf(deps);
+   if (app.channelState !== 'pending_delete') return 'skipped';
+   try {
+     const id = app.reviewChannelId ?? (await deps.gateway.findReviewChannels(app.guildId)).find((c) => c.applicationId === app.id)?.id;   // id never saved (crash): find it by its marker
+@@ -164,7 +169,7 @@ export async function checkOpenChannel(deps: ApplicationDeps, applicationId: str
+   return withChannelClaim(deps, applicationId, (c) => checkClaimed(deps, c));
+ }
+ async function checkClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
+-  const now = nowOf(deps);
++  const now = await nowOf(deps);
+   if (app.status !== 'pending' || app.channelState !== 'open') return 'skipped';
+   try {
+     if (!app.reviewChannelId || !(await deps.gateway.channelExists(app.guildId, app.reviewChannelId))) { await markChannelMissing(deps.db, app.id, fence); return 'retry'; }
+@@ -191,7 +196,7 @@ export async function deliverNotice(deps: ApplicationDeps, { app, fence }: Claim
+   if (app.noticeState !== 'pending' || (app.status !== 'approved' && app.status !== 'rejected' && app.status !== 'expired')) return 'skipped';
+   try {
+     if (app.noticeSendingSince) { await recordNoticeUnconfirmed(deps.db, app.id, fence); return 'failed'; }
+-    if (!(await markNoticeSending(deps.db, app.id, fence, deps.now ? nowOf(deps) : undefined))) return 'skipped';     // claim lost: do not call Discord
++    if (!(await markNoticeSending(deps.db, app.id, fence, deps.now?.()))) return 'skipped';     // claim lost: do not call Discord
+     let r: 'sent' | 'blocked';
+     try { r = await deps.gateway.sendDirectMessage(app.applicantDiscordId, { guildId: app.guildId, applicationId: app.id, type: app.type, seq: app.seq, outcome: app.status, reason: app.decisionReason }); }
+     catch (e) {                                                      // an error the SEND itself reported: nothing is known to have been delivered, so it stays retryable
+@@ -213,7 +218,7 @@ export interface ReconcileSummary {
+  * (a rate limit pauses only that server's Discord work for the rest of the pass).
+  */
+ export async function reconcileApplications(deps: ApplicationDeps, o: { limit?: number } = {}): Promise<ReconcileSummary> {
+-  const now = nowOf(deps); const limit = o.limit ?? 25;
++  const now = await nowOf(deps); const limit = o.limit ?? 25;
+   const s: ReconcileSummary = { expired: 0, channelsCreated: 0, channelsDeleted: 0, channelsRepaired: 0, channelFailures: 0, noticesSent: 0, noticesFailed: 0, completed: 0, completionFailures: 0, rateLimited: false };
+   const paused = new Set<string>();
+   const run = async (guildId: string, fn: () => Promise<WorkResult>, release?: () => Promise<unknown>): Promise<WorkResult> => {
+@@ -279,6 +284,6 @@ export async function sweepOrphanChannels(deps: ApplicationDeps, guildId: string
+ /** Sweeps every server that has (had) review channels recently. Run rarely (hourly): it lists each server's channels. */
+ export async function sweepAllOrphans(deps: ApplicationDeps, sinceDays = 14): Promise<Record<string, SweepReport>> {
+   const out: Record<string, SweepReport> = {};
+-  for (const g of await guildsWithApplicationActivity(deps.db, new Date(nowOf(deps).getTime() - sinceDays * 86_400_000))) out[g] = await sweepOrphanChannels(deps, g);
++  for (const g of await guildsWithApplicationActivity(deps.db, new Date((await nowOf(deps)).getTime() - sinceDays * 86_400_000))) out[g] = await sweepOrphanChannels(deps, g);
+   return out;
+ }
+diff --git a/packages/sync/test/application-clock.test.ts b/packages/sync/test/application-clock.test.ts
+new file mode 100644
+index 0000000..4a81e94
+--- /dev/null
++++ b/packages/sync/test/application-clock.test.ts
+@@ -0,0 +1,119 @@
++/**
++ * Phase 6.2 closure: the Application Engine runs on the DATABASE clock (dbNow), never on the clock of the application server.
++ *
++ * The application clock is moved with fake timers (`Date` only) while PostgreSQL keeps its real `now()`. That distinction exists only on a REAL server (PGlite takes its time
++ * from the same JavaScript clock), so these tests need TEST_DATABASE_URL. Discord is the in-memory FakeReview: these tests prove the time basis of the engine's decisions
++ * and stored timestamps, NOT real Discord behaviour.
++ */
++import { readFileSync } from 'node:fs';
++import { fileURLToPath } from 'node:url';
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { channelBackoffMs } from '@aon/core';
++import { claimChannelWorkById, createApplication, decideApplication, ensureGuild, getApplication, markChannelCreating, releaseChannelClaim, type Db } from '@aon/db';
++import { GatewayError, provisionReviewChannel, reconcileApplications, type ApplicationDeps } from '../src/index.js';
++import { freshDb } from './harness.js';
++import { FakeReview } from './fake-review.js';
++
++const URL_ = process.env['TEST_DATABASE_URL'];
++const MIN = 60_000, DAY = 86_400_000;
++/** Moves ONLY the application's clock (`Date`): PostgreSQL keeps its own. */
++const skewClock = (ms: number) => { const real = Date.now(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(real + ms); };
++afterEach(() => { vi.useRealTimers(); });
++
++async function world() {
++  const db = await freshDb(); await ensureGuild(db, 'g1', 'G1');
++  const gw = new FakeReview(); const deps: ApplicationDeps = { db, gateway: gw };       // NO injected clock: the production configuration
++  return { db, gw, deps };
++}
++let seq = 0;
++const open = async (db: Db, wantsChannel: boolean) => {
++  const u = `u${++seq}`;
++  const r = await createApplication(db, { guildId: 'g1', type: 'citizenship', applicantDiscordId: u, playerId: `p-${u}`, playerUsername: `n-${u}`, wantsChannel });
++  if (!r.ok) throw new Error(r.code); return r.application;
++};
++/** An earlier attempt (another instance) recorded its INTENT with the database clock, called Discord, and went away: its claim is released. */
++const earlierAttempt = async (db: Db, id: string) => {
++  const c = (await claimChannelWorkById(db, id, { owner: 'instance-A' }))!; expect(c).toBeTruthy();
++  await markChannelCreating(db, id, c.fence); await releaseChannelClaim(db, id, c.fence);
++};
++const creates = (gw: FakeReview) => gw.calls.filter((c) => c.startsWith('create:'));
++const secondsFromDbNow = async (db: Db, col: string, id: string) =>
++  Number((await db.query<{ d: string }>(`SELECT EXTRACT(EPOCH FROM (${col} - now())) AS d FROM applications WHERE id=$1`, [id])).rows[0]!.d);
++
++describe.skipIf(!URL_)('Application Engine: database clock (application clock moved, PostgreSQL real)', () => {
++  it('SETTLE WINDOW: a fresh intent of an earlier attempt blocks a second channel whatever the application clock says (ahead past the window, far ahead, or behind)', async () => {
++    for (const skew of [0, 100_000, 130_000, 10 * MIN, -130_000]) {
++      const { db, gw, deps } = await world(); const app = await open(db, true); await earlierAttempt(db, app.id);
++      skewClock(skew);
++      expect(await provisionReviewChannel(deps, app.id), `skew ${skew}`).toBe('skipped');
++      expect(creates(gw), `skew ${skew}`).toEqual([]);
++      vi.useRealTimers();
++    }
++  });
++
++  it('SETTLE WINDOW (the other direction): an intent older than the window by the DATABASE clock lets the next attempt create, even when the application clock is far behind or ahead', async () => {
++    for (const skew of [-10 * MIN, 10 * MIN, 0]) {
++      const { db, gw, deps } = await world(); const app = await open(db, true); await earlierAttempt(db, app.id);
++      await db.query(`UPDATE applications SET channel_creating_since = now() - interval '3 minutes' WHERE id=$1`, [app.id]);
++      skewClock(skew);
++      expect(await provisionReviewChannel(deps, app.id), `skew ${skew}`).toBe('ok');
++      expect(creates(gw), `skew ${skew}`).toHaveLength(1);
++      vi.useRealTimers();
++    }
++  });
++
++  it('STORED RETRY TIME: a failed attempt schedules its retry from the database clock (backoff after DATABASE now), not from the application clock', async () => {
++    const { db, gw, deps } = await world(); const app = await open(db, true);
++    gw.errors['create'] = [new GatewayError('transient', 'discord 500')];
++    skewClock(10 * MIN);
++    expect(await provisionReviewChannel(deps, app.id)).toBe('retry');
++    vi.useRealTimers();
++    const wait = channelBackoffMs(1) / 1000;
++    const next = await secondsFromDbNow(db, 'channel_next_attempt_at', app.id); const upd = await secondsFromDbNow(db, 'updated_at', app.id);
++    expect(next).toBeGreaterThan(wait - 15); expect(next).toBeLessThan(wait + 15);       // an application clock 10 minutes ahead would give ~630 s
++    expect(Math.abs(upd)).toBeLessThan(15);
++  });
++
++  it('EXPIRY: the reconciler expires exactly the applications the DATABASE says are past their expiry, with the application clock a day ahead or a day behind', async () => {
++    for (const skew of [DAY, -DAY]) {
++      const { db, gw } = await world(); const alive = await open(db, false); const gone = await open(db, false);
++      await db.query(`UPDATE applications SET expires_at = now() + interval '1 hour' WHERE id=$1`, [alive.id]);
++      await db.query(`UPDATE applications SET expires_at = now() - interval '1 hour' WHERE id=$1`, [gone.id]);
++      skewClock(skew);
++      await reconcileApplications({ db, gateway: gw });
++      vi.useRealTimers();
++      expect((await getApplication(db, alive.id, 'g1'))!.status, `skew ${skew}`).toBe('pending');
++      expect((await getApplication(db, gone.id, 'g1'))!.status, `skew ${skew}`).toBe('expired');
++    }
++  });
++
++  it('STORED COMPLETION TIME: completed_at is the database time of the completion, not the application clock\'s', async () => {
++    const { db, gw } = await world(); const app = await open(db, false);
++    expect((await decideApplication(db, { id: app.id, guildId: 'g1', decision: 'approved', reviewerId: 'adm' })).ok).toBe(true);
++    skewClock(DAY);
++    await reconcileApplications({ db, gateway: gw, completers: { citizenship: async () => ({ ok: true }) } });
++    vi.useRealTimers();
++    expect((await getApplication(db, app.id, 'g1'))!.completedAt).not.toBeNull();
++    expect(Math.abs(await secondsFromDbNow(db, 'completed_at', app.id))).toBeLessThan(15);      // an application clock a day ahead would give ~86400 s
++  });
++
++  it('INJECTION STILL WORKS: a test clock (deps.now) is honoured as before', async () => {
++    const { db, gw } = await world(); const app = await open(db, false);
++    await db.query(`UPDATE applications SET expires_at = now() + interval '1 hour' WHERE id=$1`, [app.id]);
++    await reconcileApplications({ db, gateway: gw, now: () => new Date(Date.now() + 2 * 3_600_000) });
++    expect((await getApplication(db, app.id, 'g1'))!.status).toBe('expired');
++  });
++});
++
++describe('Application Engine: no application-clock reads left in the engine or its button handler (static guard)', () => {
++  const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
++  it('packages/sync/src/applications.ts reads no `new Date()` / `Date.now()`', () => {
++    expect(read('../src/applications.ts')).not.toMatch(/new Date\(\s*\)|Date\.now\(\)/);
++  });
++  it('packages/bot/src/applications.ts reads none either, except the worker\'s own process-local sweep timer', () => {
++    const src = read('../../bot/src/applications.ts');
++    expect(src).not.toMatch(/new Date\(\s*\)/);
++    expect(src.replace(/const t = Date\.now\(\);\s*\n\s*if \(t - lastSweep/, '')).not.toMatch(/Date\.now\(\)/);    // `lastSweep` is never stored
++    expect(src).not.toMatch(/now: nowOf/);
++  });
++});

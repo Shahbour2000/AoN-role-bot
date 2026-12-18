@@ -1,5 +1,16 @@
 # Changelog
 
+## Phase 6.2 closure: Application Engine clock, documentation, deployment checklist
+No migration. No change to the Dockerfile or the package files.
+**Fixed**
+- The Application Engine used the application server's clock for stored timestamps and for time-based decisions whenever no test injected one (`nowOf` in `packages/sync/src/applications.ts`; the review button in `packages/bot/src/applications.ts`), because `dbNow(db, injected)` returns any value it is given. It now uses the database clock; `deps.now` still overrides it in tests. Affected: the 2-minute settle window before a second review channel is created, which applications expire, whether a Reject / Approve click finds the request expired, `channel_next_attempt_at`, `completed_at`, the scheduled channel checks. Measured before the fix: an instance whose clock was 130 s ahead created a second review channel for an intent that was seconds old.
+**Added**
+- `packages/sync/test/application-clock.test.ts` and `packages/bot/test/application-clock.test.ts` (real PostgreSQL required; `Date` moved with fake timers, PostgreSQL's `now()` untouched), including static guards against reading the application clock in the two engine files.
+- `docs/DEPLOYMENT.md`: checklist and environment variables (not verified against production services).
+**Documentation**
+- `docs/CONCURRENCY.md`: Phase 5 / 6.1 statements that the panel guard is in memory marked historical; lease lengths corrected (review channel 5 min, DM 2 min, completion 10 min); new closure section with guarantee levels, the single-interaction-instance constraint (`pending` and `cooldowns` are per process), and the application-clock uses that remain. `README.md`, `PROJECT_STATUS.md`, `docs/MIGRATION_0024.md`: stale or over-confident statements corrected (Supabase compatibility is unverified; nothing recorded about deployment).
+**Not changed (deliberately)**: migrations, the Dockerfile and package files (packaging issues are documented as a separate task), `ADMIN_UNFENCED`, panel-claim renewal, interaction state in memory.
+
 ## Phase 6.2: ownership of sync jobs, panel publishing and outbox across instances; database clock; migration lock
 **Migrations 0025 and 0026 (additive, forward-only; docs/MIGRATION_0025_0026.md).** Stop all Phase 6.1 instances before starting 6.2 (6.1's startup fails every running sync job).
 **Added**
@@ -8,7 +19,7 @@
 - **Outbox fencing** (`verification_log_events.fence`): result writes and releases are conditional on the claim's fence.
 - **Ambassador streak ordering**: a run counts once, only if it is a recorded succeeded scheduled run of that server, and never if older than the last counted run.
 - **Migration lock** (transaction-level advisory lock + ledger re-check), `AON_MIGRATIONS=auto|check|off`, `npm run migrate`, and a secret-free startup line naming the DB connection kind.
-- `dbNow()`: PostgreSQL time for every lease/claim/schedule (embassy, template, outbox, grants, applications, panel); tests inject `now`.
+- `dbNow()`: PostgreSQL time for every lease/claim/schedule (embassy, template, outbox, grants, panel, and the claims of the Application Engine); tests inject `now`. *(Correction: the Application Engine's own stored timestamps and decisions still used the application clock until the closure entry above.)*
 **Fixed**
 - A worker that finished after an administrator's cancel (or after its job was recovered) overwrote the job's state with `succeeded`; it can no longer write.
 - A new instance's startup failed the healthy running jobs of other instances (`recoverStaleJobs`, removed).

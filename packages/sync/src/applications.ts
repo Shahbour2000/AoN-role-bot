@@ -13,7 +13,7 @@ import {
   ADMIN_UNFENCED, CHANNEL_SETTLE_MS, claimChannelWork, claimChannelWorkById, claimCompletions, claimNotices, clearChannelIntent, deferChannelWork, expireDueApplications, getApplication, guildsWithApplicationActivity,
   getEmbassyReviewTemplate, listAdminRoles, markChannelCreating, markChannelMissing, markNoticeSending, recordChannelCreated, recordChannelCreatedFenced, recordChannelDeleted, recordChannelFailure,
   recordCompletion, recordMessagePosted, recordNotice, recordNoticeUnconfirmed, releaseChannelClaim, releaseCompletionClaim, releaseNoticeClaim, scheduleChannelCheck,
-  type Application, type Claimed, type Db,
+  type Application, type Claimed, type Db, dbNow,
 } from '@aon/db';
 import { GatewayError, type ReviewGateway, type ReviewMessageData } from './application-ports.js';
 
@@ -26,7 +26,12 @@ export interface ApplicationDeps {
   /** Type specific work that must follow an approval. MUST be idempotent: it can run again after a crash. Registered by Phase 2 (citizenship) and Phase 4 (embassy). */
   completers?: Partial<Record<ApplicationType, Completer>>;
 }
-const nowOf = (d: ApplicationDeps) => (d.now ?? (() => new Date()))();
+/**
+ * The clock of this engine: the DATABASE clock (`dbNow`), unless a test injects `deps.now`. Everything that is stored here (`*_next_attempt_at`, `completed_at`, ...)
+ * and every decision that compares with a stored time (the channel settle window, application expiry) is later compared in SQL with `now()` of the same database, so the
+ * application server's own clock (which differs between instances by seconds or more) must never be used for it.
+ */
+const nowOf = (d: ApplicationDeps): Promise<Date> => dbNow(d.db, d.now?.());
 const PROCESS_ID = `${process.pid}-${randomUUID().slice(0, 8)}`;
 const ownerOf = (d: ApplicationDeps) => d.instanceId ?? PROCESS_ID;
 /** Production claims use the DATABASE clock (instances may disagree about time); only tests that inject a clock pass it on. */
@@ -67,7 +72,7 @@ async function runClaimed(deps: ApplicationDeps, c: Claimed, fn: (c: Claimed) =>
 }
 
 async function provisionClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
-  const now = nowOf(deps);
+  const now = await nowOf(deps);
   if (app.status !== 'pending' || app.channelState !== 'pending_create') return 'skipped';
   try {
     const missing = await deps.gateway.missingPermissions(app.guildId);
@@ -144,7 +149,7 @@ export async function closeReviewChannel(deps: ApplicationDeps, applicationId: s
   return withChannelClaim(deps, applicationId, (c) => closeClaimed(deps, c));
 }
 async function closeClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
-  const now = nowOf(deps);
+  const now = await nowOf(deps);
   if (app.channelState !== 'pending_delete') return 'skipped';
   try {
     const id = app.reviewChannelId ?? (await deps.gateway.findReviewChannels(app.guildId)).find((c) => c.applicationId === app.id)?.id;   // id never saved (crash): find it by its marker
@@ -164,7 +169,7 @@ export async function checkOpenChannel(deps: ApplicationDeps, applicationId: str
   return withChannelClaim(deps, applicationId, (c) => checkClaimed(deps, c));
 }
 async function checkClaimed(deps: ApplicationDeps, { app, fence }: Claimed): Promise<WorkResult> {
-  const now = nowOf(deps);
+  const now = await nowOf(deps);
   if (app.status !== 'pending' || app.channelState !== 'open') return 'skipped';
   try {
     if (!app.reviewChannelId || !(await deps.gateway.channelExists(app.guildId, app.reviewChannelId))) { await markChannelMissing(deps.db, app.id, fence); return 'retry'; }
@@ -191,7 +196,7 @@ export async function deliverNotice(deps: ApplicationDeps, { app, fence }: Claim
   if (app.noticeState !== 'pending' || (app.status !== 'approved' && app.status !== 'rejected' && app.status !== 'expired')) return 'skipped';
   try {
     if (app.noticeSendingSince) { await recordNoticeUnconfirmed(deps.db, app.id, fence); return 'failed'; }
-    if (!(await markNoticeSending(deps.db, app.id, fence, deps.now ? nowOf(deps) : undefined))) return 'skipped';     // claim lost: do not call Discord
+    if (!(await markNoticeSending(deps.db, app.id, fence, deps.now?.()))) return 'skipped';     // claim lost: do not call Discord
     let r: 'sent' | 'blocked';
     try { r = await deps.gateway.sendDirectMessage(app.applicantDiscordId, { guildId: app.guildId, applicationId: app.id, type: app.type, seq: app.seq, outcome: app.status, reason: app.decisionReason }); }
     catch (e) {                                                      // an error the SEND itself reported: nothing is known to have been delivered, so it stays retryable
@@ -213,7 +218,7 @@ export interface ReconcileSummary {
  * (a rate limit pauses only that server's Discord work for the rest of the pass).
  */
 export async function reconcileApplications(deps: ApplicationDeps, o: { limit?: number } = {}): Promise<ReconcileSummary> {
-  const now = nowOf(deps); const limit = o.limit ?? 25;
+  const now = await nowOf(deps); const limit = o.limit ?? 25;
   const s: ReconcileSummary = { expired: 0, channelsCreated: 0, channelsDeleted: 0, channelsRepaired: 0, channelFailures: 0, noticesSent: 0, noticesFailed: 0, completed: 0, completionFailures: 0, rateLimited: false };
   const paused = new Set<string>();
   const run = async (guildId: string, fn: () => Promise<WorkResult>, release?: () => Promise<unknown>): Promise<WorkResult> => {
@@ -279,6 +284,6 @@ export async function sweepOrphanChannels(deps: ApplicationDeps, guildId: string
 /** Sweeps every server that has (had) review channels recently. Run rarely (hourly): it lists each server's channels. */
 export async function sweepAllOrphans(deps: ApplicationDeps, sinceDays = 14): Promise<Record<string, SweepReport>> {
   const out: Record<string, SweepReport> = {};
-  for (const g of await guildsWithApplicationActivity(deps.db, new Date(nowOf(deps).getTime() - sinceDays * 86_400_000))) out[g] = await sweepOrphanChannels(deps, g);
+  for (const g of await guildsWithApplicationActivity(deps.db, new Date((await nowOf(deps)).getTime() - sinceDays * 86_400_000))) out[g] = await sweepOrphanChannels(deps, g);
   return out;
 }

@@ -7,8 +7,6 @@ import { esc } from './shared.js';
 import { finishCitizenship } from './verification.js';
 import { embassyCompleter as embassyCompleterOf } from '@aon/sync';
 
-const nowOf = (d: { now?: () => Date }): Date => (d.now ?? (() => new Date()))();
-
 /**
  * Approve / Reject buttons of a review message. Nothing in the button is trusted except the application id: the server comes from the interaction,
  * the reviewer's authority is what Discord reported for THIS click (re-checked every time, so seeing the channel never authorizes), and the type,
@@ -21,7 +19,7 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
   await inv.deferReply?.();
   const trusted = await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? []);
   const decision = parsed.action === 'approve' ? 'approved' : 'rejected';
-  const r = await reviewApplication(deps.db, { applicationId: parsed.applicationId, guildId: inv.guildId, decision, reviewerId: inv.userId, canManageGuild: inv.canManageGuild, hasTrustedRole: trusted, now: nowOf(deps),
+  const r = await reviewApplication(deps.db, { applicationId: parsed.applicationId, guildId: inv.guildId, decision, reviewerId: inv.userId, canManageGuild: inv.canManageGuild, hasTrustedRole: trusted, ...(deps.now ? { now: deps.now() } : {}),      // the DATABASE clock decides "expired?" unless a test injects one
     ...(deps.embassyGateway ? { context: { game: deps.game, embassyGateway: deps.embassyGateway } } : {}) });          // embassy approvals re-check the applicant against the game right now
   if (r.ok) {
     try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }

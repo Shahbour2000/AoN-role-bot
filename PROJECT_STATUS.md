@@ -3,7 +3,9 @@
 ## Phase 6 — multi-instance reliability (in progress: Phases 6.1 and 6.2 are delivered)
 **Phase 6.2 — sync job ownership, PostgreSQL panel publish guard, fenced outbox, database clock, migration lock** (migrations 0025, 0026: `docs/MIGRATION_0025_0026.md`; design and evidence: `docs/CONCURRENCY.md`, "Phase 6.2"; changes: `CHANGELOG.md`). Gateway interaction duplication across instances is **unverified** (see the same section).
 
-**Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (this delivery).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
+**Phase 6.2 closure (after an independent audit).** (1) The Application Engine's stored timestamps and time-based decisions now use the database clock (`dbNow`) instead of the application server's clock; tests inject a clock exactly as before. Evidence: real PostgreSQL 16 + fake Discord, with only the application `Date` moved (`sync/test/application-clock.test.ts`, `bot/test/application-clock.test.ts`); skipped on PGlite. (2) Documentation corrected: `docs/CONCURRENCY.md` now separates guaranteed / mitigated / known limitation / unverified, and states that **exactly one instance may answer interactions** (confirmation tokens and cooldowns live in process memory). (3) `docs/DEPLOYMENT.md` added: a checklist and the environment variables; it has **not** been verified against any production service. Unchanged and still open: the Dockerfile has never been built and its packaging problems are a separate task; `ADMIN_UNFENCED` and panel-claim renewal were left as they are; Supabase compatibility, real Discord, the live API and a real browser session are unverified.
+
+**Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (delivered before 6.2; its limitations about the panel guard and startup recovery are superseded by 6.2).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
 Phases 6.3 to 6.5 (Auto-Sync always on with a shared game-API budget, strict per-server isolation audit, Docker and production hardening) are **not started**.
 
 | Item | Evidence level |
