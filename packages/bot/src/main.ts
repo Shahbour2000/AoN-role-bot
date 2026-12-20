@@ -2,13 +2,15 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Client, Events, GatewayIntentBits, REST, Routes } from 'discord.js';
 import { AonClient } from '@aon/client';
-import { createPgDb, describeConnection, expireStaleSyncJobs, parseMigrationMode, prepareSchema } from '@aon/db';
+import { createPgDb, describeConnectionLine, expireStaleSyncJobs, prepareSchema } from '@aon/db';
 import { afterScheduledSync, previewOneUser, retryPendingGrants, runEmbassyLifecycle, runTemplateWorkerPass, syncGuild, syncOneUser } from '@aon/sync';
 import { shippedTemplates } from '@aon/core';
 import { buildApp, createDiscordBotRest, createDiscordOAuth, loadWebConfig } from '@aon/web';
 import { purgeExpiredSessions } from '@aon/db';
 import { buildCommands } from './commands.js';
-import { loadConfig, parseInteractionsMode } from './config.js';
+import { loadConfig, loadRuntimeMode } from './config.js';
+import { registerCommandsReliably } from './command-registration.js';
+import { newInstanceId, startRoleLease } from './runtime-lease.js';
 import { DiscordJsGateway } from './discord-gateway.js';
 import { handleButton, handleCommand, handleModal, onGuildInstalled, type BotDeps } from './handlers.js';
 import { createDiscordPanelPublisher } from './panel-publisher.js';
@@ -23,17 +25,30 @@ import { createDiscordVerificationLogSink } from './verification-log-sink.js';
 import { startVerificationLogWorker } from './verification-log-worker.js';
 
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
+/** Leases acquired by this process: released on a fatal startup error too, so a restart (or a standby) does not have to wait for the lease to expire. */
+const releaseOnFatal: Array<() => Promise<unknown>> = [];
 
 async function main() {
   const cfg = loadConfig(process.env);
+  const mode = loadRuntimeMode(process.env);                       // every switch is validated BEFORE any connection is opened
   const db = createPgDb(cfg.databaseUrl, { ssl: cfg.dbSsl, statementTimeoutMs: cfg.dbStatementTimeoutMs });
-  log(`database: ${describeConnection(cfg.databaseUrl).summary}${cfg.dbSsl ? ', TLS verified' : ', TLS not forced by DATABASE_SSL'}`);
+  log(`database: ${describeConnectionLine(cfg.databaseUrl, cfg.dbSsl)}`);
   // Forward-only, checksummed migrations, serialized across instances by a transaction-level advisory lock (pooler-safe).
   // AON_MIGRATIONS=auto (default) applies them, check only verifies (and waits for a separate `npm run migrate`), off skips the check.
-  const mig = await prepareSchema(db, fileURLToPath(new URL('../../db/migrations', import.meta.url)), { mode: parseMigrationMode(process.env['AON_MIGRATIONS']), ...(process.env['AON_MIGRATIONS_WAIT_MS'] ? { waitMs: Number(process.env['AON_MIGRATIONS_WAIT_MS']) } : {}), log });
+  const mig = await prepareSchema(db, fileURLToPath(new URL('../../db/migrations', import.meta.url)), { mode: mode.migrations, waitMs: cfg.migrationWaitMs });
   log(`migrations (${mig.mode}): ${mig.applied.length ? `applied ${mig.applied.join(', ')}` : 'none applied by this instance'}`);
   // Sync jobs are recovered by LEASE EXPIRY (never "everything running at startup": other instances' healthy jobs are not ours to fail).
   { const r = await expireStaleSyncJobs(db); log(`recovered ${r.expired} sync job(s) whose lease had expired`); }
+
+  // What this instance does is explicit (AON_INTERACTIONS / AON_SCHEDULER / AON_WORKERS, all default on) and, for the two roles that must not run twice, ENFORCED by
+  // cluster-wide leases in the database: the interaction handler keeps its confirmation tokens and cooldowns in memory, the scheduler shares one game-API budget.
+  log(`mode: interactions=${mode.interactions ? 'on' : 'off'} scheduler=${mode.scheduler ? 'on' : 'off'} workers=${mode.workers ? 'on' : 'off'}`);
+  const instanceId = newInstanceId();
+  // 'require': a second instance that wants interactions FAILS at startup with a clear message (after waiting out a crashed predecessor's lease).
+  const interactionsLease = mode.interactions ? await startRoleLease(db, 'interactions', { owner: instanceId, mode: 'require', log }) : null;
+  // 'try': a second instance stays on standby and takes over by itself when the scheduler holder stops or dies.
+  const schedulerLease = mode.scheduler ? await startRoleLease(db, 'scheduler', { owner: instanceId, mode: 'try', log }) : null;
+  for (const l of [interactionsLease, schedulerLease]) if (l) releaseOnFatal.push(() => l.stop());
 
   const game = new AonClient({ baseUrl: cfg.apiBaseUrl });
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });   // no privileged intents required
@@ -47,11 +62,12 @@ async function main() {
     httpStats: () => ({ ...game.http.stats }), log, ...(cfg.mediaBaseUrl ? { mediaBaseUrl: cfg.mediaBaseUrl } : {}) };
 
   client.on(Events.GuildCreate, (g) => { onGuildInstalled(db, g.id, g.name).catch((e) => log(`guildCreate failed: ${e instanceof Error ? e.message : e}`)); });
-  // AON_INTERACTIONS=off: this instance keeps its gateway connection (workers, role sync) but does NOT handle commands, buttons or modals. It is the enforcement
-  // for "exactly one instance answers interactions" if duplicate delivery across instances is confirmed (docs/CONCURRENCY.md). Default: on.
-  const handleInteractions = parseInteractionsMode(process.env['AON_INTERACTIONS']);
-  log(`interactions: ${handleInteractions ? 'handled by this instance' : 'NOT handled by this instance (AON_INTERACTIONS=off)'}`);
-  if (handleInteractions) client.on(Events.InteractionCreate, async (i) => {
+  // AON_INTERACTIONS=off: this instance keeps its gateway connection (workers, role sync) but does NOT handle commands, buttons or modals and does NOT register commands.
+  // AON_INTERACTIONS=on (default): only the instance holding the cluster-wide `interactions` lease answers (a second one refuses to start, above).
+  log(`interactions: ${interactionsLease ? 'handled by this instance' : 'NOT handled by this instance (AON_INTERACTIONS=off)'}`);
+  let notHeldLogged = 0;
+  if (interactionsLease) client.on(Events.InteractionCreate, async (i) => {
+    if (!interactionsLease.held()) { if (Date.now() - notHeldLogged > 60_000) { notHeldLogged = Date.now(); log('interaction ignored: this instance no longer holds the interactions lease'); } return; }   // fail closed
     try {
       if (i.isChatInputCommand()) await handleCommand(deps, toInvocation(i));
       else if (i.isButton()) await handleButton(deps, toButtonInvocation(i));
@@ -62,26 +78,31 @@ async function main() {
     }
   });
 
-  const rest = new REST().setToken(cfg.discordToken);
-  const body = buildCommands();
-  await rest.put(cfg.devGuildId ? Routes.applicationGuildCommands(cfg.clientId, cfg.devGuildId) : Routes.applicationCommands(cfg.clientId), { body });
-  log(`registered ${body.length} commands ${cfg.devGuildId ? '(dev guild)' : '(global)'}`);
-
   await client.login(cfg.discordToken);
+  // Commands are registered AFTER the login and only by the interactions instance; a Discord REST failure is retried and never takes the bot down (command-registration.ts).
+  const registration = interactionsLease ? await (async () => {
+    const rest = new REST().setToken(cfg.discordToken); const body = buildCommands();
+    return registerCommandsReliably({ what: `${body.length} commands ${cfg.devGuildId ? '(dev guild)' : '(global)'}`, log,
+      put: () => rest.put(cfg.devGuildId ? Routes.applicationGuildCommands(cfg.clientId, cfg.devGuildId) : Routes.applicationCommands(cfg.clientId), { body }) });
+  })() : (log('commands: not registered by this instance (AON_INTERACTIONS=off)'), null);
   const logSink = createDiscordVerificationLogSink(client);
-  const vlog = startVerificationLogWorker({ db, sink: logSink, log });   // durable outbox: events are in the database first, delivered (and retried) from here
+  // AON_WORKERS=off: no background workers here (an instance that only serves the dashboard / standby). Their work stays queued in the database for an instance that runs them.
+  const NOOP = { kick(): void { /* workers are off */ }, stop(): void { /* workers are off */ } };
+  log(`workers: ${mode.workers ? 'running (verification-log outbox, applications, embassy lifecycle, templates)' : 'NOT running here (AON_WORKERS=off)'}`);
+  const vlog = mode.workers ? startVerificationLogWorker({ db, sink: logSink, log }) : NOOP;   // durable outbox: events are in the database first, delivered (and retried) from here
   deps.onVerificationEvent = vlog.kick;
-  const applications = startApplicationWorker({ db, gateway: reviewGateway, completers: { citizenship: citizenshipCompleter(deps), ...(embassyApplicationCompleter(deps) ? { embassy: embassyApplicationCompleter(deps)! } : {}) },
-    extra: () => retryPendingGrants({ db, discord, embassyGateway }), log });   // reconciles review channels, DMs and approvals (crash safe)
+  const applications = mode.workers ? startApplicationWorker({ db, gateway: reviewGateway, completers: { citizenship: citizenshipCompleter(deps), ...(embassyApplicationCompleter(deps) ? { embassy: embassyApplicationCompleter(deps)! } : {}) },
+    extra: () => retryPendingGrants({ db, discord, embassyGateway }), log }) : NOOP;   // reconciles review channels, DMs and approvals (crash safe)
   deps.onApplicationChange = applications.kick;
   // Embassy lifecycle: periodic eligibility checks, revocation clean-up, resource health, notices (each part only does what is due; see sync/embassy-lifecycle.ts).
-  const lifecycle = startPeriodic({ name: 'embassy lifecycle', intervalMs: 60_000, log, fn: () => runEmbassyLifecycle(lifecycleDeps) });
+  const lifecycle = mode.workers ? startPeriodic({ name: 'embassy lifecycle', intervalMs: 60_000, log, fn: () => runEmbassyLifecycle(lifecycleDeps) }) : NOOP;
   // Server templates: executes confirmed runs (and resumes paused / interrupted ones). With no template definitions shipped there is never anything to run.
   const templateDeps = { db, gateway: templateGateway, templates: shippedTemplates, log, workerId: `bot-${process.pid}` };          // runs interrupted by a crash are taken over by whichever worker finds their lease expired
-  const templates = startPeriodic({ name: 'template', intervalMs: 20_000, log, fn: () => runTemplateWorkerPass(templateDeps) });
+  const templates = mode.workers ? startPeriodic({ name: 'template', intervalMs: 20_000, log, fn: () => runTemplateWorkerPass(templateDeps) }) : NOOP;
   // Each SCHEDULED synchronization run of a server is also one eligibility check of its ambassadors (the interval is the schedule the administrators configured).
   const lifecycleDeps = { db, game, discord, embassyGateway, log };
-  const scheduler = startScheduler(db, async (guildId) => { const r = await syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }); await afterScheduledSync(lifecycleDeps, r.ok ? { ok: true, jobId: r.jobId, status: r.status } : { ok: false }, guildId); return r; }, log);
+  log(`scheduler: ${schedulerLease ? 'enabled (runs only while this instance holds the cluster-wide scheduler lease)' : 'disabled (AON_SCHEDULER=off)'}`);
+  const scheduler = schedulerLease ? startScheduler(db, async (guildId) => { const r = await syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }); await afterScheduledSync(lifecycleDeps, r.ok ? { ok: true, jobId: r.jobId, status: r.status } : { ok: false }, guildId); return r; }, log, 60_000, () => schedulerLease.held()) : NOOP;
 
   const health = async () => ({ database: await db.ping(), discord: client.isReady(), gameApi: { ...game.http.stats } as Record<string, number | null> });
   const webConfigured = ['APP_BASE_URL', 'DISCORD_CLIENT_SECRET', 'SESSION_SECRET'].every((k) => !!process.env[k]);
@@ -111,10 +132,14 @@ async function main() {
     closeHttp = () => new Promise<void>((r) => { http.close(() => r()); });
   }
 
-  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); applications.stop(); lifecycle.stop(); templates.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
+  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); applications.stop(); lifecycle.stop(); templates.stop(); registration?.stop(); await interactionsLease?.stop(); await schedulerLease?.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
   process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 }
-main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });
+main().catch(async (e) => {
+  console.error(e instanceof Error ? e.message : e);
+  await Promise.race([Promise.allSettled(releaseOnFatal.map((f) => f())), new Promise((r) => setTimeout(r, 3000))]);   // best effort, never blocks the exit for long
+  process.exit(1);
+});
 
 /** Origins (https only) the dashboard may draw entity images from: the game API's own host and the configured media host. No new setting. */
 function imageOriginsOf(urls: (string | undefined)[]): string[] {

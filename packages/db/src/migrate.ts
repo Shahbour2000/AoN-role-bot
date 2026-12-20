@@ -22,7 +22,20 @@ export const MIGRATION_LOCK_KEY: readonly [number, number] = [0x414f4e4d, 1];
 
 type Ledger = Map<string, string>;
 const listFiles = (dir: string) => readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
-const checksum = (sql: string) => createHash('sha256').update(sql).digest('hex');
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+/**
+ * The checksum recorded for a migration is the SHA-256 of its text with line endings normalized to LF. Why: a checkout whose line endings were converted
+ * (Windows `core.autocrlf`, an editor) must not make an already-applied, otherwise unchanged migration look "modified". Compatibility:
+ *  - every migration in this repository is LF-only, so the normalized hash EQUALS the hash of the raw bytes: every checksum already recorded stays valid;
+ *  - `checksumMatches` also accepts the hash of the raw text and of its CRLF form, so a ledger row written from a CRLF checkout still verifies from an LF one.
+ * Any change other than line endings still fails. The SQL sent to PostgreSQL is always the file text unchanged.
+ */
+export const normalizeLineEndings = (text: string): string => text.replace(/\r\n/g, '\n');
+export const checksum = (text: string): string => sha(normalizeLineEndings(text));
+export function checksumMatches(recorded: string, text: string): boolean {
+  const lf = normalizeLineEndings(text);
+  return recorded === sha(lf) || recorded === sha(text) || recorded === sha(lf.replace(/\n/g, '\r\n'));
+}
 const ms = (n: number) => `${Math.max(1, Math.trunc(n))}ms`;
 
 async function readLedger(db: Db): Promise<Ledger> {
@@ -39,7 +52,7 @@ export async function migrationStatus(db: Db, dir: string): Promise<MigrationSta
   for (const f of files) {
     const prev = ledger.get(f);
     if (prev === undefined) pending.push(f);
-    else if (prev !== checksum(readFileSync(join(dir, f), 'utf8'))) tampered.push(f);
+    else if (!checksumMatches(prev, readFileSync(join(dir, f), 'utf8'))) tampered.push(f);
   }
   return { pending, tampered, ahead: [...ledger.keys()].filter((n) => !files.includes(n)).sort() };
 }
@@ -60,14 +73,14 @@ export async function migrate(db: Db, dir: string, opts: MigrateOptions = {}): P
   const files = listFiles(dir);
   const result: MigrationResult = { applied: [], alreadyApplied: [] };
   const ledger = await readLedger(db);
-  const sums = new Map(files.map((f) => [f, checksum(readFileSync(join(dir, f), 'utf8'))] as const));
+  const texts = new Map(files.map((f) => [f, readFileSync(join(dir, f), 'utf8')] as const));
   for (const f of files) {
     const prev = ledger.get(f);
-    if (prev !== undefined && prev !== sums.get(f)) throw new Error(`Migration ${f} was modified after being applied. Add a new migration instead.`);
+    if (prev !== undefined && !checksumMatches(prev, texts.get(f)!)) throw new Error(`Migration ${f} was modified after being applied. Add a new migration instead.`);
   }
   for (const f of files) {
     if (ledger.has(f)) { result.alreadyApplied.push(f); continue; }
-    const sql = readFileSync(join(dir, f), 'utf8'); const sum = sums.get(f)!;
+    const sql = texts.get(f)!; const sum = checksum(sql);
     const appliedHere = await db.tx(async (t) => {
       await t.query(`SET LOCAL lock_timeout = '${ms(opts.lockTimeoutMs ?? 120_000)}'`);
       await t.query(`SET LOCAL statement_timeout = '${ms(opts.statementTimeoutMs ?? 600_000)}'`);
@@ -75,7 +88,7 @@ export async function migrate(db: Db, dir: string, opts: MigrateOptions = {}): P
       await t.query(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
       const row = (await t.query<{ checksum: string }>('SELECT checksum FROM schema_migrations WHERE name=$1', [f])).rows[0];
       if (row) {                                                    // another instance applied it while we waited for the lock
-        if (row.checksum !== sum) throw new Error(`Migration ${f} was modified after being applied. Add a new migration instead.`);
+        if (!checksumMatches(row.checksum, sql)) throw new Error(`Migration ${f} was modified after being applied. Add a new migration instead.`);
         return false;
       }
       await t.query(sql);
@@ -107,7 +120,9 @@ export async function prepareSchema(db: Db, dir: string, o: { mode: MigrationMod
   if (o.mode === 'off') { log('migrations: mode=off, the schema is NOT checked'); return { mode: 'off', applied: [] }; }
   if (o.mode === 'auto') { const r = await migrate(db, dir, { log }); return { mode: 'auto', applied: r.applied }; }
   const sleep = o.sleep ?? ((n) => new Promise<void>((r) => setTimeout(r, n)));
-  const deadline = Date.now() + (o.waitMs ?? 120_000);
+  const waitMs = o.waitMs ?? 120_000;
+  if (!Number.isFinite(waitMs) || waitMs < 0) throw new Error('AON_MIGRATIONS_WAIT_MS must be a finite, non-negative number of milliseconds');   // defence in depth: NaN would otherwise wait forever
+  const deadline = Date.now() + waitMs;
   for (;;) {
     const st = await migrationStatus(db, dir);
     if (st.tampered.length) throw new Error(`Migration(s) modified after being applied: ${st.tampered.join(', ')}`);

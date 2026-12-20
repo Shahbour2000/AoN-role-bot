@@ -81,6 +81,18 @@ export async function claimVerificationEventById(db: Db, id: string, a: { now?: 
   const { rows } = await db.query<Row>(`UPDATE verification_log_events SET lease_until=$3::timestamptz, last_attempt_at=$2::timestamptz, fence=fence+1 WHERE id=$1 AND status='pending' AND (lease_until IS NULL OR lease_until < $2::timestamptz) RETURNING *`, [id, t.toISOString(), new Date(t.getTime() + a.leaseMs).toISOString()]);
   return rows[0] ? map(rows[0]) : null;
 }
+/** Lease given to an event for the duration of ONE send (renewed right before the send, see `renewEventLease`). */
+export const EVENT_SEND_LEASE_MS = 60_000;
+/**
+ * Extends the lease of ONE claimed event, fenced: only while `claim.fence` is still the row's fence and the event is pending. The outbox claims a whole batch
+ * with one lease, but a batch is delivered one event after another, so the lease of a late event could run out BEFORE its turn and another worker could
+ * claim and send it while this one still holds the claim. Renewing right before each send gives every event a fresh lease for its own send.
+ * false = the event was re-claimed (or is no longer pending): do NOT send it.
+ */
+export async function renewEventLease(db: Db, claim: { id: string; fence: number }, a: { leaseMs: number; now?: Date }): Promise<boolean> {
+  const t = await dbNow(db, a.now);
+  return (await db.query(`UPDATE verification_log_events SET lease_until=$3::timestamptz + ($4::bigint * interval '1 millisecond') WHERE id=$1 AND status='pending' AND fence=$2 RETURNING id`, [claim.id, claim.fence, t.toISOString(), a.leaseMs])).rows.length > 0;
+}
 /** Every result write below is FENCED: it only applies while `claim.fence` is still the row's fence (nobody re-claimed it). false = this worker lost the event. */
 export interface EventClaim { id: string; fence: number }
 export async function markEventSent(db: Db, claim: EventClaim, a: { channelId: string; messageId: string; now?: Date }): Promise<boolean> {

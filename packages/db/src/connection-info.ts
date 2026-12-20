@@ -20,3 +20,11 @@ export function describeConnection(url: string): ConnectionInfo {
   };
   return { kind, port, poolerSafe: true, summary: `${label[kind]}${port ? `, port ${port}` : ''}` };
 }
+
+/**
+ * The one-line description printed at startup by the bot AND by `npm run migrate`: connection kind, port and whether TLS verification was requested
+ * through DATABASE_SSL. Still secret-free (no user, password, project reference or full host).
+ */
+export function describeConnectionLine(url: string, ssl: boolean): string {
+  return `${describeConnection(url).summary}${ssl ? ', TLS verified' : ', TLS not forced by DATABASE_SSL'}`;
+}

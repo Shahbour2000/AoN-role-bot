@@ -72,8 +72,10 @@ Migrations in `packages/db/migrations` are forward-only and checksummed (there i
 | `DATABASE_URL` | PostgreSQL connection string. The code uses only transaction-scoped state (checked by a source-scanning test), so it is *designed* to work behind a pooler; **compatibility with Supabase direct, session-pooler and transaction-pooler connections has NOT been verified against a real Supabase database** (including the `statement_timeout` startup parameter). The startup log names the connection kind without printing secrets |
 | `AON_MIGRATIONS` | `auto` (default: apply pending migrations under a lock), `check` (verify only, wait for `npm run migrate`), `off` |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | per-statement limit sent as a startup parameter (default 30000). `0` = send none (use only if your pooler answers "unsupported startup parameter: statement_timeout") |
-| `AON_INTERACTIONS` | `on` (default) or `off`: `off` keeps this instance's workers but makes it ignore commands/buttons/modals. **Exactly one instance must keep `on`**: confirmation tokens and cooldowns are kept in the memory of each process (`docs/CONCURRENCY.md`, "Interaction state is per process"), so set `off` on every other instance |
-| `AON_MIGRATIONS_WAIT_MS` | in `check` mode: how long to wait for a runner (default 120000) |
+| `AON_INTERACTIONS` | `on` (default) or `off`: `off` keeps this instance's workers but makes it ignore commands/buttons/modals and register no slash commands. **Exactly one instance may be `on`**: confirmation tokens and cooldowns live in the memory of the process, and the database enforces it with a lease (a second `on` instance refuses to start). Set `off` on every other instance (`docs/HARDENING_F1_F10.md`) |
+| `AON_SCHEDULER` | `on` (default) or `off`: `on` = this instance may run scheduled syncs, only while it holds the cluster-wide scheduler lease (a standby takes over automatically); `off` = never |
+| `AON_WORKERS` | `on` (default) or `off`: `off` = no background workers on this instance (outbox, applications, embassy lifecycle, templates) |
+| `AON_MIGRATIONS_WAIT_MS` | in `check` mode: how long to wait for a runner (default 120000; whole milliseconds 0 to 3600000, anything else is a startup error) |
 | `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID` | the bot |
 | `APP_BASE_URL`, `DISCORD_CLIENT_SECRET`, `SESSION_SECRET` | dashboard (all three enable it); redirect = `APP_BASE_URL/auth/callback` |
 | `AON_API_BASE_URL` | game API (default `https://app.ageofnations.world/api/v1`) |

@@ -8,7 +8,7 @@
  *   when an administrator fixes the setting); rate limits and transient errors back off and retry; after `MAX_ATTEMPTS` the event is `failed`.
  * - One server can never block another: claims are capped per server, servers run independently, and a rate limit delays only that server's events.
  */
-import { audit, dbNow, claimDueVerificationEvents, claimVerificationEventById, delayGuildEvents, enqueueVerificationEvent, getGuildConfig, markEventFailed, markEventRetry, markEventSent, markEventSkipped, releaseEvents, type Db, type VerificationEvent, type VerificationEventPayload, type VerificationEventKind } from '@aon/db';
+import { audit, dbNow, claimDueVerificationEvents, claimVerificationEventById, delayGuildEvents, EVENT_SEND_LEASE_MS, renewEventLease, enqueueVerificationEvent, getGuildConfig, markEventFailed, markEventRetry, markEventSent, markEventSkipped, releaseEvents, type Db, type VerificationEvent, type VerificationEventPayload, type VerificationEventKind } from '@aon/db';
 import { classifyDiscordError } from './member-sync.js';
 
 export type LogFailure = 'missing_permissions' | 'channel_unavailable' | 'rate_limited' | 'transient' | 'unknown';
@@ -38,7 +38,7 @@ export async function recordVerificationEvent(deps: Pick<VerificationLogDeps, 'd
 
 type Step = { kind: 'sent' } | { kind: 'retried'; rateLimitedUntil?: Date } | { kind: 'failed' } | { kind: 'skipped' };
 
-async function deliverOne(deps: VerificationLogDeps, ev: VerificationEvent, o: { noRetry?: boolean } = {}): Promise<Step & { code?: string; missing?: string[]; messageId?: string }> {
+async function deliverOne(deps: VerificationLogDeps, ev: VerificationEvent, o: { noRetry?: boolean; leaseMs?: number } = {}): Promise<Step & { code?: string; missing?: string[]; messageId?: string }> {
   const now = await dbNow(deps.db, deps.now?.());           // the DATABASE clock unless a test injects one
   const lostClaim = (why: string): Step & { code: string } => { deps.log?.(`verification log: event ${ev.id} in ${ev.guildId}: claim lost (${why}); the newer holder owns it now`); return { kind: 'retried', code: 'claim_lost' }; };
   const cfg = await getGuildConfig(deps.db, ev.guildId);
@@ -47,6 +47,8 @@ async function deliverOne(deps: VerificationLogDeps, ev: VerificationEvent, o: {
   if (ev.kind !== 'test' && !cfg.verificationLogEnabled) { if (!(await markEventSkipped(deps.db, ev, 'log_disabled'))) return lostClaim('skip'); return { kind: 'skipped', code: 'log_disabled' }; }
   if (!channelId) { if (!(await markEventSkipped(deps.db, ev, 'no_channel'))) return lostClaim('skip'); return { kind: 'skipped', code: 'no_channel' }; }
   if (!deps.sink) { if (!(await markEventRetry(deps.db, ev, { error: 'sink_unavailable', nextAttemptAt: new Date(now.getTime() + retryDelayMs(ev.attempts + 1)) }))) return lostClaim('retry'); return { kind: 'retried', code: 'sink_unavailable' }; }
+  // Fresh lease for THIS event's send (the batch lease may have run out while earlier events were sent). Not renewed = re-claimed by someone else: do not send.
+  if (!(await renewEventLease(deps.db, ev, { leaseMs: o.leaseMs ?? EVENT_SEND_LEASE_MS, ...(deps.now ? { now } : {}) }))) return lostClaim('before send');
   try {
     const sent = await deps.sink.send({ event: ev, guildId: ev.guildId, channelId, lang: cfg.language, nonce: nonceOf(ev.id) });
     // The message IS in Discord. If a newer worker re-claimed the event (our lease ran out during a slow send), it may send it again: the nonce makes
@@ -86,7 +88,7 @@ export async function deliverDueVerificationEvents(deps: VerificationLogDeps, op
     for (let i = 0; i < events.length; i++) {
       const ev = events[i]!;
       try {
-        const r = await deliverOne(deps, ev); sum[r.kind]++;
+        const r = await deliverOne(deps, ev, { leaseMs: opts.leaseMs ?? EVENT_SEND_LEASE_MS }); sum[r.kind]++;
         if (r.kind === 'retried' && r.rateLimitedUntil) {                         // the channel is rate limited: stop for this server, hand the rest back
           await releaseEvents(deps.db, events.slice(i + 1), r.rateLimitedUntil); await delayGuildEvents(deps.db, ev.guildId, r.rateLimitedUntil, now); return;
         }

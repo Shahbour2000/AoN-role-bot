@@ -34,15 +34,16 @@ Commands that exist only in a **full repository checkout** (`npm ci` with develo
 
 1. **Back up the database.** Migrations are forward-only; there is no down migration.
 2. **Stop every Phase 6.1 instance.** Phase 6.1 code fails *all* running sync jobs at startup, which would kill the healthy jobs of a 6.2 instance, and it does not take part in the new panel claims or outbox fences. Never run 6.1 and 6.2 together.
-3. **Decide who applies the migrations (0025, 0026 are pending on a Phase 6.1 database):**
+3. **Decide who applies the migrations (0025, 0026 and 0027 are pending on a Phase 6.1 database):**
    * *Recommended for several instances:* run `npm run migrate` once from a full checkout with `DATABASE_URL` (and `DATABASE_SSL`, if used) set, then start the instances with `AON_MIGRATIONS=check` (they verify the ledger and wait up to `AON_MIGRATIONS_WAIT_MS`).
    * *Single instance:* start it with the default `AON_MIGRATIONS=auto`.
    * `AON_MIGRATIONS=off` skips the check; use it only if you guarantee the schema yourself.
    * The migration runner holds a transaction-level advisory lock. What was **not** measured: how long `ALTER TABLE sync_jobs` waits for locks on your real data (see `docs/MIGRATION_0025_0026.md`).
 4. **Find out the real connection kind** before relying on the pooler. Start one instance (or run `npm run migrate`) and read the log line `database: …`; it names the kind (`Supabase direct connection`, `Supabase session pooler`, `Supabase transaction pooler`, or `PostgreSQL (host not recognized as Supabase)`) and the port, never the password. The classification is a guess from the host name (`db.<ref>.supabase.co`; `*.pooler.supabase.com` with port 6543 = transaction pooler, 5432 = session pooler): a host with another name is reported as "not recognized" even if it is Supabase, so confirm the kind in your Supabase dashboard too. If the kind is a pooler and the start fails with `unsupported startup parameter: statement_timeout`, set `DATABASE_STATEMENT_TIMEOUT_MS=0`. **Neither the pooler's acceptance of that parameter nor TLS with `DATABASE_SSL=true` has been tested against Supabase** (`DATABASE_SSL=true` verifies the certificate and offers no way to pass a CA certificate).
 5. **Topology rules for several instances** (all from the current code):
-   * **Exactly one** instance answers interactions: leave `AON_INTERACTIONS=on` on one, set `AON_INTERACTIONS=off` on all others. Confirmation tokens (`/unlink`, `/admin force-link`) and cooldowns live in the memory of one process (`docs/CONCURRENCY.md`).
-   * At most **one** instance should run scheduled syncs per egress IP until Phase 6.3 (the game-API budget of 45 requests/minute is per process; the API allows 60 per IP).
+   * **Exactly one** instance answers interactions, and the database now ENFORCES it (migration 0027, `docs/HARDENING_F1_F10.md`): an instance with `AON_INTERACTIONS=on` (default) must hold the cluster-wide `interactions` lease; a second one waits for a crashed predecessor's lease to expire and then **refuses to start** with a message naming the holder. Set `AON_INTERACTIONS=off` on every other instance (it then also registers no slash commands).
+   * At most **one** instance runs scheduled syncs at a time, also enforced by a lease (`scheduler` role): with `AON_SCHEDULER=on` (default) the instance that holds it runs them and any other instance stays on standby and takes over by itself. `AON_SCHEDULER=off` = never on this instance. (The game-API budget of 45 requests/minute is still per process; the API allows 60 per IP; a shared budget is Phase 6.3.)
+   * `AON_WORKERS=off` = no background workers on this instance (verification-log outbox, application worker, embassy lifecycle, template worker); their work stays queued in the database for an instance that runs them. A pure standby / dashboard instance: `AON_INTERACTIONS=off AON_SCHEDULER=off AON_WORKERS=off AON_MIGRATIONS=check`.
    * Instances behind one database coordinate sync jobs, panels, the outbox, review channels, embassy and template work through PostgreSQL leases and fences.
 6. **Run `npm run verify:gateway` with a TEST bot and a TEST server** (never the production token): it opens two gateway connections with one token and reports whether one interaction reaches both. This is the only way to learn whether Discord duplicates interactions; it has never been run.
 7. **Build/start the real production artifact** the way your host does and confirm it starts. Nothing about the production start path after command registration (`client.login`, the workers, the HTTP server) has been executed by any automated test.
@@ -62,9 +63,11 @@ Names and defaults come from `packages/bot/src/config.ts`, `packages/web/src/con
 | `DATABASE_SSL` | no | `true` = TLS with certificate verification (no CA option); anything else = not forced |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | no | default `30000`; `0` = send no `statement_timeout` startup parameter and use a client-side `query_timeout` instead; must be a whole number of milliseconds between 0 and 3600000, otherwise startup fails |
 | `AON_MIGRATIONS` | no | `auto` (default) / `check` / `off`; anything else is a startup error |
-| `AON_MIGRATIONS_WAIT_MS` | no | `check` mode: how long to wait for a runner (default 120000) |
-| `AON_INTERACTIONS` | no | `on` (default) / `off`; anything else is a startup error |
-| `SERVER_PORT`, `PORT` | no | HTTP port: `SERVER_PORT`, else `PORT`, else `8080` |
+| `AON_MIGRATIONS_WAIT_MS` | no | `check` mode: how long to wait for a runner; default 120000; a whole number of milliseconds 0 to 3600000 (0 = check once); anything else is a startup error (it can no longer mean "forever") |
+| `AON_INTERACTIONS` | no | `on` (default) / `off`; anything else (including blank) is a startup error. `on` requires the cluster-wide `interactions` lease and registers the slash commands (after login); `off` does neither |
+| `AON_SCHEDULER` | no | `on` (default) / `off`; anything else is a startup error. `on` = may run scheduled syncs, only while holding the cluster-wide `scheduler` lease |
+| `AON_WORKERS` | no | `on` (default) / `off`; anything else is a startup error. `off` = no background workers on this instance |
+| `SERVER_PORT`, `PORT` | no | HTTP port: the first NON-BLANK of `SERVER_PORT`, `PORT`, else `8080`; a whole number 1 to 65535 (a blank variable counts as unset; an invalid one is a startup error naming the variable) |
 | `AON_API_BASE_URL` | no | game API (default `https://app.ageofnations.world/api/v1`) |
 | `AON_MEDIA_BASE_URL` | no | base for relative avatar paths (https; an unverified assumption, default `https://app.ageofnations.world`) |
 | `DISCORD_DEV_GUILD_ID` | no | register commands in one guild instead of globally |

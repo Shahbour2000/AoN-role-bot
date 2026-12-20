@@ -4,14 +4,18 @@
  * bot instances with AON_MIGRATIONS=check. Prints no secrets.
  */
 import { fileURLToPath } from 'node:url';
-import { createPgDb, describeConnection, migrate } from '../packages/db/src/index.js';
+import { createPgDb, describeConnectionLine, migrate, parseStatementTimeoutMs } from '../packages/db/src/index.js';
 
 async function main(): Promise<number> {
   const url = process.env['DATABASE_URL'];
   if (!url) { console.error('DATABASE_URL is required'); return 2; }
-  const db = createPgDb(url, { max: 1, ssl: process.env['DATABASE_SSL'] === 'true', ...(process.env['DATABASE_STATEMENT_TIMEOUT_MS'] ? { statementTimeoutMs: Number(process.env['DATABASE_STATEMENT_TIMEOUT_MS']) } : {}) });
+  // Same strict parsing as the bot (blank = default, 0 = no startup parameter, otherwise 1-3600000): a malformed value is an error, never a silently different timeout.
+  let statementTimeoutMs: number;
+  try { statementTimeoutMs = parseStatementTimeoutMs(process.env['DATABASE_STATEMENT_TIMEOUT_MS']); } catch (e) { console.error(e instanceof Error ? e.message : e); return 2; }
+  const ssl = process.env['DATABASE_SSL'] === 'true';
+  const db = createPgDb(url, { max: 1, ssl, statementTimeoutMs });
   try {
-    console.log(`database: ${describeConnection(url).summary}`);
+    console.log(`database: ${describeConnectionLine(url, ssl)}`);
     const r = await migrate(db, fileURLToPath(new URL('../packages/db/migrations', import.meta.url)), { log: (m) => console.log(m) });
     console.log(r.applied.length ? `applied: ${r.applied.join(', ')}` : 'up to date');
     return 0;

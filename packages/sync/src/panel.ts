@@ -7,7 +7,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { panelFingerprint, resolvePanel, type PanelKind, type PanelMessage } from '@aon/core';
-import { audit, claimPanelPublish, clearPanelIntent, getEmbassyPanel, getGuildConfig, getPanel, markPanelIntent, PANEL_INTENT_SETTLE_MS, PanelClaimLostError, recordEmbassyPanelPublished, recordPanelPublished, releasePanelClaim, withPanelClaim, type Db, type PanelRecord } from '@aon/db';
+import { audit, claimPanelPublish, clearPanelIntent, getEmbassyPanel, getGuildConfig, getPanel, markPanelIntent, PANEL_CLAIM_LEASE_MS, PANEL_INTENT_SETTLE_MS, renewPanelClaim, PanelClaimLostError, recordEmbassyPanelPublished, recordPanelPublished, releasePanelClaim, withPanelClaim, type Db, type PanelRecord } from '@aon/db';
 
 export type PublishFailure = 'channel_unavailable' | 'missing_permissions' | 'rate_limited' | 'discord_error';
 export class PanelPublishError extends Error {
@@ -68,6 +68,13 @@ async function publishPanel(deps: PublishDeps, a: PublishArgs, kind: PanelKind):
   const got = await claimPanelPublish(deps.db, { guildId: a.guildId, kind, owner: deps.workerId ?? `panel-${randomUUID()}`, ...(deps.leaseMs ? { leaseMs: deps.leaseMs } : {}), ...stamp });
   if (!got.ok) return { ok: false, code: 'busy' };
   const claim = got.claim;
+  // HEARTBEAT: the claim is renewed for as long as THIS publish is running (every third of the lease), so a slow Discord call (rate-limit queue, retries)
+  // can never outlive the lease and let another publisher claim, find no intent older than the settle window and post a second panel while ours is in flight.
+  // If this process dies the heartbeat dies with it and the lease expires as before (intent + adoption + settle window then apply).
+  const leaseMs = deps.leaseMs ?? PANEL_CLAIM_LEASE_MS;
+  let beating: Promise<unknown> = Promise.resolve();
+  const heartbeat = setInterval(() => { beating = beating.then(() => renewPanelClaim(deps.db, claim, { leaseMs, ...stamp })).catch(() => undefined); }, Math.max(50, Math.floor(leaseMs / 3)));
+  heartbeat.unref();
   try {
     const cfg = await getGuildConfig(deps.db, a.guildId);
     const rec: PanelRecord & { channelId?: string | null } = kind === 'embassy' ? await getEmbassyPanel(deps.db, a.guildId) : await getPanel(deps.db, a.guildId);
@@ -132,5 +139,8 @@ async function publishPanel(deps: PublishDeps, a: PublishArgs, kind: PanelKind):
     } catch (e) { return fail(e); }
     await postedAudit(action, { messageId, removedOld });
     return { ok: true, action, channelId, messageId, fingerprint, removedOld };
-  } finally { await releasePanelClaim(deps.db, claim, stamp).catch(() => undefined); }
+  } finally {
+    clearInterval(heartbeat); await beating;                                   // an in-flight renewal must not land AFTER the release and re-extend the lease
+    await releasePanelClaim(deps.db, claim, stamp).catch(() => undefined);
+  }
 }

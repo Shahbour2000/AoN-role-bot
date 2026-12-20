@@ -23,10 +23,15 @@ export async function schedulerTick(db: Db, now: Date | undefined, run: (guildId
   return claimed;
 }
 
-export function startScheduler(db: Db, run: (guildId: string) => Promise<unknown>, log: (m: string) => void, intervalMs = 60_000): { stop(): void } {
+/**
+ * `gate` (optional): asked at the START of every tick; false = skip this tick. Production passes the cluster-wide `scheduler` lease (`held()`), so of several
+ * running instances only the holder starts scheduled synchronizations (one game-API budget). A tick that is already running is never interrupted by the gate.
+ */
+export function startScheduler(db: Db, run: (guildId: string) => Promise<unknown>, log: (m: string) => void, intervalMs = 60_000, gate?: () => boolean): { stop(): void } {
   let busy = false;
   const timer = setInterval(() => {
     if (busy) return;               // never overlap ticks
+    if (gate && !gate()) return;    // not the scheduler of the cluster right now
     busy = true;
     schedulerTick(db, undefined, run, log).catch((e) => log(`scheduler error: ${e instanceof Error ? e.message : 'error'}`)).finally(() => { busy = false; });
   }, intervalMs);

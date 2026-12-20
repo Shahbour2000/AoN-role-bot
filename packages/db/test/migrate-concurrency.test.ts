@@ -81,7 +81,7 @@ describe.skipIf(!URL_)('migrations with several independent OS processes (Postgr
     const at = barrier(4000);
     const outs = await Promise.all(Array.from({ length: 4 }, () => proc({ DATABASE_URL: url, MIG_DIR: MIGRATIONS_DIR, START_AT: at })));
     for (const o of outs) expect(o, o.raw.slice(-400)).toMatchObject({ code: 0, json: { ok: true } });
-    expect(outs.flatMap((o) => o.json!.applied!).sort()).toEqual(['0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql']);
+    expect(outs.flatMap((o) => o.json!.applied!).sort()).toEqual(['0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql', '0027_runtime_roles.sql']);
 
     const after = (await db.query(`SELECT id, guild_id, kind, status, counts, started_at, finished_at, created_at FROM sync_jobs ORDER BY id`)).rows;
     expect(after).toEqual(before);                                                                  // every pre-existing row byte for byte
