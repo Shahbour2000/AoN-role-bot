@@ -1,6 +1,7 @@
 /**
  * Resilient HTTP layer for the Age of Nations public API.
- * - shared sliding-window rate limiter (API limit: 60/min per IP; we default to 45 for headroom)
+ * - shared sliding-window rate limiter (we default to 45/min for headroom, and never go above it)
+ * - the server's own `x-ratelimit-*` headers are honoured: its limit caps us, its remaining budget is respected
  * - TTL cache (API caches 30 s server-side, so a shorter client TTL is pointless)
  * - in-flight request de-duplication
  * - Retry-After aware 429 handling with bounded retries; backoff for 5xx / network errors
@@ -30,6 +31,10 @@ export interface HttpStats {
   errors: number;
   lastSuccessAt: number | null;
   blockedUntil: number | null;
+  /** Last `x-ratelimit-limit` the server reported, or null when it sent none. */
+  serverLimit: number | null;
+  /** Last `x-ratelimit-remaining` the server reported, or null when it sent none. */
+  serverRemaining: number | null;
 }
 
 export class AonHttp {
@@ -39,7 +44,22 @@ export class AonHttp {
   private readonly inflight = new Map<string, Promise<Fetched<unknown>>>();
   private blockedUntil = 0;
   private chain: Promise<unknown> = Promise.resolve();
-  readonly stats: HttpStats = { requestsSent: 0, cacheHits: 0, dedupHits: 0, rateLimited: 0, errors: 0, lastSuccessAt: null, blockedUntil: null };
+  /** Server-reported ceiling, once a response has carried `x-ratelimit-limit`. */
+  private serverLimit: number | null = null;
+  /** Server-reported budget left in the current window, decremented locally as we spend it. */
+  private serverRemaining: number | null = null;
+  private serverResetAt = 0;
+  readonly stats: HttpStats = {
+    requestsSent: 0,
+    cacheHits: 0,
+    dedupHits: 0,
+    rateLimited: 0,
+    errors: 0,
+    lastSuccessAt: null,
+    blockedUntil: null,
+    serverLimit: null,
+    serverRemaining: null,
+  };
 
   constructor(opts: HttpClientOptions) {
     this.o = {
@@ -100,6 +120,8 @@ export class AonHttp {
         return { status: 'error', message: e instanceof Error ? e.message : 'network error' };
       }
 
+      this.noteRateLimitHeaders(res);
+
       if (res.status === 429) {
         this.stats.rateLimited++;
         const waitMs = parseRetryAfter(res.headers.get('retry-after'), this.o.now()) ?? 5_000;
@@ -150,6 +172,31 @@ export class AonHttp {
     }
   }
 
+  /**
+   * Records the server's rate-limit headers. `x-ratelimit-limit` becomes a ceiling we never exceed;
+   * `x-ratelimit-remaining` (with `x-ratelimit-reset`, in seconds) becomes the budget for the window.
+   * A missing or unparseable header leaves the previous knowledge untouched.
+   */
+  private noteRateLimitHeaders(res: Response): void {
+    const limit = parseHeaderInt(res.headers.get('x-ratelimit-limit'));
+    if (limit !== null && limit > 0) {
+      this.serverLimit = limit;
+      this.stats.serverLimit = limit;
+    }
+    const remaining = parseHeaderInt(res.headers.get('x-ratelimit-remaining'));
+    if (remaining !== null && remaining >= 0) {
+      const reset = parseHeaderInt(res.headers.get('x-ratelimit-reset'));
+      this.serverRemaining = remaining;
+      this.serverResetAt = this.o.now() + (reset !== null && reset > 0 ? reset * 1000 : 60_000);
+      this.stats.serverRemaining = remaining;
+    }
+  }
+
+  /** The most requests we will allow ourselves in one minute: never above the configured cap. */
+  private effectiveCap(): number {
+    return this.serverLimit === null ? this.o.maxPerMinute : Math.min(this.o.maxPerMinute, this.serverLimit);
+  }
+
   /** Serialises slot acquisition so concurrent callers can never exceed the window. */
   private acquireSlot(): Promise<'ok' | 'blocked_too_long'> {
     const next = this.chain.then(async () => {
@@ -161,9 +208,24 @@ export class AonHttp {
           await this.o.sleep(wait);
           continue;
         }
+        if (this.serverRemaining !== null && now >= this.serverResetAt) {
+          // The server's window has rolled over; until a response tells us the new budget, trust only the local window.
+          this.serverRemaining = null;
+          this.stats.serverRemaining = null;
+        }
+        if (this.serverRemaining !== null && this.serverRemaining <= 0) {
+          const wait = this.serverResetAt - now;
+          if (wait > this.o.maxInlineWaitMs) return 'blocked_too_long' as const;
+          await this.o.sleep(wait + 5);
+          continue;
+        }
         while (this.sent.length && now - this.sent[0]! >= 60_000) this.sent.shift();
-        if (this.sent.length < this.o.maxPerMinute) {
+        if (this.sent.length < this.effectiveCap()) {
           this.sent.push(now);
+          if (this.serverRemaining !== null && this.serverRemaining > 0) {
+            this.serverRemaining--;
+            this.stats.serverRemaining = this.serverRemaining;
+          }
           return 'ok' as const;
         }
         await this.o.sleep(60_000 - (now - this.sent[0]!) + 5);
@@ -172,6 +234,15 @@ export class AonHttp {
     this.chain = next.catch(() => undefined);
     return next;
   }
+}
+
+/** Parses a header value as a non-negative integer, or null when it is absent or not a number. */
+export function parseHeaderInt(h: string | null): number | null {
+  if (h === null) return null;
+  const raw = h.trim();
+  if (raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
 }
 
 export function parseRetryAfter(h: string | null, nowMs: number): number | null {
