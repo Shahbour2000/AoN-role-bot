@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AonHttp, parseRetryAfter } from '../src/index.js';
+import { AonHttp, parseHeaderInt, parseRetryAfter } from '../src/index.js';
 
 type Step = { status: number; body?: unknown; headers?: Record<string, string>; throws?: boolean; rawBody?: string };
 function harness(steps: Step[], opts: Partial<ConstructorParameters<typeof AonHttp>[0]> = {}) {
@@ -88,5 +88,50 @@ describe('AonHttp', () => {
     expect(parseRetryAfter(new Date(5000).toUTCString(), 1000)).toBe(4000);
     expect(parseRetryAfter('soon', 0)).toBeNull();
     expect(parseRetryAfter(null, 0)).toBeNull();
+  });
+
+  it('records the server rate-limit headers in stats', async () => {
+    const h = harness([{ status: 200, body: {}, headers: { 'x-ratelimit-limit': '60', 'x-ratelimit-remaining': '59', 'x-ratelimit-reset': '60' } }]);
+    await h.http.get('/countries');
+    expect(h.http.stats.serverLimit).toBe(60);
+    expect(h.http.stats.serverRemaining).toBe(59);
+  });
+  it('treats a server limit below the configured cap as the ceiling', async () => {
+    const h = harness([{ status: 200, body: {}, headers: { 'x-ratelimit-limit': '2', 'x-ratelimit-remaining': '1', 'x-ratelimit-reset': '30' } }], { maxPerMinute: 10 });
+    await h.http.get('/a');
+    await h.http.get('/b');
+    await h.http.get('/c');
+    expect(h.calls).toHaveLength(3);
+    expect(h.sleeps.some((ms) => ms >= 30_000)).toBe(true);
+  });
+  it('never goes above the configured cap when the server allows more', async () => {
+    const h = harness([{ status: 200, body: {}, headers: { 'x-ratelimit-limit': '600', 'x-ratelimit-remaining': '599', 'x-ratelimit-reset': '60' } }], { maxPerMinute: 2 });
+    await h.http.get('/a');
+    await h.http.get('/b');
+    await h.http.get('/c');
+    expect(h.http.stats.serverLimit).toBe(600);
+    expect(h.sleeps.length).toBeGreaterThan(0);
+  });
+  it('returns rate_limited instead of waiting when the server window is long', async () => {
+    const h = harness([{ status: 200, body: {}, headers: { 'x-ratelimit-limit': '1', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '600' } }], { maxPerMinute: 10 });
+    await h.http.get('/a');
+    expect(await h.http.get('/b')).toMatchObject({ status: 'rate_limited' });
+  });
+  it('ignores headers it cannot parse and keeps the local cap', async () => {
+    const h = harness([{ status: 200, body: {}, headers: { 'x-ratelimit-limit': 'lots', 'x-ratelimit-remaining': '' } }]);
+    await h.http.get('/a');
+    expect(h.http.stats.serverLimit).toBeNull();
+    expect(h.http.stats.serverRemaining).toBeNull();
+    await h.http.get('/b');
+    expect(h.calls).toHaveLength(2);
+  });
+  it('parseHeaderInt handles numbers, junk and absence', () => {
+    expect(parseHeaderInt('60')).toBe(60);
+    expect(parseHeaderInt(' 59 ')).toBe(59);
+    expect(parseHeaderInt('0')).toBe(0);
+    expect(parseHeaderInt('')).toBeNull();
+    expect(parseHeaderInt('soon')).toBeNull();
+    expect(parseHeaderInt('-3')).toBeNull();
+    expect(parseHeaderInt(null)).toBeNull();
   });
 });
