@@ -133,9 +133,9 @@ export async function getVerificationEvent(db: Db, id: string): Promise<Verifica
   const r = (await db.query<Row>('SELECT * FROM verification_log_events WHERE id=$1', [id])).rows[0]; return r ? map(r) : null;
 }
 export interface OutboxSummary { pending: number; sent: number; failed: number; skipped: number; oldestPendingAt: Date | null; lastError: string | null; lastErrorAt: Date | null; lastSentAt: Date | null }
-/** Counts for the dashboard card (this server only). */
-export async function getOutboxSummary(db: Db, guildId: string): Promise<OutboxSummary> {
-  const c = (await db.query<{ status: VerificationEventStatus; n: string }>(`SELECT status, count(*)::text AS n FROM verification_log_events WHERE guild_id=$1 AND created_at > now() - interval '30 days' GROUP BY status`, [guildId])).rows;
+/** Counts for the dashboard card (this server only). `now` exists for tests: omit it and the database clock decides. */
+export async function getOutboxSummary(db: Db, guildId: string, opts: { now?: Date } = {}): Promise<OutboxSummary> {
+  const c = (await db.query<{ status: VerificationEventStatus; n: string }>(`SELECT status, count(*)::text AS n FROM verification_log_events WHERE guild_id=$1 AND created_at > COALESCE($2::timestamptz, now()) - interval '30 days' GROUP BY status`, [guildId, opts.now ? opts.now.toISOString() : null])).rows;
   const n = (s: VerificationEventStatus) => Number(c.find((x) => x.status === s)?.n ?? 0);
   const o = (await db.query<{ oldest: Date | null }>(`SELECT min(created_at) AS oldest FROM verification_log_events WHERE guild_id=$1 AND status='pending'`, [guildId])).rows[0];
   const e = (await db.query<{ last_error: string; last_attempt_at: Date }>(`SELECT last_error, last_attempt_at FROM verification_log_events WHERE guild_id=$1 AND last_error IS NOT NULL AND last_error <> 'log_disabled' ORDER BY last_attempt_at DESC NULLS LAST LIMIT 1`, [guildId])).rows[0];
