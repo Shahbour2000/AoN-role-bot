@@ -143,7 +143,7 @@ describe('outbox claiming, leases and state changes', () => {
     const p = (await ev('A', { now: at(-100 * 86400) }))!.id; await ev('A'); await ev('B');
     expect(await pruneVerificationEvents(db, { olderThan: at(-90 * 86400), limit: 100 })).toBe(1);
     expect(await getVerificationEvent(db, s)).toBeNull(); expect(await getVerificationEvent(db, p)).not.toBeNull();
-    const sum = await getOutboxSummary(db, 'A'); expect(sum).toMatchObject({ pending: expect.any(Number) }); expect(sum.pending).toBe(1);   // p is older than 30 days: not counted; B's event is another server's
+    const sum = await getOutboxSummary(db, 'A', { now: at(0) }); expect(sum).toMatchObject({ pending: expect.any(Number) }); expect(sum.pending).toBe(1);   // p is older than 30 days: not counted; B's event is another server's
   });
 });
 
