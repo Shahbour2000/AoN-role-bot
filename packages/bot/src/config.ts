@@ -27,11 +27,23 @@ export function parseSchedulerMode(raw: string | undefined): boolean { return pa
 /** AON_WORKERS: on (default) / off = no background workers here (verification-log outbox, application worker, embassy lifecycle, template worker). */
 export function parseWorkersMode(raw: string | undefined): boolean { return parseOnOffEnv('AON_WORKERS', raw, true); }
 
+/**
+ * AON_API_BUDGET: `shared` (default) = every process on the same IP takes game-API tokens from one bucket in the database (migration 0028), in batches;
+ * `local` = this process's own sliding window only (the behaviour before Phase 6.3a). Anything else (blank included) is a startup error.
+ * With `shared`, a budget that is slow or unreachable never stops a call: it falls back to the local window.
+ */
+export function parseApiBudgetMode(raw: string | undefined): 'shared' | 'local' {
+  if (raw === undefined) return 'shared';
+  const v = raw.trim().toLowerCase();
+  if (v === 'shared' || v === 'local') return v;
+  throw new Error(`AON_API_BUDGET must be shared or local (got "${v.slice(0, 20)}")`);
+}
+
 /** DATABASE_STATEMENT_TIMEOUT_MS: strict (see `@aon/db` env.ts): unset/blank = 30000; 0 = send no startup parameter (for poolers that refuse it); otherwise 1-3600000. */
 export const parseStatementTimeout = parseStatementTimeoutMs;
 
 /** Everything that decides WHAT this instance does, validated together BEFORE any connection is opened. */
-export interface RuntimeMode { interactions: boolean; scheduler: boolean; workers: boolean; migrations: ReturnType<typeof parseMigrationMode> }
+export interface RuntimeMode { interactions: boolean; scheduler: boolean; workers: boolean; migrations: ReturnType<typeof parseMigrationMode>; apiBudget: 'shared' | 'local' }
 export function loadRuntimeMode(env: Record<string, string | undefined>): RuntimeMode {
   const problems: string[] = [];
   const grab = <T>(f: () => T, dflt: T): T => { try { return f(); } catch (e) { problems.push((e as Error).message); return dflt; } };
@@ -40,6 +52,7 @@ export function loadRuntimeMode(env: Record<string, string | undefined>): Runtim
     scheduler: grab(() => parseSchedulerMode(env['AON_SCHEDULER']), true),
     workers: grab(() => parseWorkersMode(env['AON_WORKERS']), true),
     migrations: grab(() => parseMigrationMode(env['AON_MIGRATIONS']), 'auto' as ReturnType<typeof parseMigrationMode>),
+    apiBudget: grab(() => parseApiBudgetMode(env['AON_API_BUDGET']), 'shared' as 'shared' | 'local'),
   };
   if (problems.length) throw new Error(`Invalid configuration:\n - ${problems.join('\n - ')}`);
   return mode;

@@ -30,10 +30,10 @@ describe('F3 / F4 through loadConfig: every problem is reported together, before
 
 describe('F1 / F2 / F9: what this instance does is explicit and validated up front', () => {
   it('defaults keep today\'s behaviour: interactions, scheduler and workers on, migrations auto', () => {
-    expect(loadRuntimeMode({})).toEqual({ interactions: true, scheduler: true, workers: true, migrations: 'auto' });
+    expect(loadRuntimeMode({})).toEqual({ interactions: true, scheduler: true, workers: true, migrations: 'auto', apiBudget: 'shared' });
   });
   it('a secondary instance: everything off, migrations only checked', () => {
-    expect(loadRuntimeMode({ AON_INTERACTIONS: 'off', AON_SCHEDULER: 'off', AON_WORKERS: 'off', AON_MIGRATIONS: 'check' })).toEqual({ interactions: false, scheduler: false, workers: false, migrations: 'check' });
+    expect(loadRuntimeMode({ AON_INTERACTIONS: 'off', AON_SCHEDULER: 'off', AON_WORKERS: 'off', AON_MIGRATIONS: 'check' })).toEqual({ interactions: false, scheduler: false, workers: false, migrations: 'check', apiBudget: 'shared' });
   });
   it('blank or unknown values are errors, never a silent default; all problems are listed together', () => {
     expect(() => parseSchedulerMode('')).toThrow(/AON_SCHEDULER must be on or off/); expect(() => parseWorkersMode('false')).toThrow(/AON_WORKERS must be on or off/);

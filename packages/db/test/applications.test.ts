@@ -32,7 +32,7 @@ describe('migration 0020 is additive', () => {
     const links = (await db.query('SELECT * FROM account_links ORDER BY id')).rows; const global = (await db.query('SELECT * FROM global_links ORDER BY id')).rows;
     const guilds = (await db.query('SELECT guild_id, name, community_type, language, require_staff_approval FROM guilds ORDER BY guild_id')).rows;
 
-    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual(['0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql', '0024_application_work_claims.sql', '0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql', '0027_runtime_roles.sql']);
+    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual(['0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql', '0024_application_work_claims.sql', '0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql', '0027_runtime_roles.sql', '0028_api_budget.sql']);
     expect((await db.query('SELECT * FROM account_links ORDER BY id')).rows).toEqual(links);
     expect((await db.query('SELECT * FROM global_links ORDER BY id')).rows).toEqual(global);
     expect((await db.query('SELECT guild_id, name, community_type, language, require_staff_approval FROM guilds ORDER BY guild_id')).rows).toEqual(guilds);

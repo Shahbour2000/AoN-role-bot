@@ -10,7 +10,7 @@ import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHis
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
   ROLE_KINDS, BUILD_ROLE_KEYS, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
-  getSyncStatus, listAudit, listLinksDetailed, listRoleMappings, listSyncJobs, removeRoleMapping, reviewLink, saveLadder, updateGuildSettings, DEFAULT_LADDER_SEED, type Db,
+  getLastSuccessfulSyncAt, getSyncStatus, listAudit, listLinksDetailed, listRoleMappings, listSyncJobs, removeRoleMapping, reviewLink, saveLadder, updateGuildSettings, DEFAULT_LADDER_SEED, type Db,
   verificationStats, getPanel, savePanelSettings,
   closeLockedAttempt, getOpenLockedAttempt, listReviewQueue, getProfileCardSettings, setProfileCardSettings, listProfileMessages, setProfileMessage, deleteProfileMessage,
   cancelTemplateRun, countLiveAuthorizations, getEmbassyReviewTemplate, REVIEW_LIMITS, REVIEW_PLACEHOLDERS, saveEmbassyReviewTemplate, validateReviewTemplate, countPendingApplications, getEmbassyPanel, getEmbassyCategory, getActiveTemplateRun, getTemplateRun, listAuthorizationsPage, listRunEvents, listRunSteps, listTemplateResources, listTemplateRuns, requeueRevocation, requeueTemplateRun, revokeAllForEmbassy, revokeAuthorization, saveEmbassyPanel, setEmbassyCategory, createEmbassy, deleteEmbassy, getEmbassy, listAuthorizations, listEmbassies, requeueGrant, setEmbassyGeneralRole, updateEmbassy, getApplication, getApprovalSettings, listApplicationEvents, listApplications, reopenApplication, requeueChannel, requeueCompletion, requeueUnconfirmedNotice, setApprovalSettings, type Application,
@@ -258,7 +258,9 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (!mappings.length && !ladder.some((r) => r.discordRoleId)) warnings.push('nothing_configured');
     if ((counts['pending'] ?? 0) > 0) warnings.push('pending_requests');
     const builds = await getBuildRoles(db, a.guildId);
-    return { settings: cfgG && { ...cfgG, syncIntervalHours: cfgG.syncIntervalMinutes / 60 }, links: { active: (counts['verified'] ?? 0) + (counts['admin_linked'] ?? 0), pending: counts['pending'] ?? 0 }, lastJob: jobs[0] ?? null, recentJobs: jobs, recentAudit: audit, warnings, modules: cfgG?.modules ?? null, builds: { configured: BUILD_ROLE_KEYS.filter((k) => builds[k]).length, total: BUILD_ROLE_KEYS.length }, mappingsCount: mappings.filter((m) => !isBuildKind(m.kind) && !isProxyKind(m.kind) && !isIdentityKind(m.kind)).length };
+    // Only when scheduled sync is off does the dashboard need to say since when roles have not been synced.
+    const lastSuccessAt = cfgG && !cfgG.autoSyncEnabled ? await getLastSuccessfulSyncAt(db, a.guildId) : null;
+    return { lastSuccessAt, settings: cfgG && { ...cfgG, syncIntervalHours: cfgG.syncIntervalMinutes / 60 }, links: { active: (counts['verified'] ?? 0) + (counts['admin_linked'] ?? 0), pending: counts['pending'] ?? 0 }, lastJob: jobs[0] ?? null, recentJobs: jobs, recentAudit: audit, warnings, modules: cfgG?.modules ?? null, builds: { configured: BUILD_ROLE_KEYS.filter((k) => builds[k]).length, total: BUILD_ROLE_KEYS.length }, mappingsCount: mappings.filter((m) => !isBuildKind(m.kind) && !isProxyKind(m.kind) && !isIdentityKind(m.kind)).length };
   });
 
   app.get('/api/guilds/:guildId/diagnostics', async (req, reply) => {
@@ -1310,7 +1312,8 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.get('/api/guilds/:guildId/sync/status', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const st = await getSyncStatus(db, a.guildId);
-    return st ? { enabled: st.enabled, intervalHours: st.intervalMinutes / 60, nextSyncAt: st.nextSyncAt, running: st.running, lastSuccess: st.lastSuccess, lastJob: st.lastJob } : fail(reply, 404, 'not_found');
+    const lastSuccessAt = st && !st.enabled ? await getLastSuccessfulSyncAt(db, a.guildId) : null;
+    return st ? { lastSuccessAt, enabled: st.enabled, intervalHours: st.intervalMinutes / 60, nextSyncAt: st.nextSyncAt, running: st.running, lastSuccess: st.lastSuccess, lastJob: st.lastJob } : fail(reply, 404, 'not_found');
   });
   app.get('/api/guilds/:guildId/sync/jobs', async (req, reply) => { const a = await guard(req, reply); if (!a) return; return { jobs: await listSyncJobs(db, a.guildId, 20) }; });
   app.post('/api/guilds/:guildId/sync', async (req, reply) => {

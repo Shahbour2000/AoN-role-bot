@@ -10,6 +10,7 @@ export * from './guild-repo.js';
 export * from './pg.js';
 export * from './env.js';
 export * from './runtime-roles-repo.js';
+export * from './api-budget-repo.js';
 export * from './sessions-repo.js';
 export * from './global-links-repo.js';
 export * from './verification-repo.js';
