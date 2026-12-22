@@ -8,6 +8,8 @@
 **Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (delivered before 6.2; its limitations about the panel guard and startup recovery are superseded by 6.2).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
 Phases 6.3 to 6.5 (Auto-Sync always on with a shared game-API budget, strict per-server isolation audit, Docker and production hardening) are **not started**.
 
+> Phase 6.3 is PREPARED, not deployed: 6.3a shared game-API budget (migration 0028) and 6.3b the dashboard notice while scheduled sync is off (the Auto-Sync toggle stays). Not verified against real Discord, the live game API, Supabase or a real browser.
+
 | Item | Evidence level |
 |---|---|
 | Atomic claims (`FOR UPDATE SKIP LOCKED`), leases, monotonically increasing fences for the review-channel, DM and completion queues | PGlite + real PostgreSQL 16 (UTF-8), concurrent sessions of one test process over a pool |

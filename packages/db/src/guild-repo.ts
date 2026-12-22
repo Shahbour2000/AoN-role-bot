@@ -501,6 +501,16 @@ export async function getSyncStatus(db: Db, guildId: string): Promise<SyncStatus
   return { enabled: g.autoSyncEnabled, intervalMinutes: g.syncIntervalMinutes, nextSyncAt: g.nextSyncAt, running: jobs.some((j) => j.status === 'running' || j.status === 'queued'),
     lastSuccess: jobs.find((j) => j.status === 'succeeded') ?? null, lastJob: jobs.find((j) => j.status !== 'running' && j.status !== 'queued') ?? jobs[0] ?? null };
 }
+/**
+ * When the server's roles were last synced successfully as a whole (a scheduled run or a manual "sync all"; single-member syncs do not count), or null when
+ * there is no such job on record. Read from `sync_jobs`, over the WHOLE history (unlike `getSyncStatus`, which only looks at the newest 50 jobs).
+ */
+export async function getLastSuccessfulSyncAt(db: Db, guildId: string): Promise<Date | null> {
+  const { rows } = await db.query<{ at: Date | string | null }>(
+    `SELECT max(COALESCE(finished_at, created_at)) AS at FROM sync_jobs WHERE guild_id=$1 AND kind IN ('all','scheduled') AND status='succeeded'`, [guildId]);
+  const at = rows[0]?.at;
+  return at ? (at instanceof Date ? at : new Date(at)) : null;
+}
 export async function listPendingLinks(db: Db, guildId: string, limit = 25): Promise<{ discordUserId: string; playerId: string; username: string | null; conflict: boolean }[]> {
   const { rows } = await db.query<{ discord_user_id: string; player_id: string; player_username: string | null; conflict: boolean }>(
     `SELECT discord_user_id, player_id, player_username, conflict FROM account_links WHERE guild_id=$1 AND status='pending' ORDER BY requested_at LIMIT $2`, [guildId, limit]);

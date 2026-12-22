@@ -33,7 +33,7 @@ describe('migrations 0017–0019 (M5c) are additive (0020 applied after them)', 
     const links = (await db.query(`SELECT * FROM account_links ORDER BY id`)).rows; const maps = (await db.query(`SELECT * FROM role_mappings ORDER BY id`)).rows;
 
     const res = await migrate(db as never, MIGRATIONS_DIR);
-    expect(res.applied).toEqual(['0017_party_treasurer_council_roles.sql', '0018_nickname_sync.sql', '0019_review_queue_profile_card.sql', '0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql', '0024_application_work_claims.sql', '0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql', '0027_runtime_roles.sql']);
+    expect(res.applied).toEqual(['0017_party_treasurer_council_roles.sql', '0018_nickname_sync.sql', '0019_review_queue_profile_card.sql', '0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql', '0024_application_work_claims.sql', '0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql', '0027_runtime_roles.sql', '0028_api_budget.sql']);
     expect((await db.query(`SELECT * FROM account_links ORDER BY id`)).rows).toEqual(links);
     expect((await db.query(`SELECT * FROM role_mappings ORDER BY id`)).rows).toEqual(maps);
     expect((await db.query<{ guild_id: string; n: string }>(`SELECT guild_id, (SELECT count(*) FROM role_mappings m WHERE m.guild_id=g.guild_id)::text AS n FROM guilds g ORDER BY 1`)).rows).toEqual(before);

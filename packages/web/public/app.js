@@ -271,7 +271,8 @@
     const FIX = { country_not_set: 'setup', rank_roles_unmapped: 'ranks', nothing_configured: 'roles', pending_requests: 'players' };   // where each warning is resolved
     const section = (ic, title) => el('h3', { class: 'sec-title' }, icon(ic), el('span', { text: title }));
     const SHORTCUTS = ['verify', 'roles', 'players', 'sync', 'card', 'diag'];
-    return [section('overview', t('ov_glance')),
+    return [...(d.settings && !d.settings.autoSyncEnabled ? [syncOffNotice(d.lastSuccessAt, `#/g/${g}/sync`)] : []),
+      section('overview', t('ov_glance')),
       el('div', { class: 'stats' },
         stat('link', t('ov_active'), fmtNum(d.links.active), 'ok'),
         stat('players', t('ov_pending'), fmtNum(d.links.pending), d.links.pending ? 'warn' : 'info'),
@@ -1003,6 +1004,16 @@
     if (!rows.length) return el('p', { class: 'reason-empty' }, icon('check'), el('strong', { text: title }), el('span', { class: 'muted', text: t('sy_nothing') }));      // nothing to report: one quiet line, not a heading + "None"
     return el('div', {}, el('h4', { text: title }), el('ul', {}, rows.map(([c, n]) => el('li', { text: `${reasonText(c)} × ${fmtNum(n)}` }))));
   };
+  /**
+   * Shown ONLY while scheduled sync is off for the server: roles are not being synced, and since when (the last successful whole-server sync, from the
+   * sync jobs). The date sits in its own <bdi> so it reads correctly inside right-to-left text.
+   */
+  function syncOffNotice(lastSuccessAt, link) {
+    return el('div', { class: 'callout warn', role: 'note', id: 'sync-off-notice' },
+      el('p', {}, el('strong', { text: t('sy_off_notice') })),
+      el('p', {}, el('span', { text: `${t(lastSuccessAt ? 'sy_off_since' : 'sy_off_never')} ` }), lastSuccessAt ? el('bdi', { text: fmtDate(lastSuccessAt) }) : null),
+      link ? el('p', {}, el('a', { class: 'btn sm', href: link, text: t('sy_off_open') })) : null);
+  }
   async function syncPage(g, container) {
     const holder = el('div'); const jobsHolder = el('div');
     const startBtn = el('button', { class: 'btn primary', type: 'button', text: t('sy_start') }); const cancelBtn = el('button', { class: 'btn danger', type: 'button', text: t('sy_cancel') });
@@ -1019,7 +1030,7 @@
       if (!formReady) { auto.checked = d.enabled; interval.value = String(d.intervalHours); formReady = true; }
       startBtn.disabled = d.running; cancelBtn.disabled = !d.running;
       const c = (last && last.counts) || {}; const det = (last && last.details) || {};
-      holder.replaceChildren(el('div', { class: 'card kv', id: 'sync-status' },
+      holder.replaceChildren(...[d.enabled ? null : syncOffNotice(d.lastSuccessAt)].filter(Boolean), el('div', { class: 'card kv', id: 'sync-status' },
         el('span', { text: t('sy_schedule') }), el('span', { text: d.enabled ? t(`sy_every_${d.intervalHours}`) : t('sy_schedule_off') }),
         el('span', { text: t('sy_last_success') }), el('span', { text: ok ? fmtDate(ok.finishedAt || ok.createdAt) : t('sy_never') }),
         el('span', { text: t('sy_next') }), el('span', { text: d.enabled && d.nextSyncAt ? fmtDate(d.nextSyncAt) : t('sy_next_off') }),

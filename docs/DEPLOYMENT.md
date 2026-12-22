@@ -68,6 +68,7 @@ Names and defaults come from `packages/bot/src/config.ts`, `packages/web/src/con
 | `AON_SCHEDULER` | no | `on` (default) / `off`; anything else is a startup error. `on` = may run scheduled syncs, only while holding the cluster-wide `scheduler` lease |
 | `AON_WORKERS` | no | `on` (default) / `off`; anything else is a startup error. `off` = no background workers on this instance |
 | `SERVER_PORT`, `PORT` | no | HTTP port: the first NON-BLANK of `SERVER_PORT`, `PORT`, else `8080`; a whole number 1 to 65535 (a blank variable counts as unset; an invalid one is a startup error naming the variable) |
+| `AON_API_BUDGET` | no | `shared` (default) / `local`; anything else is a startup error. `shared`: a background heartbeat counts live processes; with two or more, game-API tokens come from one database bucket (10 burst, 45/min, batches of up to 10); if the database is slow or unreachable a call uses the local window. A lone process is unaffected. Scheduled syncs leave 3 slots per minute to interactive callers |
 | `AON_API_BASE_URL` | no | game API (default `https://app.ageofnations.world/api/v1`) |
 | `AON_MEDIA_BASE_URL` | no | base for relative avatar paths (https; an unverified assumption, default `https://app.ageofnations.world`) |
 | `DISCORD_DEV_GUILD_ID` | no | register commands in one guild instead of globally |

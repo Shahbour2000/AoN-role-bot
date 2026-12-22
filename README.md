@@ -78,6 +78,7 @@ Migrations in `packages/db/migrations` are forward-only and checksummed (there i
 | `AON_MIGRATIONS_WAIT_MS` | in `check` mode: how long to wait for a runner (default 120000; whole milliseconds 0 to 3600000, anything else is a startup error) |
 | `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID` | the bot |
 | `APP_BASE_URL`, `DISCORD_CLIENT_SECRET`, `SESSION_SECRET` | dashboard (all three enable it); redirect = `APP_BASE_URL/auth/callback` |
+| `AON_API_BUDGET` | `shared` (default) or `local`: `shared` = while more than one process is alive they take game-API tokens from one bucket in the database (migration 0028); a lone process uses only its local window. `local` = never use the bucket |
 | `AON_API_BASE_URL` | game API (default `https://app.ageofnations.world/api/v1`) |
 | `AON_MEDIA_BASE_URL` | where relative avatar paths live (**unverified assumption**, default `https://app.ageofnations.world`) |
 

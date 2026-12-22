@@ -6,7 +6,8 @@ import {
 import { freshDb } from './helpers.js';
 
 const CH = (n: number) => String(500000 + n);
-const T0 = new Date('2026-11-21T10:00:00Z');
+// Relative to today (whole seconds): the outbox summary only counts the last 30 days by the REAL clock, so a fixed date made this file start failing 30 days after it.
+const T0 = new Date(Math.floor((Date.now() - 86_400_000) / 1000) * 1000);
 const at = (sec: number) => new Date(T0.getTime() + sec * 1000);
 let db: Db;
 /** the claim (id + current fence) of an event that this test claimed just before */

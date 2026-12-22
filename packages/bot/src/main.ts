@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Client, Events, GatewayIntentBits, REST, Routes } from 'discord.js';
-import { AonClient } from '@aon/client';
+import { AonClient, withBudgetClass } from '@aon/client';
+import { createDbBudgetPort, SCHEDULED_RESERVE } from './api-budget-port.js';
 import { createPgDb, describeConnectionLine, expireStaleSyncJobs, prepareSchema } from '@aon/db';
 import { afterScheduledSync, previewOneUser, retryPendingGrants, runEmbassyLifecycle, runTemplateWorkerPass, syncGuild, syncOneUser } from '@aon/sync';
 import { shippedTemplates } from '@aon/core';
@@ -50,7 +51,13 @@ async function main() {
   const schedulerLease = mode.scheduler ? await startRoleLease(db, 'scheduler', { owner: instanceId, mode: 'try', log }) : null;
   for (const l of [interactionsLease, schedulerLease]) if (l) releaseOnFatal.push(() => l.stop());
 
-  const game = new AonClient({ baseUrl: cfg.apiBaseUrl });
+  // The game API allows 60 requests/minute per IP. `shared`: while more than one process is alive they take tokens from ONE bucket in the database (batches of up to
+  // 10); alone, a process uses only its local window, with no extra round trip. Either way scheduled syncs leave a few slots free for interactive callers.
+  const budget = mode.apiBudget === 'shared' ? createDbBudgetPort(db, { instanceId, log }) : null;
+  if (budget) await budget.start();
+  if (budget) releaseOnFatal.push(() => budget.stop());
+  log(`api budget: ${budget ? `shared (${budget.engaged() ? 'engaged: other processes are using it' : 'idle: only this process'})` : 'local (this process only)'}`);
+  const game = new AonClient({ baseUrl: cfg.apiBaseUrl, ...(budget ? { budget, scheduledReserve: SCHEDULED_RESERVE, onBudgetEvent: (m: string) => log(m) } : {}) });
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });   // no privileged intents required
   const discord = new DiscordJsGateway(client);
   const panelPublisher = createDiscordPanelPublisher(client);        // one publisher for the /admin verify-panel command AND the dashboard
@@ -102,7 +109,7 @@ async function main() {
   // Each SCHEDULED synchronization run of a server is also one eligibility check of its ambassadors (the interval is the schedule the administrators configured).
   const lifecycleDeps = { db, game, discord, embassyGateway, log };
   log(`scheduler: ${schedulerLease ? 'enabled (runs only while this instance holds the cluster-wide scheduler lease)' : 'disabled (AON_SCHEDULER=off)'}`);
-  const scheduler = schedulerLease ? startScheduler(db, async (guildId) => { const r = await syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }); await afterScheduledSync(lifecycleDeps, r.ok ? { ok: true, jobId: r.jobId, status: r.status } : { ok: false }, guildId); return r; }, log, 60_000, () => schedulerLease.held()) : NOOP;
+  const scheduler = schedulerLease ? startScheduler(db, (guildId) => withBudgetClass('scheduled', async () => { const r = await syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }); await afterScheduledSync(lifecycleDeps, r.ok ? { ok: true, jobId: r.jobId, status: r.status } : { ok: false }, guildId); return r; }), log, 60_000, () => schedulerLease.held()) : NOOP;
 
   const health = async () => ({ database: await db.ping(), discord: client.isReady(), gameApi: { ...game.http.stats } as Record<string, number | null> });
   const webConfigured = ['APP_BASE_URL', 'DISCORD_CLIENT_SECRET', 'SESSION_SECRET'].every((k) => !!process.env[k]);
@@ -132,7 +139,7 @@ async function main() {
     closeHttp = () => new Promise<void>((r) => { http.close(() => r()); });
   }
 
-  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); applications.stop(); lifecycle.stop(); templates.stop(); registration?.stop(); await interactionsLease?.stop(); await schedulerLease?.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
+  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); applications.stop(); lifecycle.stop(); templates.stop(); registration?.stop(); await budget?.stop(); await interactionsLease?.stop(); await schedulerLease?.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
   process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 }
 main().catch(async (e) => {

@@ -760,3 +760,48 @@ describe('Phase 3: rank names, labels, sidebar', () => {
     await waitFor(() => p.$('#em-card-party'), 'party card'); expect(p.$$('.picker-manual').every((m) => m.hasAttribute('hidden'))).toBe(true);
   });
 });
+
+describe('Phase 6.3b: scheduled sync off is stated plainly, with since when', () => {
+  const job = (c: Ctx, kind: string, status: string, ago: string) => c.db.query(
+    `INSERT INTO sync_jobs (guild_id, kind, status, created_at, finished_at) VALUES ($1,$2,$3, now() - $4::interval, now() - $4::interval)`, [G1, kind, status, ago]);
+  const api = async (c: Ctx, l: Login, path: string) => JSON.parse((await c.app.inject({ method: 'GET', url: `/api/guilds/${G1}/${path}`, headers: { cookie: `aon_session=${l.cookies['aon_session']}` } })).body) as { lastSuccessAt: string | null };
+
+  it('sync page, Arabic RTL: a server that never synced says so', async () => {
+    const { c, l } = await setup(); const p = await openApp(c, l, `#/g/${G1}/sync`);
+    await waitFor(() => p.$('#sync-off-notice'), 'notice');
+    expect(p.doc.documentElement.dir).toBe('rtl');
+    const text = p.$('#sync-off-notice')!.textContent!;
+    expect(text).toContain('الرتب لا تتم مزامنتها'); expect(text).toContain('لا توجد أي مزامنة ناجحة'); expect(p.$('#sync-off-notice bdi')).toBeNull();
+    expect((await api(c, l, 'sync/status')).lastSuccessAt).toBeNull();
+  });
+  it('"since when" is the last successful WHOLE-SERVER sync from sync_jobs: failures and single-member syncs do not count, and old history is still found', async () => {
+    const { c, l } = await setup();
+    await job(c, 'scheduled', 'succeeded', '9 days'); await job(c, 'all', 'succeeded', '3 days'); await job(c, 'user', 'succeeded', '1 minute');
+    for (let i = 0; i < 60; i++) await job(c, 'all', 'failed', `${i + 1} minutes`);        // more than the 50 jobs the status window looks at
+    const want = (await c.db.query<{ at: Date }>(`SELECT finished_at AS at FROM sync_jobs WHERE guild_id=$1 AND kind='all' AND status='succeeded'`, [G1])).rows[0]!.at;
+    for (const path of ['sync/status', 'overview']) expect(new Date((await api(c, l, path)).lastSuccessAt!).getTime(), path).toBe(new Date(want).getTime());
+    const p = await openApp(c, l, `#/g/${G1}/sync`);
+    await waitFor(() => p.$('#sync-off-notice bdi'), 'date');
+    expect(p.$('#sync-off-notice')!.textContent).toContain('آخر مزامنة ناجحة كانت في:'); expect(p.$('#sync-off-notice bdi')!.textContent!.length).toBeGreaterThan(4);
+    click(p, p.$('#lang-toggle'));
+    await waitFor(() => p.doc.documentElement.dir === 'ltr' && p.$('#sync-off-notice')?.textContent?.includes('Roles are not syncing'), 'english');
+    expect(p.$('#sync-off-notice')!.textContent).toContain('Last successful sync:');
+  });
+  it('overview shows the same notice with a link to the sync page', async () => {
+    const { c, l } = await setup(); await job(c, 'all', 'succeeded', '2 hours');
+    const p = await openApp(c, l, `#/g/${G1}`);
+    await waitFor(() => p.$('#sync-off-notice'), 'notice on overview');
+    expect(p.$('#sync-off-notice')!.textContent).toContain('الرتب لا تتم مزامنتها');
+    expect(p.$('#sync-off-notice a')!.getAttribute('href')).toBe(`#/g/${G1}/sync`);
+  });
+  it('when scheduled sync is ON nothing new appears (overview and sync page), and turning it off brings the notice back', async () => {
+    const { c, l } = await setup(); await job(c, 'all', 'succeeded', '2 hours');
+    await c.db.query(`UPDATE guilds SET auto_sync_enabled=true, next_sync_at=now() + interval '1 hour' WHERE guild_id=$1`, [G1]);
+    for (const path of ['sync/status', 'overview']) expect((await api(c, l, path)).lastSuccessAt).toBeNull();
+    const over = await openApp(c, l, `#/g/${G1}`); await waitFor(() => over.$('.stats'), 'overview'); expect(over.$('#sync-off-notice')).toBeNull();
+    const p = await openApp(c, l, `#/g/${G1}/sync`); await waitFor(() => p.$('#sync-status'), 'status'); expect(p.$('#sync-off-notice')).toBeNull();
+    const auto = p.$('#auto-sync') as HTMLInputElement; expect(auto.checked).toBe(true);       // the toggle is unchanged
+    auto.checked = false; click(p, [...p.$$('button')].find((b) => b.textContent === 'حفظ')!);
+    await waitFor(() => p.$('#sync-off-notice'), 'notice after switching off');
+  });
+});
