@@ -88,7 +88,7 @@ describe('execution', () => {
     expect(text.parentId).toBe(id('c_one')); expect(text.overwrites).toEqual([{ targetId: id('r_low'), allow: ['SendMessages'], deny: [] }, { targetId: 'bot', allow: ['ViewChannel'], deny: [] }]); expect(w.gw.channels.get(id('ch_voice'))).toMatchObject({ type: 'voice', parentId: id('c_one') });
     expect(w.gw.roles.get(id('r_high'))?.spec).toMatchObject({ color: 0x123456, permissions: ['ViewChannel'], hoist: false }); expect(w.gw.order).toEqual([[id('r_high'), id('r_low')]]);
     const run = (await w.db.query<{ id: string }>('SELECT id FROM template_runs')).rows[0]!.id; expect(await getTemplateRun(w.db, G, run)).toMatchObject({ status: 'completed', summary: { created: 5, failed: 0 } });
-    expect((await listRunSteps(w.db, run)).every((s) => s.state === 'done')).toBe(true); expect((await listRunEvents(w.db, G, run)).map((e) => e.message)).toEqual(expect.arrayContaining(['started', 'finished']));
+    expect((await listRunSteps(w.db, { id: run, guildId: G })).every((s) => s.state === 'done')).toBe(true); expect((await listRunEvents(w.db, G, run)).map((e) => e.message)).toEqual(expect.arrayContaining(['started', 'finished']));
   });
   it('the gateway offers no delete or edit: the engine cannot remove or alter an existing resource (structural guarantee)', async () => {
     const methods = Object.getOwnPropertyNames(FakeTemplateGateway.prototype).filter((m) => m !== 'constructor'); expect(methods.filter((m) => /delete|remove|edit|rename|update/i.test(m))).toEqual([]);
@@ -133,7 +133,7 @@ describe('partial failure, rate limits, interruption', () => {
   it('a failed step is recorded, its dependants are skipped, independent steps continue; a retry finishes it WITHOUT duplicating what exists', async () => {
     const w = await world(); w.gw.fail.set('Category One', [new GatewayError('missing_permission', 'Missing Permissions')]); const run = await confirmed(w);
     expect(await runNow(w)).toBe('partial'); expect(w.gw.created()).toEqual(['role:Role Alpha', 'role:Role Beta', 'category:Category One']);
-    const steps = await listRunSteps(w.db, run.id); expect(steps.find((s) => s.key === 'c_one')).toMatchObject({ state: 'failed' }); expect(steps.find((s) => s.key === 'ch_text')).toMatchObject({ state: 'skipped' }); expect(await getTemplateRun(w.db, G, run.id)).toMatchObject({ status: 'partial' });
+    const steps = await listRunSteps(w.db, run); expect(steps.find((s) => s.key === 'c_one')).toMatchObject({ state: 'failed' }); expect(steps.find((s) => s.key === 'ch_text')).toMatchObject({ state: 'skipped' }); expect(await getTemplateRun(w.db, G, run.id)).toMatchObject({ status: 'partial' });
     expect(await requeueTemplateRun(w.db, { id: run.id, guildId: G, actor: 'adm', now: T0 })).toEqual({ ok: true }); expect(await runNow(w)).toBe('completed');
     expect(w.gw.created()).toEqual(['role:Role Alpha', 'role:Role Beta', 'category:Category One', 'category:Category One', 'channel:text-one', 'channel:Voice One']);          // the failed category was attempted again; the roles were NOT
     expect([...w.gw.roles.values()].filter((r) => r.name === 'Role Alpha')).toHaveLength(1); expect([...w.gw.channels.values()].filter((c) => c.name === 'Category One')).toHaveLength(1); expect((await listTemplateResources(w.db, G, 'country'))).toHaveLength(5);

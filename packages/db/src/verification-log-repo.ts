@@ -9,7 +9,7 @@
  * The table never holds a verification code, a code hash, a token or any other secret.
  */
 import { buildSearchKey, escapeLike, parseSearchQuery } from '@aon/core';
-import type { Db } from './db.js';
+import type { Db, Scoped } from './db.js';
 import { dbNow } from './clock.js';
 import { getGuildConfig } from './guild-repo.js';
 
@@ -76,9 +76,9 @@ export async function claimDueVerificationEvents(db: Db, a: { now?: Date; limit:
 }
 
 /** Claims ONE specific pending event (used by the dashboard test message so it never leases other events). */
-export async function claimVerificationEventById(db: Db, id: string, a: { now?: Date; leaseMs: number }): Promise<VerificationEvent | null> {
+export async function claimVerificationEventById(db: Db, e: Scoped, a: { now?: Date; leaseMs: number }): Promise<VerificationEvent | null> {
   const t = await dbNow(db, a.now);
-  const { rows } = await db.query<Row>(`UPDATE verification_log_events SET lease_until=$3::timestamptz, last_attempt_at=$2::timestamptz, fence=fence+1 WHERE id=$1 AND status='pending' AND (lease_until IS NULL OR lease_until < $2::timestamptz) RETURNING *`, [id, t.toISOString(), new Date(t.getTime() + a.leaseMs).toISOString()]);
+  const { rows } = await db.query<Row>(`UPDATE verification_log_events SET lease_until=$3::timestamptz, last_attempt_at=$2::timestamptz, fence=fence+1 WHERE id=$1 AND guild_id=$4 AND status='pending' AND (lease_until IS NULL OR lease_until < $2::timestamptz) RETURNING *`, [e.id, t.toISOString(), new Date(t.getTime() + a.leaseMs).toISOString(), e.guildId]);
   return rows[0] ? map(rows[0]) : null;
 }
 /** Lease given to an event for the duration of ONE send (renewed right before the send, see `renewEventLease`). */
@@ -89,35 +89,35 @@ export const EVENT_SEND_LEASE_MS = 60_000;
  * claim and send it while this one still holds the claim. Renewing right before each send gives every event a fresh lease for its own send.
  * false = the event was re-claimed (or is no longer pending): do NOT send it.
  */
-export async function renewEventLease(db: Db, claim: { id: string; fence: number }, a: { leaseMs: number; now?: Date }): Promise<boolean> {
+export async function renewEventLease(db: Db, claim: EventClaim, a: { leaseMs: number; now?: Date }): Promise<boolean> {
   const t = await dbNow(db, a.now);
-  return (await db.query(`UPDATE verification_log_events SET lease_until=$3::timestamptz + ($4::bigint * interval '1 millisecond') WHERE id=$1 AND status='pending' AND fence=$2 RETURNING id`, [claim.id, claim.fence, t.toISOString(), a.leaseMs])).rows.length > 0;
+  return (await db.query(`UPDATE verification_log_events SET lease_until=$3::timestamptz + ($4::bigint * interval '1 millisecond') WHERE id=$1 AND guild_id=$5 AND status='pending' AND fence=$2 RETURNING id`, [claim.id, claim.fence, t.toISOString(), a.leaseMs, claim.guildId])).rows.length > 0;
 }
 /** Every result write below is FENCED: it only applies while `claim.fence` is still the row's fence (nobody re-claimed it). false = this worker lost the event. */
-export interface EventClaim { id: string; fence: number }
+export interface EventClaim { id: string; guildId: string; fence: number }
 export async function markEventSent(db: Db, claim: EventClaim, a: { channelId: string; messageId: string; now?: Date }): Promise<boolean> {
   const t = await dbNow(db, a.now);
-  const { rows } = await db.query(`UPDATE verification_log_events SET status='sent', attempts=attempts+1, sent_at=$2::timestamptz, channel_id=$3, message_id=$4, lease_until=NULL, last_error=NULL WHERE id=$1 AND status='pending' AND fence=$5 RETURNING id`, [claim.id, t.toISOString(), a.channelId, a.messageId, claim.fence]);
+  const { rows } = await db.query(`UPDATE verification_log_events SET status='sent', attempts=attempts+1, sent_at=$2::timestamptz, channel_id=$3, message_id=$4, lease_until=NULL, last_error=NULL WHERE id=$1 AND status='pending' AND fence=$5 AND guild_id=$6 RETURNING id`, [claim.id, t.toISOString(), a.channelId, a.messageId, claim.fence, claim.guildId]);
   return rows.length === 1;
 }
 /** Transient failure: stays pending, due again at `nextAttemptAt`. */
 export async function markEventRetry(db: Db, claim: EventClaim, a: { error: string; nextAttemptAt: Date }): Promise<boolean> {
-  const { rows } = await db.query(`UPDATE verification_log_events SET attempts=attempts+1, next_attempt_at=$2::timestamptz, last_error=$3, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$4 RETURNING id`, [claim.id, a.nextAttemptAt.toISOString(), a.error.slice(0, 200), claim.fence]);
+  const { rows } = await db.query(`UPDATE verification_log_events SET attempts=attempts+1, next_attempt_at=$2::timestamptz, last_error=$3, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$4 AND guild_id=$5 RETURNING id`, [claim.id, a.nextAttemptAt.toISOString(), a.error.slice(0, 200), claim.fence, claim.guildId]);
   return rows.length === 1;
 }
 export async function markEventFailed(db: Db, claim: EventClaim, error: string): Promise<boolean> {
-  const { rows } = await db.query(`UPDATE verification_log_events SET status='failed', attempts=attempts+1, last_error=$2, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$3 RETURNING id`, [claim.id, error.slice(0, 200), claim.fence]);
+  const { rows } = await db.query(`UPDATE verification_log_events SET status='failed', attempts=attempts+1, last_error=$2, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$3 AND guild_id=$4 RETURNING id`, [claim.id, error.slice(0, 200), claim.fence, claim.guildId]);
   return rows.length === 1;
 }
 export async function markEventSkipped(db: Db, claim: EventClaim, reason: string): Promise<boolean> {
-  const { rows } = await db.query(`UPDATE verification_log_events SET status='skipped', last_error=$2, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$3 RETURNING id`, [claim.id, reason.slice(0, 200), claim.fence]);
+  const { rows } = await db.query(`UPDATE verification_log_events SET status='skipped', last_error=$2, lease_until=NULL WHERE id=$1 AND status='pending' AND fence=$3 AND guild_id=$4 RETURNING id`, [claim.id, reason.slice(0, 200), claim.fence, claim.guildId]);
   return rows.length === 1;
 }
 /** Hands claimed-but-unsent events back (lease released, no attempt counted) so a later tick can pick them up. */
 export async function releaseEvents(db: Db, claims: EventClaim[], nextAttemptAt: Date): Promise<void> {
   if (!claims.length) return;
   // fenced per event: an event that was re-claimed by a newer worker keeps ITS lease
-  await db.query(`UPDATE verification_log_events e SET lease_until=NULL, next_attempt_at=GREATEST(e.next_attempt_at,$3::timestamptz) FROM unnest($1::uuid[], $2::bigint[]) AS c(id, fence) WHERE e.id = c.id AND e.fence = c.fence AND e.status='pending'`, [claims.map((c) => c.id), claims.map((c) => c.fence), nextAttemptAt.toISOString()]);
+  await db.query(`UPDATE verification_log_events e SET lease_until=NULL, next_attempt_at=GREATEST(e.next_attempt_at,$3::timestamptz) FROM unnest($1::uuid[], $2::bigint[], $4::text[]) AS c(id, fence, guild) WHERE e.id = c.id AND e.guild_id = c.guild AND e.fence = c.fence AND e.status='pending'`, [claims.map((c) => c.id), claims.map((c) => c.fence), nextAttemptAt.toISOString(), claims.map((c) => c.guildId)]);
 }
 /** Delays every other pending event of one server (a rate limit applies to the channel, not to one message). Other servers are untouched. */
 export async function delayGuildEvents(db: Db, guildId: string, until: Date, nowIn?: Date): Promise<void> {
@@ -129,8 +129,8 @@ export async function requeueFailedEvents(db: Db, a: { guildId: string; now: Dat
   const { rows } = await db.query(`UPDATE verification_log_events SET status='pending', attempts=0, next_attempt_at=$2::timestamptz, lease_until=NULL, last_error=NULL WHERE guild_id=$1 AND status='failed' AND kind <> 'test' AND created_at >= $3::timestamptz RETURNING id`, [a.guildId, a.now.toISOString(), new Date(a.now.getTime() - a.sinceMs).toISOString()]);
   return rows.length;
 }
-export async function getVerificationEvent(db: Db, id: string): Promise<VerificationEvent | null> {
-  const r = (await db.query<Row>('SELECT * FROM verification_log_events WHERE id=$1', [id])).rows[0]; return r ? map(r) : null;
+export async function getVerificationEvent(db: Db, e: Scoped): Promise<VerificationEvent | null> {
+  const r = (await db.query<Row>('SELECT * FROM verification_log_events WHERE id=$1 AND guild_id=$2', [e.id, e.guildId])).rows[0]; return r ? map(r) : null;
 }
 export interface OutboxSummary { pending: number; sent: number; failed: number; skipped: number; oldestPendingAt: Date | null; lastError: string | null; lastErrorAt: Date | null; lastSentAt: Date | null }
 /** Counts for the dashboard card (this server only). `now` exists for tests: omit it and the database clock decides. */

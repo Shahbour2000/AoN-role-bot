@@ -67,20 +67,20 @@ describe('the embassy ticket: MANUAL approval only', () => {
   it('the database itself refuses an automatic ("system") approval or authorization of an embassy', async () => {
     const w = await world(); const r = await ask(w); if (r.status !== 'created') throw new Error(r.status);
     await expect(decideApplication(w.db, { id: r.application.id, guildId: G, decision: 'approved', reviewerId: 'system', reason: 'automatic' })).rejects.toThrow(/reviewer, never automatically/);
-    expect((await getApplication(w.db, r.application.id))?.status).toBe('pending');
+    expect((await getApplication(w.db, r.application.id, r.application.guildId))?.status).toBe('pending');
     const e = await ensureEmbassyResources(w.deps, { guildId: G, countryId: 'pl', actor: 'a' }); if (e.status !== 'ready') throw new Error(e.status);
     await expect(authorizeAmbassador(w.db, { guildId: G, embassyId: e.embassy.id, discordUserId: USER, playerId: PLAYER, countryId: 'pl', office: 'president', applicationId: null, decidedBy: 'system' })).rejects.toThrow(/never an automatic/);
   });
   it('the ticket gets a private review channel (embassy-0001): the applicant and the reviewer roles only', async () => {
     const w = await world(); const review = new FakeReview(); w.deps.reviewGateway = review; const r = await ask(w); if (r.status !== 'created') throw new Error(r.status);
     const sum = await reconcileApplications({ db: w.db, gateway: review, now: NOW }); expect(sum.channelsCreated).toBe(1);
-    const [chan] = [...review.channels.values()]; expect(chan!.spec.name).toBe('embassy-0001'); expect(chan!.spec.allowUserIds).toEqual([USER]); expect(chan!.spec.allowRoleIds).toEqual(['role-admin']); expect((await getApplication(w.db, r.application.id))?.channelState).toBe('open');
+    const [chan] = [...review.channels.values()]; expect(chan!.spec.name).toBe('embassy-0001'); expect(chan!.spec.allowUserIds).toEqual([USER]); expect(chan!.spec.allowRoleIds).toEqual(['role-admin']); expect((await getApplication(w.db, r.application.id, r.application.guildId))?.channelState).toBe('open');
   });
   it('a completion for an application nobody approved (or approved by "system" in old data) never authorizes', async () => {
     const w = await world(); const r = await ask(w); if (r.status !== 'created') throw new Error(r.status);
     expect(await completeEmbassyApplication(w.deps, r.application)).toMatchObject({ ok: false, permanent: true });
     await w.db.query(`ALTER TABLE applications DISABLE TRIGGER applications_embassy_manual`); await w.db.query(`UPDATE applications SET status='approved', decided_by='system', decided_at=now() WHERE id=$1`, [r.application.id]); await w.db.query(`ALTER TABLE applications ENABLE TRIGGER applications_embassy_manual`);
-    expect(await completeEmbassyApplication(w.deps, (await getApplication(w.db, r.application.id))!)).toEqual({ ok: false, error: 'no_human_reviewer', permanent: true }); expect(await listAuthorizations(w.db, G)).toHaveLength(0); expect(held(w)).toEqual([]);
+    expect(await completeEmbassyApplication(w.deps, (await getApplication(w.db, r.application.id, r.application.guildId))!)).toEqual({ ok: false, error: 'no_human_reviewer', permanent: true }); expect(await listAuthorizations(w.db, G)).toHaveLength(0); expect(held(w)).toEqual([]);
   });
 });
 
@@ -130,9 +130,9 @@ describe('embassy resources after approval', () => {
   it('Discord failures while creating are retried safely: no duplicates, the registry converges', async () => {
     const w = await world(); w.gw.failCreateRole = 1; const first = await approveAndComplete(w); expect(first.completion).toMatchObject({ ok: false }); expect(first.authorization).toBeNull();
     expect(await getEmbassyByCountry(w.db, G, 'pl')).toMatchObject({ health: 'provisioning', roleId: null, channelId: null });
-    const app = (await listApplications(w.db, G, { type: 'embassy' }))[0]!; w.gw.failCreateChannel = 1; expect((await completeEmbassyApplication(w.deps, (await getApplication(w.db, app.id))!)).ok).toBe(false);
+    const app = (await listApplications(w.db, G, { type: 'embassy' }))[0]!; w.gw.failCreateChannel = 1; expect((await completeEmbassyApplication(w.deps, (await getApplication(w.db, app.id, app.guildId))!)).ok).toBe(false);
     expect(await getEmbassyByCountry(w.db, G, 'pl')).toMatchObject({ health: 'provisioning', roleOrigin: 'created', channelId: null });
-    expect(await completeEmbassyApplication(w.deps, (await getApplication(w.db, app.id))!)).toEqual({ ok: true });
+    expect(await completeEmbassyApplication(w.deps, (await getApplication(w.db, app.id, app.guildId))!)).toEqual({ ok: true });
     expect([...w.gw.roles.values()].filter((r) => r.name === 'Ambassador | Poland')).toHaveLength(1); expect([...w.gw.channels.values()].filter((c) => c.name === POLAND)).toHaveLength(1); expect(await getEmbassyByCountry(w.db, G, 'pl')).toMatchObject({ health: 'ok' });
   });
   it('the bot lacking permissions to create is a configuration error, not a half-made embassy', async () => {
@@ -154,8 +154,8 @@ describe('manual review', () => {
   const review = (w: W, app: Application, o: { admin?: boolean; reviewer?: string; decision?: 'approved' | 'rejected'; game?: boolean } = {}) =>
     reviewApplication(w.db, { applicationId: app.id, guildId: G, decision: o.decision ?? 'approved', reviewerId: o.reviewer ?? 'rev1', canManageGuild: o.admin ?? true, hasTrustedRole: false, ...(o.game === false ? {} : { context: { game: w.game, embassyGateway: w.gw } }) });
   it('approval records the reviewer, completion grants, and the authorization keeps the application link', async () => {
-    const w = await world(); const app = await open(w); expect((await review(w, app)).ok).toBe(true); expect(await embassyCompleter(w.deps)((await getApplication(w.db, app.id))!)).toEqual({ ok: true });
-    const e = (await getEmbassyByCountry(w.db, G, 'pl'))!; expect(await getLiveAuthorization(w.db, e.id, USER)).toMatchObject({ status: 'active', applicationId: app.id, decidedBy: 'rev1', office: 'president' });
+    const w = await world(); const app = await open(w); expect((await review(w, app)).ok).toBe(true); expect(await embassyCompleter(w.deps)((await getApplication(w.db, app.id, app.guildId))!)).toEqual({ ok: true });
+    const e = (await getEmbassyByCountry(w.db, G, 'pl'))!; expect(await getLiveAuthorization(w.db, e, USER)).toMatchObject({ status: 'active', applicationId: app.id, decidedBy: 'rev1', office: 'president' });
   });
   it('unauthorized reviewers and the applicant cannot decide; concurrent decisions: exactly one wins', async () => {
     const w = await world(); const app = await open(w);
@@ -165,20 +165,20 @@ describe('manual review', () => {
   });
   it('rejection grants and creates nothing, and a rejected application can never be completed', async () => {
     const w = await world(); const app = await open(w); expect((await review(w, app, { decision: 'rejected' })).ok).toBe(true);
-    expect(held(w)).toEqual([]); expect(w.gw.count('create')).toBe(0); expect(await listAuthorizations(w.db, G)).toHaveLength(0); expect(await embassyCompleter(w.deps)((await getApplication(w.db, app.id))!)).toMatchObject({ ok: false, permanent: true });
-    expect(await getApplication(w.db, app.id)).toMatchObject({ status: 'rejected', decidedBy: 'rev1' });
+    expect(held(w)).toEqual([]); expect(w.gw.count('create')).toBe(0); expect(await listAuthorizations(w.db, G)).toHaveLength(0); expect(await embassyCompleter(w.deps)((await getApplication(w.db, app.id, app.guildId))!)).toMatchObject({ ok: false, permanent: true });
+    expect(await getApplication(w.db, app.id, app.guildId)).toMatchObject({ status: 'rejected', decidedBy: 'rev1' });
   });
   it('approval re-checks NOW: office lost, game down, no game, moved country, embassy off, identity changed', async () => {
     const w = await world({ registered: true }); const app = await open(w);
     w.game.set(PLAYER, { office: 'ministerEconomy' }); expect(await review(w, app)).toMatchObject({ ok: false, code: 'NOT_ELIGIBLE' }); w.game.set(PLAYER, { office: 'president' });
     w.game.down = true; expect(await review(w, app)).toMatchObject({ ok: false, code: 'ELIGIBILITY_UNKNOWN' }); w.game.down = false; expect(await review(w, app, { game: false })).toMatchObject({ ok: false, code: 'ELIGIBILITY_UNKNOWN' });
     w.game.set(PLAYER, { country: 'de' }); expect(await review(w, app)).toMatchObject({ ok: false, code: 'NOT_ELIGIBLE' }); w.game.set(PLAYER, { country: 'pl' });
-    await updateEmbassy(w.db, { guildId: G, id: w.registered!.id, status: 'inactive', actor: null }); expect(await review(w, app)).toMatchObject({ ok: false, code: 'EMBASSY_UNAVAILABLE' }); expect((await getApplication(w.db, app.id))?.status).toBe('pending');
+    await updateEmbassy(w.db, { guildId: G, id: w.registered!.id, status: 'inactive', actor: null }); expect(await review(w, app)).toMatchObject({ ok: false, code: 'EMBASSY_UNAVAILABLE' }); expect((await getApplication(w.db, app.id, app.guildId))?.status).toBe('pending');
     await w.db.query(`DELETE FROM global_links WHERE discord_user_id=$1`, [USER]); await w.db.query(`INSERT INTO global_links (discord_user_id, player_id, method) VALUES ($1,'usr_other','company_verified')`, [USER]);
     await updateEmbassy(w.db, { guildId: G, id: w.registered!.id, status: 'active', actor: null }); expect(await review(w, app)).toMatchObject({ ok: false, code: 'IDENTITY_CHANGED' });
   });
   it('completion revalidates: office lost after approval = permanent; game down = retry; nothing granted or created', async () => {
-    const w = await world(); const app = await open(w); await review(w, app); const fresh = async () => (await getApplication(w.db, app.id))!;
+    const w = await world(); const app = await open(w); await review(w, app); const fresh = async () => (await getApplication(w.db, app.id, app.guildId))!;
     w.game.down = true; const down = await completeEmbassyApplication(w.deps, await fresh()); expect(down).toMatchObject({ ok: false, error: expect.stringContaining('eligibility_unknown') }); expect(down).not.toHaveProperty('permanent'); w.game.down = false;
     w.game.set(PLAYER, { office: 'congress' }); expect(await completeEmbassyApplication(w.deps, await fresh())).toEqual({ ok: false, error: 'not_eligible', permanent: true });
     expect(held(w)).toEqual([]); expect(w.gw.count('create')).toBe(0); expect(await listAuthorizations(w.db, G)).toHaveLength(0);

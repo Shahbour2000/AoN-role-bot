@@ -44,7 +44,7 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
 /** Completion of an approved citizenship application: creates the server link and grants the roles (see `finishCitizenship`). */
 export function citizenshipCompleter(deps: BotDeps): Completer {
   return async (app) => {
-    const fresh = await getApplication(deps.db, app.id);                    // never act on a stale copy
+    const fresh = await getApplication(deps.db, app.id, app.guildId);                    // never act on a stale copy
     if (!fresh || fresh.status !== 'approved') return { ok: false, error: 'not_approved' };
     return finishCitizenship({ deps, guildId: fresh.guildId, userId: fresh.applicantDiscordId }, { playerId: fresh.playerId, username: fresh.playerUsername });
   };

@@ -9,7 +9,7 @@
  * COMPLETION (see `bot/src/applications.ts`), which the reconciler re-runs until it succeeds, so a crash can never leave an approved member without roles.
  */
 import { canReview, type ApplicationType } from '@aon/core';
-import { createApplication, decideApplication, getApplication, getApprovalSettings, getGlobalLinkForUser, type Application, type Db } from '@aon/db';
+import { createApplication, decideApplication, getApplication, getApprovalSettings, getUsableGlobalLinkForUser, type Application, type Db } from '@aon/db';
 import { GatewayError, type EmbassyGateway, type ReviewGateway } from './application-ports.js';
 import { embassyPrecondition, type EmbassyGame } from './embassy.js';
 
@@ -51,7 +51,7 @@ export type ApprovalFailure = 'IDENTITY_CHANGED' | 'NOT_ELIGIBLE' | 'ELIGIBILITY
 export interface ApprovalContext { game?: EmbassyGame; embassyGateway?: EmbassyGateway }
 export type ApprovalPrecondition = (db: Db, app: Application, ctx?: ApprovalContext) => Promise<ApprovalFailure | null>;
 const citizenshipPrecondition: ApprovalPrecondition = async (db, app) => {
-  const g = await getGlobalLinkForUser(db, app.applicantDiscordId);
+  const g = await getUsableGlobalLinkForUser(db, app.guildId, app.applicantDiscordId);
   return g && g.playerId === app.playerId ? null : 'IDENTITY_CHANGED';        // unlinked, or relinked to another game account since they applied
 };
 /** Per-type approval preconditions. Embassy (a later phase) adds its own: eligibility is re-checked against live game data before anything is granted. */

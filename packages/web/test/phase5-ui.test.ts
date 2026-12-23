@@ -51,7 +51,7 @@ describe('embassies page (Phase 5 additions)', () => {
   it.each(['en', 'ar'] as const)('shows the category, ticket panel and authorization history cards, readable in both languages, no raw keys or ids (%s)', async (lang) => {
     const { c, l, embassy } = await world();
     const a = (await authorizeAmbassador(c.db, { guildId: G1, embassyId: embassy.id, discordUserId: '300000000000000001', playerId: 'p1', countryId: 'pl', office: 'president', applicationId: null, decidedBy: 'rev1' })).authorization;
-    await revokeAuthorization(c.db, { id: a.id, reason: 'office_lost', by: 'system' });
+    await revokeAuthorization(c.db, { guildId: a.guildId, id: a.id, reason: 'office_lost', by: 'system' });
     const p = await open(c, l, `#/g/${G1}/embassies`, lang);
     await waitFor(() => p.doc.querySelector('#em-category-card') && p.doc.querySelector('#em-panel-channel') && p.doc.querySelector('#em-history tr[data-auth]'), 'cards');
     const text = p.doc.body.textContent ?? ''; expect(text).not.toMatch(RAW_KEY); expect(text).not.toContain(CH.cat); expect(text).not.toContain(CH.panel); expect(text).toContain(lang === 'ar' ? 'تفويضات السفراء' : 'Ambassador authorizations');

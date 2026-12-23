@@ -91,7 +91,7 @@ const discordKind = (t: TemplateResourceType): 'category' | 'text' | 'voice' => 
  * lost its lease, in which case it stops silently ('stale') and whoever holds the run now continues it.
  */
 export async function executeTemplateRun(deps: TemplateDeps, run: TemplateRun): Promise<ExecutionOutcome> {
-  const fenced = { id: run.id, fence: run.fence };
+  const fenced = { id: run.id, guildId: run.guildId, fence: run.fence };
   const ev = (level: 'info' | 'warn' | 'error', msg: string, d: Record<string, unknown> = {}) => addRunEvent(deps.db, run, level, msg, d).catch(() => undefined);
   const alive = async () => { if (!(await renewTemplateLease(deps.db, fenced, { now: await nowOf(deps) }))) throw new StaleLeaseError(); };
   const fail = async (error: string): Promise<ExecutionOutcome> => { await ev('error', error); return (await finishTemplateRun(deps.db, fenced, { status: 'failed', summary: {}, error, now: await nowOf(deps) })) ? 'failed' : 'stale'; };
@@ -104,7 +104,7 @@ export async function executeTemplateRun(deps: TemplateDeps, run: TemplateRun): 
     try { snap = await deps.gateway.snapshot(run.guildId); } catch (e) { return await pauseFor(deps, run, e, 'snapshot'); }
 
     // ---- 1. steps interrupted mid-creation: recognise what they made (evidence only) before looking at conflicts
-    const existingSteps = await listRunSteps(deps.db, run.id);
+    const existingSteps = await listRunSteps(deps.db, run);
     for (const st of existingSteps.filter((x) => x.state === 'creating')) {
       await alive();
       const found = await reconcileCreating(deps, run, st, snap, def);
@@ -119,7 +119,7 @@ export async function executeTemplateRun(deps: TemplateDeps, run: TemplateRun): 
     const confirmedCreate = new Set(run.plan.items.filter((i) => i.action === 'create').map((i) => i.key));
     const confirmedExisting = new Set(run.plan.items.filter((i) => i.action === 'existing').map((i) => i.key));
     if (!existingSteps.length && plan.planHash !== run.planHash) return await fail('plan_drifted: the server changed since the preview; preview and confirm again');
-    const stepState = new Map((await listRunSteps(deps.db, run.id)).map((x) => [x.key, x]));
+    const stepState = new Map((await listRunSteps(deps.db, run)).map((x) => [x.key, x]));
     for (const i of plan.items) {
       const st = stepState.get(i.key); const done = st?.state === 'done';
       if (st?.state === 'conflict') return await fail(`ambiguous_after_interruption: ${i.key}`);
@@ -131,7 +131,7 @@ export async function executeTemplateRun(deps: TemplateDeps, run: TemplateRun): 
     await ev('info', existingSteps.length ? 'resumed' : 'started', { attempt: run.attempts, counts: plan.counts });
 
     // ---- 3. create, in dependency order
-    const steps = new Map((await listRunSteps(deps.db, run.id)).map((s) => [s.key, s])); const ids = new Map<string, string>(); const itemOf = new Map(plan.items.map((i) => [i.key, i]));
+    const steps = new Map((await listRunSteps(deps.db, run)).map((s) => [s.key, s])); const ids = new Map<string, string>(); const itemOf = new Map(plan.items.map((i) => [i.key, i]));
     const roleDef = new Map(def.roles.map((r) => [r.key, r])); const catDef = new Map(def.categories.map((c) => [c.key, c])); const chanDef = new Map(def.channels.map((c) => [c.key, c]));
     let failed = 0, created = 0, untouched = 0, skipped = 0; const createdRoleIds = new Map<string, string>();
     for (const r of order.order) {
@@ -185,7 +185,7 @@ const stepAction = (i: PlanItem): RunStep['action'] => (i.action === 'existing' 
 
 /** After a rate limit / outage: the run waits and then continues by itself, at most 5 times; after that it stops as `partial` for an administrator to look at. */
 async function pauseFor(deps: TemplateDeps, run: TemplateRun, e: unknown, where: string): Promise<ExecutionOutcome> {
-  const now = await nowOf(deps); const fenced = { id: run.id, fence: run.fence };
+  const now = await nowOf(deps); const fenced = { id: run.id, guildId: run.guildId, fence: run.fence };
   if (run.attempts >= 6) { await addRunEvent(deps.db, run, 'error', `giving up after ${run.attempts} attempts (${where})`).catch(() => undefined); return (await finishTemplateRun(deps.db, fenced, { status: 'partial', summary: { stoppedAt: where }, error: errText(e), now })) ? 'partial' : 'stale'; }
   const wait = e instanceof GatewayError && e.retryAfterMs ? e.retryAfterMs : Math.min(60_000 * 2 ** run.attempts, 30 * 60_000);
   if (!(await pauseTemplateRun(deps.db, fenced, { resumeAt: new Date(now.getTime() + wait), error: errText(e) }))) return 'stale';
@@ -210,7 +210,7 @@ async function reconcileCreating(deps: TemplateDeps, run: TemplateRun, st: RunSt
   const cands = r.type === 'role'
     ? snap.roles.filter((x) => same(x.name) && !x.managed && x.id !== snap.everyoneRoleId && !trackedIds.has(x.id) && madeAfter(x.id)).map((x) => x.id)
     : snap.channels.filter((c) => c.type === discordKind(r.type) && same(c.name) && !trackedIds.has(c.id) && madeAfter(c.id) && (r.type === 'category' || !parentKey || c.parentId === parentId)).map((c) => c.id);
-  if (cands.length === 1) { const rec = await recordTemplateResource(deps.db, { guildId: run.guildId, kind: run.kind, key: st.key, type: r.type, discordId: cands[0]!, name: r.name, version: run.templateVersion, run: { id: run.id, fence: run.fence } }); return rec.ok ? { kind: 'found', id: cands[0]! } : { kind: 'ambiguous' }; }
+  if (cands.length === 1) { const rec = await recordTemplateResource(deps.db, { guildId: run.guildId, kind: run.kind, key: st.key, type: r.type, discordId: cands[0]!, name: r.name, version: run.templateVersion, run: { id: run.id, guildId: run.guildId, fence: run.fence } }); return rec.ok ? { kind: 'found', id: cands[0]! } : { kind: 'ambiguous' }; }
   return cands.length ? { kind: 'ambiguous' } : { kind: 'none' };
 }
 

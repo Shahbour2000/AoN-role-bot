@@ -32,9 +32,9 @@ const open = async (db: Db, wantsChannel: boolean) => {
   if (!r.ok) throw new Error(r.code); return r.application;
 };
 /** An earlier attempt (another instance) recorded its INTENT with the database clock, called Discord, and went away: its claim is released. */
-const earlierAttempt = async (db: Db, id: string) => {
-  const c = (await claimChannelWorkById(db, id, { owner: 'instance-A' }))!; expect(c).toBeTruthy();
-  await markChannelCreating(db, id, c.fence); await releaseChannelClaim(db, id, c.fence);
+const earlierAttempt = async (db: Db, app: { id: string; guildId: string }) => {
+  const c = (await claimChannelWorkById(db, app, { owner: 'instance-A' }))!; expect(c).toBeTruthy();
+  await markChannelCreating(db, app, c.fence); await releaseChannelClaim(db, app, c.fence);
 };
 const creates = (gw: FakeReview) => gw.calls.filter((c) => c.startsWith('create:'));
 const secondsFromDbNow = async (db: Db, col: string, id: string) =>
@@ -43,9 +43,9 @@ const secondsFromDbNow = async (db: Db, col: string, id: string) =>
 describe.skipIf(!URL_)('Application Engine: database clock (application clock moved, PostgreSQL real)', () => {
   it('SETTLE WINDOW: a fresh intent of an earlier attempt blocks a second channel whatever the application clock says (ahead past the window, far ahead, or behind)', async () => {
     for (const skew of [0, 100_000, 130_000, 10 * MIN, -130_000]) {
-      const { db, gw, deps } = await world(); const app = await open(db, true); await earlierAttempt(db, app.id);
+      const { db, gw, deps } = await world(); const app = await open(db, true); await earlierAttempt(db, app);
       skewClock(skew);
-      expect(await provisionReviewChannel(deps, app.id), `skew ${skew}`).toBe('skipped');
+      expect(await provisionReviewChannel(deps, app), `skew ${skew}`).toBe('skipped');
       expect(creates(gw), `skew ${skew}`).toEqual([]);
       vi.useRealTimers();
     }
@@ -53,10 +53,10 @@ describe.skipIf(!URL_)('Application Engine: database clock (application clock mo
 
   it('SETTLE WINDOW (the other direction): an intent older than the window by the DATABASE clock lets the next attempt create, even when the application clock is far behind or ahead', async () => {
     for (const skew of [-10 * MIN, 10 * MIN, 0]) {
-      const { db, gw, deps } = await world(); const app = await open(db, true); await earlierAttempt(db, app.id);
+      const { db, gw, deps } = await world(); const app = await open(db, true); await earlierAttempt(db, app);
       await db.query(`UPDATE applications SET channel_creating_since = now() - interval '3 minutes' WHERE id=$1`, [app.id]);
       skewClock(skew);
-      expect(await provisionReviewChannel(deps, app.id), `skew ${skew}`).toBe('ok');
+      expect(await provisionReviewChannel(deps, app), `skew ${skew}`).toBe('ok');
       expect(creates(gw), `skew ${skew}`).toHaveLength(1);
       vi.useRealTimers();
     }
@@ -66,7 +66,7 @@ describe.skipIf(!URL_)('Application Engine: database clock (application clock mo
     const { db, gw, deps } = await world(); const app = await open(db, true);
     gw.errors['create'] = [new GatewayError('transient', 'discord 500')];
     skewClock(10 * MIN);
-    expect(await provisionReviewChannel(deps, app.id)).toBe('retry');
+    expect(await provisionReviewChannel(deps, app)).toBe('retry');
     vi.useRealTimers();
     const wait = channelBackoffMs(1) / 1000;
     const next = await secondsFromDbNow(db, 'channel_next_attempt_at', app.id); const upd = await secondsFromDbNow(db, 'updated_at', app.id);

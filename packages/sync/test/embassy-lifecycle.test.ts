@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EMBASSY_LIFECYCLE, decideLifecycle, rolesToRemove } from '@aon/core';
-import { finishSyncJob, startSyncJob, forceLink, getEmbassyByCountry, getEmbassyById, listAuthorizationsPage, requeueRevocation, revokeAllForEmbassy, revokeAuthorization, updateEmbassy } from '@aon/db';
+import { finishSyncJob, startSyncJob, forceLink, getEmbassyByCountry, getEmbassy, listAuthorizationsPage, requeueRevocation, revokeAllForEmbassy, revokeAuthorization, updateEmbassy } from '@aon/db';
 import { afterScheduledSync, applyRevocations, checkGuildAuthorizations, deliverRevocationNotices, ensureEmbassyResources, refreshEmbassyHealth, retryPendingGrants, runEmbassyLifecycle, type LifecycleDeps } from '../src/index.js';
 import { G, NOW, PLAYER, PLAYER2, R, USER, USER2, approveAndComplete, held, world, type W } from './embassy-world.js';
 
@@ -77,7 +77,7 @@ describe('eligibility checks follow the synchronization runs', () => {
 });
 
 describe('revocation', () => {
-  const revoke = async (w: W, who = USER) => { const a = await authOf(w, who, 'pl'); const r = await revokeAuthorization(w.db, { id: a.id, reason: 'office_lost', by: 'system', now: T0 }); if (!r.ok) throw new Error(r.code); return r.authorization; };
+  const revoke = async (w: W, who = USER) => { const a = await authOf(w, who, 'pl'); const r = await revokeAuthorization(w.db, { guildId: G, id: a.id, reason: 'office_lost', by: 'system', now: T0 }); if (!r.ok) throw new Error(r.code); return r.authorization; };
   it('removes the general + country roles and the member\'s channel access, keeps the history, and tells the member', async () => {
     const w = await ambassador(); const e = (await getEmbassyByCountry(w.db, G, 'pl'))!; w.discord.give(G, USER, 'unrelated-role'); await revoke(w);
     expect(await applyRevocations(lc(w))).toEqual({ done: 1, failed: 0 }); expect(held(w)).toEqual(['unrelated-role']); expect(w.gw.access.get(e.channelId!)?.has(USER)).toBe(false);
@@ -112,7 +112,7 @@ describe('revocation', () => {
   });
   it('never touches unrelated roles or other members; revoking twice is harmless; the housekeeping pass never throws', async () => {
     const w = await ambassador(); const e = (await getEmbassyByCountry(w.db, G, 'pl'))!; w.discord.give(G, USER, 'staff'); w.discord.give(G, USER2, e.roleId!, 'other');
-    await revoke(w); expect(await revokeAuthorization(w.db, { id: (await authOf(w)).id, reason: 'admin_revoked', by: 'adm' })).toMatchObject({ ok: false, code: 'ALREADY_REVOKED' });
+    await revoke(w); expect(await revokeAuthorization(w.db, { guildId: G, id: (await authOf(w)).id, reason: 'admin_revoked', by: 'adm' })).toMatchObject({ ok: false, code: 'ALREADY_REVOKED' });
     const r = await runEmbassyLifecycle(lc(w)); expect(r.revocations.done).toBe(1); expect(r.notices).toBe(1); expect(held(w)).toEqual(['staff']); expect(held(w, USER2)).toEqual([e.roleId!, 'other'].sort());
     w.gw.down = true; await expect(runEmbassyLifecycle(lc(w, at(H)))).resolves.toBeDefined();
   });
@@ -122,15 +122,15 @@ describe('revocation', () => {
 describe('deactivation, missing resources, recovery', () => {
   it('deactivating blocks new applications and removes nothing; "revoke all" is a separate explicit action that preserves history', async () => {
     const w = await ambassador(); const e = (await getEmbassyByCountry(w.db, G, 'pl'))!;
-    await updateEmbassy(w.db, { guildId: G, id: e.id, status: 'inactive', actor: 'adm' }); expect(await getEmbassyById(w.db, e.id)).toMatchObject({ status: 'inactive', deactivatedBy: 'adm' }); expect(held(w).length).toBe(2); expect((await authOf(w)).status).toBe('active');
+    await updateEmbassy(w.db, { guildId: G, id: e.id, status: 'inactive', actor: 'adm' }); expect(await getEmbassy(w.db, G, e.id)).toMatchObject({ status: 'inactive', deactivatedBy: 'adm' }); expect(held(w).length).toBe(2); expect((await authOf(w)).status).toBe('active');
     expect(await syncRun(w)).toMatchObject({ eligible: 1 });
     expect(await revokeAllForEmbassy(w.db, { embassyId: e.id, guildId: G, reason: 'embassy_deactivated', by: 'adm', now: T0 })).toHaveLength(1); await applyRevocations(lc(w)); expect(held(w)).toEqual([]); expect(await authOf(w)).toMatchObject({ status: 'revoked', revokedReason: 'embassy_deactivated', revokedBy: 'adm' });
-    await updateEmbassy(w.db, { guildId: G, id: e.id, status: 'active', actor: 'adm' }); expect(await getEmbassyById(w.db, e.id)).toMatchObject({ status: 'active', deactivatedAt: null });
+    await updateEmbassy(w.db, { guildId: G, id: e.id, status: 'active', actor: 'adm' }); expect(await getEmbassy(w.db, G, e.id)).toMatchObject({ status: 'active', deactivatedAt: null });
   });
   it('a deleted role / channel is detected (definite only); a Discord outage is NOT mistaken for it; nothing is recreated behind the administrator\'s back', async () => {
     const w = await ambassador(); const e = (await getEmbassyByCountry(w.db, G, 'pl'))!; w.gw.down = true; const later = at(H);
-    expect(await refreshEmbassyHealth(lc(w, later))).toEqual({ checked: 0, attention: 0 }); expect(await getEmbassyById(w.db, e.id)).toMatchObject({ health: 'ok' }); w.gw.down = false;
-    w.gw.roles.delete(e.roleId!); expect(await refreshEmbassyHealth(lc(w, later))).toEqual({ checked: 1, attention: 1 }); expect(await getEmbassyById(w.db, e.id)).toMatchObject({ health: 'attention', healthProblems: ['role_missing'] });
+    expect(await refreshEmbassyHealth(lc(w, later))).toEqual({ checked: 0, attention: 0 }); expect(await getEmbassy(w.db, G, e.id)).toMatchObject({ health: 'ok' }); w.gw.down = false;
+    w.gw.roles.delete(e.roleId!); expect(await refreshEmbassyHealth(lc(w, later))).toEqual({ checked: 1, attention: 1 }); expect(await getEmbassy(w.db, G, e.id)).toMatchObject({ health: 'attention', healthProblems: ['role_missing'] });
     expect(await ensureEmbassyResources(w.deps, { guildId: G, countryId: 'pl', actor: null })).toMatchObject({ status: 'attention', problems: ['role_missing'] }); expect(w.gw.count('createRole')).toBe(1);
   });
   it('explicit recovery recreates ONLY what is missing, keeps what exists, and re-grants the current ambassadors on the new resources', async () => {

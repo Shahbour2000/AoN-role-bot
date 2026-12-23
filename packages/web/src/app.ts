@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, disallowedEnabledModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
-import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
+import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
   ROLE_KINDS, BUILD_ROLE_KEYS, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
@@ -291,7 +291,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const a = await guard(req, reply); if (!a) return;
     if (!entityLimit(`shape:${a.session.discordUserId}`)) return fail(reply, 429, 'rate_limited');
     if (!deps.game.playerRaw) return fail(reply, 503, 'probe_unavailable');
-    const link = await getGlobalLinkForUser(db, a.session.discordUserId); if (!link) return fail(reply, 409, 'not_linked');
+    const link = await getUsableGlobalLinkForUser(db, a.guildId, a.session.discordUserId); if (!link) return fail(reply, 409, 'not_linked');
     const raw = await deps.game.playerRaw(link.playerId);
     const part = (r: Fetched<unknown>) => r.status === 'ok' ? { status: 'ok' as const, ...describeShape(r.data) } : { status: r.status };
     await audit(db, { guildId: a.guildId, actor: a.session.discordUserId, action: 'diagnostics.api_shape', target: 'player', details: { profile: raw.profile.status, stats: raw.stats.status } });
@@ -547,7 +547,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.get('/api/guilds/:guildId/templates/runs/:runId', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const id = (req.params as { runId: string }).runId; const run = await getTemplateRun(db, a.guildId, id); if (!run) return fail(reply, 404, 'not_found');
-    const [steps, events] = await Promise.all([listRunSteps(db, run.id), listRunEvents(db, a.guildId, run.id)]);
+    const [steps, events] = await Promise.all([listRunSteps(db, run), listRunEvents(db, a.guildId, run.id)]);
     return { run: runView(run), steps: steps.map((s) => ({ key: s.key, type: s.type, action: s.action, state: s.state, error: s.error, attempts: s.attempts })), events };
   });
   app.post('/api/guilds/:guildId/templates/runs/:runId/confirm', async (req, reply) => {

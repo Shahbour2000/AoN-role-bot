@@ -9,8 +9,8 @@ const requireApproval = (db: Db, guildId: string, on = true) => setApprovalSetti
 async function prove(db: Db, guild: string, user: string, player: string) {
   const a = await createAttempt(db, { guildId: guild, discordUserId: user, playerId: player, username: `n-${player}`, now: T0 });
   if (!a.ok) throw new Error(a.code);
-  const g = await beginCheck(db, { attemptId: a.attemptId, discordUserId: user, now: new Date(T0.getTime() + 1000) }); if (!g.ok) throw new Error(g.code);
-  return completeVerification(db, { attemptId: a.attemptId, discordUserId: user, companyId: 'c1', now: new Date(T0.getTime() + 1000) });
+  const g = await beginCheck(db, { attemptId: a.attemptId, guildId: guild, discordUserId: user, now: new Date(T0.getTime() + 1000) }); if (!g.ok) throw new Error(g.code);
+  return completeVerification(db, { attemptId: a.attemptId, guildId: guild, discordUserId: user, companyId: 'c1', now: new Date(T0.getTime() + 1000) });
 }
 const serverLinks = async (db: Db, g: string, u: string) => (await db.query(`SELECT * FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND status IN ('verified','admin_linked')`, [g, u])).rows;
 

@@ -28,7 +28,7 @@ function fakeDiscord(o: { botPerms?: bigint[]; roles?: { id: string; managed?: b
   };
   const client = {
     guilds: { cache: new Map([['G', guild]]), fetch: async () => guild },
-    channels: { fetch: async (id: string) => (id === 'text' ? { isTextBased: () => true, send: async (m: Record<string, unknown>) => { calls.sent.push(m); return { id: 'msg1' }; }, messages: { fetch: async (m: string) => { if (m !== 'msg1') throw api(10008, 404); return {}; } } } : null) },
+    channels: { fetch: async (id: string) => (id === 'text' ? { guildId: 'G', isTextBased: () => true, send: async (m: Record<string, unknown>) => { calls.sent.push(m); return { id: 'msg1' }; }, messages: { fetch: async (m: string) => { if (m !== 'msg1') throw api(10008, 404); return {}; } } } : null) },
     users: { fetch: async (id: string) => { if (id === 'ghost') throw api(10013, 404); return { id, username: 'alice', send: async (m: Record<string, unknown>) => { if (dmError) throw dmError; calls.dms.push(m); } }; } },
   } as unknown as Client;
   return { client, calls, setDmError: (e: unknown) => { dmError = e; } };
@@ -128,7 +128,7 @@ describe('the review message and notices', () => {
   it('a missing review channel is reported as not_found; a message that vanished is "gone", not an error', async () => {
     const { db } = await botSetup(); const g = new DiscordReviewGateway(fakeDiscord().client, db);
     await expect(g.postReviewMessage('G', 'nowhere', data())).rejects.toMatchObject({ kind: 'not_found' });
-    expect(await g.messageExists('text', 'msg1')).toBe(true); expect(await g.messageExists('text', 'other')).toBe(false);
+    expect(await g.messageExists('G', 'text', 'msg1')).toBe(true); expect(await g.messageExists('G', 'text', 'other')).toBe(false);
   });
   it('closed DMs are "blocked", a vanished user too, and anything else is an error the engine retries', async () => {
     const { db } = await botSetup(); const d = fakeDiscord(); const g = new DiscordReviewGateway(d.client, db);
@@ -169,5 +169,18 @@ describe('rendering', () => {
     expect(renderNotice('en', 'G', n('rejected', 'not a **member** `x`'))).toContain('Reason: not a member x');
     expect(renderNotice('en', 'G', n('expired', null))).toContain('expired');
     expect(renderNotice('ar', 'G', n('rejected', 'السبب'))).toContain('رفض');
+  });
+});
+
+describe('the review gateway never touches a channel of another server', () => {
+  it('neither posts into nor reads a message of a channel that belongs elsewhere', async () => {
+    const { db } = await botSetup();
+    const sent: unknown[] = [];
+    const foreign = { guildId: 'OTHER', isTextBased: () => true, send: async (m: unknown) => { sent.push(m); return { id: 'msg1' }; }, messages: { fetch: async () => ({}) } };
+    const client = { channels: { fetch: async () => foreign }, users: { fetch: async () => ({ username: 'x' }) } } as unknown as Client;
+    const gw = new DiscordReviewGateway(client, db);
+    await expect(gw.postReviewMessage('G', 'c1', data())).rejects.toBeInstanceOf(GatewayError);
+    expect(sent).toEqual([]);
+    expect(await (gw.messageExists as (...a: string[]) => Promise<boolean>).call(gw, 'G', 'c1', 'msg1')).toBe(false);
   });
 });

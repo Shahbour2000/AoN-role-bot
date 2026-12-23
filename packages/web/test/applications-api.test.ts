@@ -96,7 +96,7 @@ describe('deciding from the dashboard', () => {
     const admin = await login(c, OWNER, [guildInfo(G1, ADMIN)]); await verified(c, 'u1', 'p-u1'); const a = await apply(c, 'u1');
     const r = await mut(c, admin, 'POST', `/api/guilds/${G1}/applications/${a.id}/decision`, { decision: 'approved', reason: 'welcome' });
     expect(r.statusCode).toBe(200); expect(r.json().application).toMatchObject({ status: 'approved', decidedBy: OWNER, decisionReason: 'welcome' }); expect(kicks).toBe(1);
-    expect(await getApplication(c.db, a.id)).toMatchObject({ status: 'approved', noticeState: 'pending' });
+    expect(await getApplication(c.db, a.id, a.guildId)).toMatchObject({ status: 'approved', noticeState: 'pending' });
   });
   it('a trusted bot-administrator may decide', async () => {
     const { c, mod } = await ctx(); await verified(c, 'u1', 'p-u1'); const a = await apply(c, 'u1');
@@ -105,7 +105,7 @@ describe('deciding from the dashboard', () => {
   it('nobody decides their own request, even an administrator', async () => {
     const { c, admin } = await ctx(); const a = await apply(c, OWNER);
     const r = await mut(c, admin, 'POST', `/api/guilds/${G1}/applications/${a.id}/decision`, { decision: 'approved' });
-    expect(r.statusCode).toBe(409); expect(r.json().error).toBe('self_review'); expect((await getApplication(c.db, a.id))!.status).toBe('pending');
+    expect(r.statusCode).toBe(409); expect(r.json().error).toBe('self_review'); expect((await getApplication(c.db, a.id, a.guildId))!.status).toBe('pending');
   });
   it('a second decision is a conflict that names the first reviewer', async () => {
     const { c, admin, mod } = await ctx(); await verified(c, 'u1', 'p-u1'); const a = await apply(c, 'u1');
@@ -129,13 +129,13 @@ describe('deciding from the dashboard', () => {
     expect((await mut(c, admin, 'POST', `/api/guilds/${G1}/applications/${other.id}/decision`, { decision: 'approved' })).statusCode).toBe(404);
     const mine = await apply(c, 'u1');
     for (const bad of [{ decision: 'maybe' }, { decision: 'approved', reviewerId: 'x' }, { decision: 'approved', reason: 'x'.repeat(501) }, {}]) expect((await mut(c, admin, 'POST', `/api/guilds/${G1}/applications/${mine.id}/decision`, bad)).statusCode).toBe(422);
-    expect((await getApplication(c.db, other.id))!.status).toBe('pending');
+    expect((await getApplication(c.db, other.id, other.guildId))!.status).toBe('pending');
   });
   it('a member without any dashboard access cannot decide', async () => {
     const { c } = await ctx(); await verified(c, 'u1', 'p-u1'); const a = await apply(c, 'u1');
     const nobody = await login(c, '88', [guildInfo(G1, SEND_ONLY)]);                          // no Discord permission and no trusted role
     expect((await mut(c, nobody, 'POST', `/api/guilds/${G1}/applications/${a.id}/decision`, { decision: 'approved' })).statusCode).toBeGreaterThanOrEqual(403);
-    expect((await getApplication(c.db, a.id))!.status).toBe('pending');
+    expect((await getApplication(c.db, a.id, a.guildId))!.status).toBe('pending');
   });
 });
 

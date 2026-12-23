@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Fetched } from '@aon/core';
 import type { HttpStats, PlayerIdentity, ProfileCard, StatsCard } from '@aon/client';
 import { getProfileCardSettings, getProfileMessage,
-  claimLink, ensureGuild, ensureGuildLink, findLinkForUser, forceLink, getGlobalLinkForUser, unlinkGlobalSelf, getGuildConfig, getLadder, listActiveLinks, listPendingLinks, listRoleMappings, reviewLink, unlinkWithRoles,
+  claimLink, ensureGuild, ensureGuildLink, findLinkForUser, forceLink, getGlobalLinkForUser, unlinkGlobalSelf, getGuildConfig, getUsableGlobalLinkForUser, getLadder, listActiveLinks, listPendingLinks, listRoleMappings, reviewLink, unlinkWithRoles,
   getPendingAttemptForUser, audit, type Db, hasAdminRole } from '@aon/db';
 import { publishVerificationPanel, syncGuild, syncOneUser, type DiscordGateway, type PanelPublisher, type GameData, type GuildSyncDeps, type UserSyncResult } from '@aon/sync';
 import { t, type Lang, type MsgKey } from './messages.js';
@@ -81,9 +81,9 @@ export interface BotDeps {
 }
 
 type Pending =
-  | { kind: 'link'; userId: string; playerId: string; username: string | null; expires: number }
-  | { kind: 'unlink'; userId: string; name: string; expires: number }
-  | { kind: 'force'; adminId: string; targetUserId: string; playerId: string; username: string | null; reason: string | undefined; replace: boolean; expires: number };
+  | { kind: 'link'; guildId: string; userId: string; playerId: string; username: string | null; expires: number }
+  | { kind: 'unlink'; guildId: string; userId: string; name: string; expires: number }
+  | { kind: 'force'; guildId: string; adminId: string; targetUserId: string; playerId: string; username: string | null; reason: string | undefined; replace: boolean; expires: number };
 
 const pending = new Map<string, Pending>();
 const cooldowns = new Map<string, number>();
@@ -140,7 +140,7 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       const gl = await getGlobalLinkForUser(deps.db, inv.userId);
       if (!mine && !gl) return inv.reply({ content: t(lang, 'unlink_self_none') });
       const tk = token(); const nm = gl?.username ?? gl?.playerId ?? mine!.username ?? mine!.playerId;
-      pending.set(tk, { kind: 'unlink', userId: inv.userId, name: nm, expires: nowMs + TTL_MS });
+      pending.set(tk, { kind: 'unlink', guildId: inv.guildId, userId: inv.userId, name: nm, expires: nowMs + TTL_MS });
       return inv.reply({ content: t(lang, 'unlink_confirm', { name: esc(nm) }) + (gl ? `\n${t(lang, 'unlink_global_hint')}` : ''), buttons: [{ id: `ul:${tk}`, label: t(lang, 'link_confirm_btn'), primary: true }, { id: `lx:${tk}`, label: t(lang, 'link_cancel_btn') }] });
     }
     case 'profile/profile': {
@@ -197,7 +197,7 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       if (fail || res.status !== 'ok') return inv.reply({ content: fail ?? t(lang, 'api_down') });
       const replace = inv.bool('replace') === true;
       const tk = token();
-      pending.set(tk, { kind: 'force', adminId: inv.userId, targetUserId: target, playerId: res.data.id, username: res.data.username, reason: inv.str('reason'), replace, expires: nowMs + TTL_MS });
+      pending.set(tk, { kind: 'force', guildId: inv.guildId, adminId: inv.userId, targetUserId: target, playerId: res.data.id, username: res.data.username, reason: inv.str('reason'), replace, expires: nowMs + TTL_MS });
       return inv.reply({ content: t(lang, 'force_preview', { user: target, name: res.data.username ?? res.data.id, id: res.data.id, replace: replace ? t(lang, 'force_replace_note') : '' }), buttons: [{ id: `fl:${tk}`, label: t(lang, 'force_btn'), primary: true }, { id: `lx:${tk}`, label: t(lang, 'link_cancel_btn') }] });
     }
     case 'admin/pending': {
@@ -251,7 +251,7 @@ async function handleVerificationButton(deps: BotDeps, inv: ButtonInvocation, ki
   if (!inv.guildId) return inv.update({ content: t(lang, 'guild_only') });
   const ctx = { deps, guildId: inv.guildId, userId: inv.userId, ...(inv.discordNames ? { discordNames: inv.discordNames } : {}) };
   if (kind === 'vt') {                                                  // the public panel button: never edit the panel itself
-    const known = (await getGlobalLinkForUser(deps.db, inv.userId)) ?? (await getPendingAttemptForUser(deps.db, inv.userId, (deps.now ?? (() => new Date()))()));
+    const known = (await getUsableGlobalLinkForUser(deps.db, inv.guildId, inv.userId)) ?? (await getPendingAttemptForUser(deps.db, inv.guildId, inv.userId, (deps.now ?? (() => new Date()))()));
     if (!known && inv.showModal) return inv.showModal({ id: 'vm:open', title: t(lang, 'vt_modal_title'), fieldId: 'username', label: t(lang, 'vt_modal_label'), maxLength: 40 });
     await inv.deferReply?.();
     return (inv.reply ?? inv.update)(await openTicket(ctx, undefined));
@@ -271,7 +271,7 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
   if (kind === 'em') return handleLegacyEmbassyButton(inv, lang);                                  // the retired /embassy command's button: answered, never acted on
   if (kind === 'ap') return handleApplicationButton(deps, inv, lang);          // approve / reject on a review message (authorization is re-checked inside)
   const p = tk ? pending.get(tk) : undefined;
-  if (!inv.guildId || !p || p.expires < nowMs) return inv.update({ content: t(lang, 'link_expired') });
+  if (!inv.guildId || !p || p.guildId !== inv.guildId || p.expires < nowMs) return inv.update({ content: t(lang, 'link_expired') });
 
   const owner = p.kind === 'force' ? p.adminId : p.userId;
   if (owner !== inv.userId) return inv.update({ content: t(lang, 'link_not_yours') }); // button pressed by someone else
@@ -309,7 +309,7 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
     if (!inv.canManageGuild && !(!!inv.guildId && (await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? [])))) return inv.update({ content: t(lang, 'not_admin') }); // re-checked at click time
     pending.delete(tk!);
     const r = await forceLink(deps.db, { guildId: inv.guildId, adminId: p.adminId, discordUserId: p.targetUserId, playerId: p.playerId, username: p.username, replace: p.replace, ...(p.reason ? { reason: p.reason } : {}) });
-    if (!r.ok) return inv.update({ content: t(lang, r.code === 'GLOBAL_CONFLICT' ? 'vt_player_taken' : 'force_conflict') });
+    if (!r.ok) return inv.update({ content: t(lang, r.code === 'GLOBAL_CONFLICT' ? 'force_global_conflict' : 'force_conflict') });
     for (const d of r.displaced) for (const g of d.guilds) await removeGrantedRoles(deps, g.guildId, d.discordUserId, g.managedRoleIds);
     return inv.update({ content: t(lang, 'force_done', { user: p.targetUserId, name: p.username ?? p.playerId }) });
   }

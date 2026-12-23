@@ -65,7 +65,7 @@ describe('reviewing', () => {
   it('an ordinary member cannot, whatever channel they can see', async () => {
     const w = await pending();
     expect(await review(w, { canManageGuild: false, hasTrustedRole: false })).toEqual({ ok: false, code: 'NOT_AUTHORIZED' });
-    expect((await getApplication(w.db, w.app.id))!.status).toBe('pending');
+    expect((await getApplication(w.db, w.app.id, w.app.guildId))!.status).toBe('pending');
   });
   it('nobody decides their own request, not even an administrator', async () => {
     const w = await pending();
@@ -84,7 +84,7 @@ describe('reviewing', () => {
     const w = await pending();
     await unlinkGlobalSelf(w.db, { discordUserId: 'u1', guildId: 'guildB' });              // the member unlinked their game account meanwhile
     expect(await review(w)).toEqual({ ok: false, code: 'IDENTITY_CHANGED' });
-    expect((await getApplication(w.db, w.app.id))!.status).toBe('pending');
+    expect((await getApplication(w.db, w.app.id, w.app.guildId))!.status).toBe('pending');
     expect((await review(w, { decision: 'rejected' })).ok).toBe(true);
   });
   it('approval is refused when the member re-linked to a DIFFERENT game account', async () => {

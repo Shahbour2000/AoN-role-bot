@@ -388,7 +388,7 @@ export const SYNC_JOB_LEASE_MS = 2 * 60_000;
 /** Grace for a running job that has NO lease (written by pre-6.2 code after the migration): it is recovered when it is older than this. */
 export const SYNC_JOB_LEGACY_GRACE_MS = 30 * 60_000;
 /** Proof of ownership. Required by every worker write, so forgetting it is a compile error. */
-export interface JobLease { readonly jobId: string; readonly owner: string; readonly fence: number }
+export interface JobLease { readonly guildId: string; readonly jobId: string; readonly owner: string; readonly fence: number }
 export type StartJob = ({ ok: true } & JobLease) | { ok: false; code: 'ALREADY_RUNNING' };
 const at = (now?: Date) => (now ? now.toISOString() : null);
 const isUnique = (e: unknown) => (typeof e === 'object' && e !== null && (e as { code?: string }).code === '23505') || /unique|duplicate/i.test(e instanceof Error ? e.message : '');
@@ -404,35 +404,35 @@ export async function startSyncJob(db: Db, a: { guildId: string; kind: 'all' | '
         `INSERT INTO sync_jobs (guild_id, kind, status, requested_by, started_at, lease_owner, lease_expires_at, heartbeat_at, fence)
          VALUES ($1,$2,'running',$3, COALESCE($4::timestamptz, now()), $5, COALESCE($4::timestamptz, now()) + ($6::bigint * interval '1 millisecond'), COALESCE($4::timestamptz, now()), 1) RETURNING id`,
         [a.guildId, a.kind, a.requestedBy, at(a.now), owner, a.leaseMs ?? SYNC_JOB_LEASE_MS]);
-      return { ok: true as const, jobId: rows[0]!.id, owner, fence: 1 };
+      return { ok: true as const, guildId: a.guildId, jobId: rows[0]!.id, owner, fence: 1 };
     });
   } catch (e) {
     if (isUnique(e)) return { ok: false, code: 'ALREADY_RUNNING' };
     throw e;
   }
 }
-const OWNED = `id=$1 AND status='running' AND fence=$2 AND lease_owner=$3`;
+const OWNED = `id=$1 AND status='running' AND fence=$2 AND lease_owner=$3 AND guild_id=$4`;
 /** Heartbeat. false = this worker no longer owns the job (cancelled, recovered after its lease expired, replaced): it must stop. */
 export async function renewSyncJobLease(db: Db, lease: JobLease, o: { leaseMs?: number; now?: Date } = {}): Promise<boolean> {
-  return (await db.query(`UPDATE sync_jobs SET lease_expires_at = COALESCE($4::timestamptz, now()) + ($5::bigint * interval '1 millisecond'), heartbeat_at = COALESCE($4::timestamptz, now()) WHERE ${OWNED} RETURNING id`,
-    [lease.jobId, lease.fence, lease.owner, at(o.now), o.leaseMs ?? SYNC_JOB_LEASE_MS])).rows.length > 0;
+  return (await db.query(`UPDATE sync_jobs SET lease_expires_at = COALESCE($5::timestamptz, now()) + ($6::bigint * interval '1 millisecond'), heartbeat_at = COALESCE($5::timestamptz, now()) WHERE ${OWNED} RETURNING id`,
+    [lease.jobId, lease.fence, lease.owner, lease.guildId, at(o.now), o.leaseMs ?? SYNC_JOB_LEASE_MS])).rows.length > 0;
 }
 /** True while this worker still owns the job (read-only check; the writes below re-check atomically). */
 export async function ownsSyncJob(db: Db, lease: JobLease): Promise<boolean> {
-  return (await db.query(`SELECT 1 FROM sync_jobs WHERE ${OWNED}`, [lease.jobId, lease.fence, lease.owner])).rows.length > 0;
+  return (await db.query(`SELECT 1 FROM sync_jobs WHERE ${OWNED}`, [lease.jobId, lease.fence, lease.owner, lease.guildId])).rows.length > 0;
 }
 /** Progress counters; also renews the lease. false = ownership lost, nothing was written. */
 export async function updateJobProgress(db: Db, lease: JobLease, counts: Record<string, number>, o: { leaseMs?: number; now?: Date } = {}): Promise<boolean> {
-  return (await db.query(`UPDATE sync_jobs SET counts=$4::jsonb, lease_expires_at = COALESCE($5::timestamptz, now()) + ($6::bigint * interval '1 millisecond'), heartbeat_at = COALESCE($5::timestamptz, now()) WHERE ${OWNED} RETURNING id`,
-    [lease.jobId, lease.fence, lease.owner, JSON.stringify(counts), at(o.now), o.leaseMs ?? SYNC_JOB_LEASE_MS])).rows.length > 0;
+  return (await db.query(`UPDATE sync_jobs SET counts=$5::jsonb, lease_expires_at = COALESCE($6::timestamptz, now()) + ($7::bigint * interval '1 millisecond'), heartbeat_at = COALESCE($6::timestamptz, now()) WHERE ${OWNED} RETURNING id`,
+    [lease.jobId, lease.fence, lease.owner, lease.guildId, JSON.stringify(counts), at(o.now), o.leaseMs ?? SYNC_JOB_LEASE_MS])).rows.length > 0;
 }
 export type FinishJob = { ok: true } | { ok: false; code: 'OWNERSHIP_LOST'; current: string | null };
 /** Terminal state. Only the current owner can write it: a lost job is never marked succeeded / failed / cancelled by its old worker. */
 export async function finishSyncJob(db: Db, lease: JobLease, status: 'succeeded' | 'failed' | 'cancelled', counts: Record<string, number>, error?: string, details: Record<string, unknown> = {}, o: { now?: Date } = {}): Promise<FinishJob> {
-  const r = await db.query(`UPDATE sync_jobs SET status=$4, counts=$5::jsonb, error=$6, details=$7::jsonb, finished_at=COALESCE($8::timestamptz, now()), lease_expires_at=NULL WHERE ${OWNED} RETURNING id`,
-    [lease.jobId, lease.fence, lease.owner, status, JSON.stringify(counts), error ?? null, JSON.stringify(details), at(o.now)]);
+  const r = await db.query(`UPDATE sync_jobs SET status=$5, counts=$6::jsonb, error=$7, details=$8::jsonb, finished_at=COALESCE($9::timestamptz, now()), lease_expires_at=NULL WHERE ${OWNED} RETURNING id`,
+    [lease.jobId, lease.fence, lease.owner, lease.guildId, status, JSON.stringify(counts), error ?? null, JSON.stringify(details), at(o.now)]);
   if (r.rows.length > 0) return { ok: true };
-  const cur = (await db.query<{ status: string }>('SELECT status FROM sync_jobs WHERE id=$1', [lease.jobId])).rows[0];
+  const cur = (await db.query<{ status: string }>('SELECT status FROM sync_jobs WHERE id=$1 AND guild_id=$2', [lease.jobId, lease.guildId])).rows[0];
   return { ok: false, code: 'OWNERSHIP_LOST', current: cur?.status ?? null };
 }
 export async function cancelSyncJob(db: Db, guildId: string, actor: string | null): Promise<boolean> {
@@ -441,9 +441,9 @@ export async function cancelSyncJob(db: Db, guildId: string, actor: string | nul
   return rows.length > 0;
 }
 /** Start time of a job (the order key of a synchronization run); null when unknown. */
-export async function getSyncJobStartedAt(db: Db, jobId: string): Promise<Date | null> {
+export async function getSyncJobStartedAt(db: Db, guildId: string, jobId: string): Promise<Date | null> {
   if (!/^[0-9a-f-]{36}$/i.test(jobId)) return null;
-  return (await db.query<{ started_at: Date | null }>('SELECT started_at FROM sync_jobs WHERE id=$1::uuid', [jobId])).rows[0]?.started_at ?? null;
+  return (await db.query<{ started_at: Date | null }>('SELECT started_at FROM sync_jobs WHERE id=$1::uuid AND guild_id=$2', [jobId, guildId])).rows[0]?.started_at ?? null;
 }
 /** True when this job exists as a SUCCEEDED scheduled run of this guild (the only kind of run that may count toward an ambassador streak). */
 export async function isSucceededScheduledRun(db: Db, guildId: string, jobId: string): Promise<boolean> {
@@ -564,7 +564,7 @@ export async function getRetiredRankRoles(db: Db, guildId: string): Promise<stri
 }
 /** Called after a sync that processed EVERY member: roles retired before that job started have now been cleaned. */
 export async function clearRetiredRankRoles(db: Db, guildId: string, jobId: string): Promise<number> {
-  return (await db.query(`DELETE FROM retired_rank_roles WHERE guild_id=$1 AND retired_at <= (SELECT started_at FROM sync_jobs WHERE id=$2) RETURNING 1`, [guildId, jobId])).rows.length;
+  return (await db.query(`DELETE FROM retired_rank_roles WHERE guild_id=$1 AND retired_at <= (SELECT started_at FROM sync_jobs WHERE id=$2 AND guild_id=$1) RETURNING 1`, [guildId, jobId])).rows.length;
 }
 export async function isSyncRunning(db: Db, guildId: string): Promise<boolean> {
   return (await db.query(`SELECT 1 FROM sync_jobs WHERE guild_id=$1 AND status IN ('queued','running')`, [guildId])).rows.length > 0;

@@ -1,6 +1,6 @@
 import { EMBASSY_LIFECYCLE, revocationBackoffMs, type LifecycleDecision, type RevocationReason } from '@aon/core';
 import { audit } from './audit.js';
-import type { Db } from './db.js';
+import type { Db, Scoped } from './db.js';
 import { dbNow } from './clock.js';
 
 /**
@@ -106,7 +106,7 @@ export async function updateEmbassy(db: Db, a: { guildId: string; id: string; ro
       const next = { roleId: a.roleId ?? cur.role_id, channelId: a.channelId ?? cur.channel_id, categoryId: a.categoryId === undefined ? cur.category_id : a.categoryId, status: a.status ?? cur.status };
       const swapped = next.roleId !== cur.role_id || next.channelId !== cur.channel_id;
       if (swapped) {
-        const live = (await t.query('SELECT 1 FROM embassy_authorizations WHERE embassy_id=$1 AND status <> \'revoked\' LIMIT 1', [a.id])).rows.length > 0;
+        const live = (await t.query('SELECT 1 FROM embassy_authorizations WHERE guild_id=$2 AND embassy_id=$1 AND status <> \'revoked\' LIMIT 1', [a.id, a.guildId])).rows.length > 0;
         if (live && cur.health !== 'attention') return { ok: false, code: 'HAS_AUTHORIZATIONS' };
         const g = (await t.query<{ r: string | null }>('SELECT embassy_general_role_id AS r FROM guilds WHERE guild_id=$1', [a.guildId])).rows[0];
         if (g?.r === next.roleId) return { ok: false, code: 'ROLE_IS_GENERAL' };
@@ -120,7 +120,7 @@ export async function updateEmbassy(db: Db, a: { guildId: string; id: string; ro
          WHERE guild_id=$1 AND id=$2 RETURNING *`,
         [a.guildId, a.id, next.roleId, next.channelId, next.categoryId, next.status, origin(cur.role_origin, next.roleId !== cur.role_id), origin(cur.channel_origin, next.channelId !== cur.channel_id), healthy, deactivating, reactivating, a.actor])).rows[0]!;
       let regranted = 0;
-      if (swapped && cur.health === 'attention') regranted = (await t.query(`UPDATE embassy_authorizations SET status='granting', grant_attempts=0, grant_error=NULL, grant_next_attempt_at=NULL, channel_access_granted = CASE WHEN $2::boolean THEN false ELSE channel_access_granted END WHERE embassy_id=$1 AND status='active' RETURNING id`, [a.id, next.channelId !== cur.channel_id])).rows.length;
+      if (swapped && cur.health === 'attention') regranted = (await t.query(`UPDATE embassy_authorizations SET status='granting', grant_attempts=0, grant_error=NULL, grant_next_attempt_at=NULL, channel_access_granted = CASE WHEN $2::boolean THEN false ELSE channel_access_granted END WHERE guild_id=$3 AND embassy_id=$1 AND status='active' RETURNING id`, [a.id, next.channelId !== cur.channel_id, a.guildId])).rows.length;
       await audit(t, { guildId: a.guildId, actor: a.actor, action: 'embassy.updated', target: a.id, details: { before: { roleId: cur.role_id, channelId: cur.channel_id, categoryId: cur.category_id, status: cur.status }, after: next, ...(regranted ? { regranted } : {}) } });
       return { ok: true, embassy: mapE(row) };
     });
@@ -132,14 +132,14 @@ export async function deleteEmbassy(db: Db, a: { guildId: string; id: string; ac
   return db.tx(async (t) => {
     const cur = (await t.query<ERow>('SELECT * FROM embassies WHERE guild_id=$1 AND id=$2 FOR UPDATE', [a.guildId, a.id])).rows[0];
     if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
-    if ((await t.query('SELECT 1 FROM embassy_authorizations WHERE embassy_id=$1 AND status <> \'revoked\' LIMIT 1', [a.id])).rows.length) return { ok: false as const, code: 'HAS_AUTHORIZATIONS' as const };
-    if ((await t.query('SELECT 1 FROM embassy_authorizations WHERE embassy_id=$1 LIMIT 1', [a.id])).rows.length) {
+    if ((await t.query('SELECT 1 FROM embassy_authorizations WHERE guild_id=$2 AND embassy_id=$1 AND status <> \'revoked\' LIMIT 1', [a.id, a.guildId])).rows.length) return { ok: false as const, code: 'HAS_AUTHORIZATIONS' as const };
+    if ((await t.query('SELECT 1 FROM embassy_authorizations WHERE guild_id=$2 AND embassy_id=$1 LIMIT 1', [a.id, a.guildId])).rows.length) {
       // History exists: keep the row (it is referenced) but take it out of service for good.
-      await t.query(`UPDATE embassies SET status='inactive', updated_at=now() WHERE id=$1`, [a.id]);
+      await t.query(`UPDATE embassies SET status='inactive', updated_at=now() WHERE id=$1 AND guild_id=$2`, [a.id, a.guildId]);
       await audit(t, { guildId: a.guildId, actor: a.actor, action: 'embassy.removed', target: a.id, details: { countryId: cur.country_id, archived: true } });
       return { ok: false as const, code: 'HAS_AUTHORIZATIONS' as const };
     }
-    await t.query('DELETE FROM embassies WHERE id=$1', [a.id]);
+    await t.query('DELETE FROM embassies WHERE id=$1 AND guild_id=$2', [a.id, a.guildId]);
     await audit(t, { guildId: a.guildId, actor: a.actor, action: 'embassy.removed', target: a.id, details: { countryId: cur.country_id, roleId: cur.role_id, channelId: cur.channel_id } });
     return { ok: true as const };
   });
@@ -160,11 +160,11 @@ export async function setEmbassyGeneralRole(db: Db, a: { guildId: string; roleId
 
 // ---------------------------------------------------------------- authorizations
 
-export async function getLiveAuthorization(db: Db, embassyId: string, discordUserId: string): Promise<EmbassyAuthorization | null> {
-  const r = (await db.query<ARow>(`SELECT * FROM embassy_authorizations WHERE embassy_id=$1 AND discord_user_id=$2 AND status <> 'revoked'`, [embassyId, discordUserId])).rows[0]; return r ? mapA(r) : null;
+export async function getLiveAuthorization(db: Db, embassy: Scoped, discordUserId: string): Promise<EmbassyAuthorization | null> {
+  const r = (await db.query<ARow>(`SELECT * FROM embassy_authorizations WHERE embassy_id=$1 AND discord_user_id=$2 AND guild_id=$3 AND status <> 'revoked'`, [embassy.id, discordUserId, embassy.guildId])).rows[0]; return r ? mapA(r) : null;
 }
-export async function getAuthorization(db: Db, id: string): Promise<EmbassyAuthorization | null> {
-  const r = (await db.query<ARow>('SELECT * FROM embassy_authorizations WHERE id=$1', [id])).rows[0]; return r ? mapA(r) : null;
+export async function getAuthorization(db: Db, a: Scoped): Promise<EmbassyAuthorization | null> {
+  const r = (await db.query<ARow>('SELECT * FROM embassy_authorizations WHERE id=$1 AND guild_id=$2', [a.id, a.guildId])).rows[0]; return r ? mapA(r) : null;
 }
 export async function listAuthorizations(db: Db, guildId: string, o: { embassyId?: string; includeRevoked?: boolean } = {}): Promise<EmbassyAuthorization[]> {
   return (await db.query<ARow>(
@@ -183,9 +183,10 @@ export async function countLiveAuthorizations(db: Db, guildId: string): Promise<
 export async function authorizeAmbassador(db: Db, a: { guildId: string; embassyId: string; discordUserId: string; playerId: string; countryId: string; office: string; applicationId?: string | null; decidedBy: string; now?: Date }): Promise<{ created: boolean; authorization: EmbassyAuthorization }> {
   const now = await dbNow(db, a.now);
   return db.tx(async (t) => {
-    await t.query('SELECT 1 FROM embassies WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.embassyId, a.guildId]);       // serialises concurrent grants for one embassy
-    const live = (await t.query<ARow>(`SELECT * FROM embassy_authorizations WHERE embassy_id=$1 AND discord_user_id=$2 AND status <> 'revoked' FOR UPDATE`, [a.embassyId, a.discordUserId])).rows[0];
-    if (live) { const r = (await t.query<ARow>('UPDATE embassy_authorizations SET last_verified_at=$2 WHERE id=$1 RETURNING *', [live.id, now])).rows[0]!; return { created: false, authorization: mapA(r) }; }
+    const own = await t.query('SELECT 1 FROM embassies WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.embassyId, a.guildId]);       // serialises concurrent grants for one embassy
+    if (!own.rows.length) throw new Error('embassy does not belong to this server');
+    const live = (await t.query<ARow>(`SELECT * FROM embassy_authorizations WHERE embassy_id=$1 AND discord_user_id=$2 AND guild_id=$3 AND status <> 'revoked' FOR UPDATE`, [a.embassyId, a.discordUserId, a.guildId])).rows[0];
+    if (live) { const r = (await t.query<ARow>('UPDATE embassy_authorizations SET last_verified_at=$2 WHERE id=$1 AND guild_id=$3 RETURNING *', [live.id, now, a.guildId])).rows[0]!; return { created: false, authorization: mapA(r) }; }
     const r = (await t.query<ARow>(
       `INSERT INTO embassy_authorizations (guild_id, embassy_id, discord_user_id, player_id, country_id, office, application_id, decided_by, last_verified_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
       [a.guildId, a.embassyId, a.discordUserId, a.playerId, a.countryId, a.office, a.applicationId ?? null, a.decidedBy, now])).rows[0]!;
@@ -193,16 +194,16 @@ export async function authorizeAmbassador(db: Db, a: { guildId: string; embassyI
     return { created: true, authorization: mapA(r) };
   });
 }
-export async function recordGrant(db: Db, id: string, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date; channelAccess?: boolean; currentOffice?: string }): Promise<void> {
+export async function recordGrant(db: Db, auth: Scoped, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date; channelAccess?: boolean; currentOffice?: string }): Promise<void> {
   const now = await dbNow(db, o.now);
   if (o.ok) {
     // Active = everything Discord-side is done. From here every scheduled synchronization run of the server re-checks the member against the game.
     await db.query(`UPDATE embassy_authorizations SET status='active', granted_at=COALESCE(granted_at,$2), grant_error=NULL, grant_next_attempt_at=NULL,
       channel_access_granted = channel_access_granted OR $3::boolean, current_office=COALESCE($4, current_office, office), ineligible_streak=0, ineligible_since=NULL, unknown_streak=0, last_check_run=NULL
-      WHERE id=$1 AND status='granting'`, [id, now, o.channelAccess ?? true, o.currentOffice ?? null]);
+      WHERE id=$1 AND guild_id=$5 AND status='granting'`, [auth.id, now, o.channelAccess ?? true, o.currentOffice ?? null, auth.guildId]);
     return;
   }
-  await db.query(`UPDATE embassy_authorizations SET grant_attempts=grant_attempts + 1, grant_error=$2, grant_next_attempt_at=$3::timestamptz + (LEAST(grant_attempts + 1, 10) * interval '2 minutes') WHERE id=$1 AND status='granting'`, [id, (o.error ?? 'failed').slice(0, 300), o.permanent ? new Date(now.getTime() + 365 * 86_400_000) : now]);
+  await db.query(`UPDATE embassy_authorizations SET grant_attempts=grant_attempts + 1, grant_error=$2, grant_next_attempt_at=$3::timestamptz + (LEAST(grant_attempts + 1, 10) * interval '2 minutes') WHERE id=$1 AND guild_id=$4 AND status='granting'`, [auth.id, (o.error ?? 'failed').slice(0, 300), o.permanent ? new Date(now.getTime() + 365 * 86_400_000) : now, auth.guildId]);
 }
 /** Authorizations whose Discord effects are not finished (a crash, Discord down, a role the bot could not assign): the worker tries them again. */
 /**
@@ -245,32 +246,32 @@ export async function ensureEmbassyRecord(db: Db, a: { guildId: string; countryI
 }
 
 /** Stores the Discord role the bot made or reused for an embassy. Only fills an EMPTY slot (never overwrites a registered role). Idempotent for the same id. */
-export async function recordEmbassyRole(db: Db, id: string, o: { roleId: string; origin: 'created' | 'adopted'; actor?: string | null; fence?: number }): Promise<{ ok: true; embassy: Embassy } | { ok: false; code: 'NOT_FOUND' | 'ROLE_IN_USE' | 'SLOT_TAKEN' | 'INVALID' | 'STALE' }> {
+export async function recordEmbassyRole(db: Db, e: Scoped, o: { roleId: string; origin: 'created' | 'adopted'; actor?: string | null; fence?: number }): Promise<{ ok: true; embassy: Embassy } | { ok: false; code: 'NOT_FOUND' | 'ROLE_IN_USE' | 'SLOT_TAKEN' | 'INVALID' | 'STALE' }> {
   if (!SNOWFLAKE.test(o.roleId)) return { ok: false, code: 'INVALID' };
   try {
     return await db.tx(async (t) => {
-      const cur = (await t.query<ERow>('SELECT * FROM embassies WHERE id=$1 FOR UPDATE', [id])).rows[0]; if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
+      const cur = (await t.query<ERow>('SELECT * FROM embassies WHERE id=$1 AND guild_id=$2 FOR UPDATE', [e.id, e.guildId])).rows[0]; if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
       if (o.fence !== undefined && Number(cur.provision_fence) !== o.fence) return { ok: false as const, code: 'STALE' as const };       // the lease was taken over: this writer must not record anything
       if (cur.role_id === o.roleId) return { ok: true as const, embassy: mapE(cur) };
       if (cur.role_id) return { ok: false as const, code: 'SLOT_TAKEN' as const };
       const g = (await t.query<{ r: string | null }>('SELECT embassy_general_role_id AS r FROM guilds WHERE guild_id=$1', [cur.guild_id])).rows[0];
       if (g?.r === o.roleId) return { ok: false as const, code: 'ROLE_IN_USE' as const };
-      const row = (await t.query<ERow>('UPDATE embassies SET role_id=$2, role_origin=$3, role_creating_since=NULL, updated_at=now() WHERE id=$1 RETURNING *', [id, o.roleId, o.origin])).rows[0]!;
-      await audit(t, { guildId: cur.guild_id, actor: o.actor ?? null, action: 'embassy.role_recorded', target: id, details: { roleId: o.roleId, origin: o.origin, countryId: cur.country_id } });
+      const row = (await t.query<ERow>('UPDATE embassies SET role_id=$2, role_origin=$3, role_creating_since=NULL, updated_at=now() WHERE id=$1 AND guild_id=$4 RETURNING *', [e.id, o.roleId, o.origin, e.guildId])).rows[0]!;
+      await audit(t, { guildId: cur.guild_id, actor: o.actor ?? null, action: 'embassy.role_recorded', target: e.id, details: { roleId: o.roleId, origin: o.origin, countryId: cur.country_id } });
       return { ok: true as const, embassy: mapE(row) };
     });
   } catch (e) { return uniqueCode(e) ? { ok: false, code: 'ROLE_IN_USE' } : (() => { throw e; })(); }
 }
-export async function recordEmbassyChannel(db: Db, id: string, o: { channelId: string; categoryId: string | null; origin: 'created' | 'adopted'; actor?: string | null; fence?: number }): Promise<{ ok: true; embassy: Embassy } | { ok: false; code: 'NOT_FOUND' | 'CHANNEL_IN_USE' | 'SLOT_TAKEN' | 'INVALID' | 'STALE' }> {
+export async function recordEmbassyChannel(db: Db, e: Scoped, o: { channelId: string; categoryId: string | null; origin: 'created' | 'adopted'; actor?: string | null; fence?: number }): Promise<{ ok: true; embassy: Embassy } | { ok: false; code: 'NOT_FOUND' | 'CHANNEL_IN_USE' | 'SLOT_TAKEN' | 'INVALID' | 'STALE' }> {
   if (!SNOWFLAKE.test(o.channelId) || (o.categoryId && !SNOWFLAKE.test(o.categoryId))) return { ok: false, code: 'INVALID' };
   try {
     return await db.tx(async (t) => {
-      const cur = (await t.query<ERow>('SELECT * FROM embassies WHERE id=$1 FOR UPDATE', [id])).rows[0]; if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
+      const cur = (await t.query<ERow>('SELECT * FROM embassies WHERE id=$1 AND guild_id=$2 FOR UPDATE', [e.id, e.guildId])).rows[0]; if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
       if (o.fence !== undefined && Number(cur.provision_fence) !== o.fence) return { ok: false as const, code: 'STALE' as const };
       if (cur.channel_id === o.channelId) return { ok: true as const, embassy: mapE(cur) };
       if (cur.channel_id) return { ok: false as const, code: 'SLOT_TAKEN' as const };
-      const row = (await t.query<ERow>('UPDATE embassies SET channel_id=$2, category_id=COALESCE($3, category_id), channel_origin=$4, channel_creating_since=NULL, updated_at=now() WHERE id=$1 RETURNING *', [id, o.channelId, o.categoryId, o.origin])).rows[0]!;
-      await audit(t, { guildId: cur.guild_id, actor: o.actor ?? null, action: 'embassy.channel_recorded', target: id, details: { channelId: o.channelId, categoryId: o.categoryId, origin: o.origin, countryId: cur.country_id } });
+      const row = (await t.query<ERow>('UPDATE embassies SET channel_id=$2, category_id=COALESCE($3, category_id), channel_origin=$4, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND guild_id=$5 RETURNING *', [e.id, o.channelId, o.categoryId, o.origin, e.guildId])).rows[0]!;
+      await audit(t, { guildId: cur.guild_id, actor: o.actor ?? null, action: 'embassy.channel_recorded', target: e.id, details: { channelId: o.channelId, categoryId: o.categoryId, origin: o.origin, countryId: cur.country_id } });
       return { ok: true as const, embassy: mapE(row) };
     });
   } catch (e) { return uniqueCode(e) ? { ok: false, code: 'CHANNEL_IN_USE' } : (() => { throw e; })(); }
@@ -280,21 +281,21 @@ export async function recordEmbassyChannel(db: Db, id: string, o: { channelId: s
  * Records what is known about an embassy's resources. `ok` is only possible when both ids exist. `attention` takes only DEFINITE findings (Discord said "not found");
  * the caller never passes a guess made from a Discord outage. An audit row is written only when the health actually changes.
  */
-export async function setEmbassyHealth(db: Db, id: string, o: { health: EmbassyHealth; problems?: string[]; now?: Date; actor?: string | null }): Promise<Embassy | null> {
+export async function setEmbassyHealth(db: Db, e: Scoped, o: { health: EmbassyHealth; problems?: string[]; now?: Date; actor?: string | null }): Promise<Embassy | null> {
   const now = await dbNow(db, o.now);
   return db.tx(async (t) => {
-    const cur = (await t.query<ERow>('SELECT * FROM embassies WHERE id=$1 FOR UPDATE', [id])).rows[0]; if (!cur) return null;
+    const cur = (await t.query<ERow>('SELECT * FROM embassies WHERE id=$1 AND guild_id=$2 FOR UPDATE', [e.id, e.guildId])).rows[0]; if (!cur) return null;
     const health: EmbassyHealth = o.health === 'ok' && (!cur.role_id || !cur.channel_id) ? 'provisioning' : o.health;
     const problems = health === 'ok' ? [] : o.problems ?? (cur.health_problems ?? []);
     const row = (await t.query<ERow>(`UPDATE embassies SET health=$2, health_problems=$3, health_checked_at=$4, provision_error = CASE WHEN $2 = 'ok' THEN NULL ELSE provision_error END,
-      provision_attempts = CASE WHEN $2 = 'ok' THEN 0 ELSE provision_attempts END, updated_at = CASE WHEN health <> $2 THEN $4 ELSE updated_at END WHERE id=$1 RETURNING *`, [id, health, JSON.stringify(problems), now])).rows[0]!;
-    if (cur.health !== health || JSON.stringify(cur.health_problems ?? []) !== JSON.stringify(problems)) await audit(t, { guildId: cur.guild_id, actor: o.actor ?? null, action: 'embassy.health', target: id, details: { from: cur.health, to: health, problems, countryId: cur.country_id } });
+      provision_attempts = CASE WHEN $2 = 'ok' THEN 0 ELSE provision_attempts END, updated_at = CASE WHEN health <> $2 THEN $4 ELSE updated_at END WHERE id=$1 AND guild_id=$5 RETURNING *`, [e.id, health, JSON.stringify(problems), now, e.guildId])).rows[0]!;
+    if (cur.health !== health || JSON.stringify(cur.health_problems ?? []) !== JSON.stringify(problems)) await audit(t, { guildId: cur.guild_id, actor: o.actor ?? null, action: 'embassy.health', target: e.id, details: { from: cur.health, to: health, problems, countryId: cur.country_id } });
     return mapE(row);
   });
 }
-export async function recordProvisionFailure(db: Db, id: string, o: { error: string; now?: Date; retryAfterMs?: number }): Promise<void> {
+export async function recordProvisionFailure(db: Db, e: Scoped, o: { error: string; now?: Date; retryAfterMs?: number }): Promise<void> {
   const now = await dbNow(db, o.now);
-  await db.query(`UPDATE embassies SET provision_attempts=provision_attempts+1, provision_error=$2, provision_next_attempt_at=$3, updated_at=$4 WHERE id=$1`, [id, o.error.slice(0, 300), new Date(now.getTime() + Math.max(o.retryAfterMs ?? 0, 60_000)), now]);
+  await db.query(`UPDATE embassies SET provision_attempts=provision_attempts+1, provision_error=$2, provision_next_attempt_at=$3, updated_at=$4 WHERE id=$1 AND guild_id=$5`, [e.id, o.error.slice(0, 300), new Date(now.getTime() + Math.max(o.retryAfterMs ?? 0, 60_000)), now, e.guildId]);
 }
 /** Active embassies whose resources are due for a health read (never read more often than the interval). */
 export async function listEmbassiesDueForHealth(db: Db, now: Date, limit = 25): Promise<Embassy[]> {
@@ -303,10 +304,6 @@ export async function listEmbassiesDueForHealth(db: Db, now: Date, limit = 25): 
 }
 export async function countEmbassiesNeedingAttention(db: Db, guildId: string): Promise<number> {
   return Number((await db.query<{ n: string }>(`SELECT count(*)::text AS n FROM embassies WHERE guild_id=$1 AND health='attention'`, [guildId])).rows[0]!.n);
-}
-export async function getEmbassyById(db: Db, id: string): Promise<Embassy | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
-  const r = (await db.query<ERow>('SELECT * FROM embassies WHERE id=$1', [id])).rows[0]; return r ? mapE(r) : null;
 }
 /** The embassy channel category of a server (where created channels go). Must be a snowflake; the caller has already checked that it is a category of THIS server. */
 export async function setEmbassyCategory(db: Db, a: { guildId: string; categoryId: string | null; actor: string | null }): Promise<{ ok: true } | { ok: false; code: 'GUILD_NOT_FOUND' | 'INVALID' }> {
@@ -335,21 +332,22 @@ export async function getEmbassyCategory(db: Db, guildId: string): Promise<strin
 export async function claimAuthorizationsForRun(db: Db, o: { guildId: string; runKey: string; /** when the synchronization run STARTED (the order key): a row already counted by a LATER run is not claimed by an older one. Defaults to now. */ runStartedAt?: Date; token: string; now?: Date; limit?: number; leaseMs?: number }): Promise<EmbassyAuthorization[]> {
   const now = await dbNow(db, o.now);
   return (await db.query<ARow>(
-    `UPDATE embassy_authorizations SET lifecycle_claim_token=$4, lifecycle_claim_expires_at=$5 WHERE id IN (
+    `WITH due AS MATERIALIZED (
        SELECT id FROM embassy_authorizations WHERE guild_id=$1 AND status='active' AND last_check_run IS DISTINCT FROM $2 AND (last_check_run_started_at IS NULL OR last_check_run_started_at <= $7) AND (lifecycle_claim_token IS NULL OR lifecycle_claim_expires_at <= $3)
-       ORDER BY created_at LIMIT $6 FOR UPDATE SKIP LOCKED) RETURNING *`,
+       ORDER BY created_at LIMIT $6 FOR UPDATE SKIP LOCKED)
+     UPDATE embassy_authorizations a SET lifecycle_claim_token=$4, lifecycle_claim_expires_at=$5 FROM due WHERE a.id=due.id AND a.guild_id=$1 RETURNING a.*`,
     [o.guildId, o.runKey, now, o.token, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.claimLeaseMs)), o.limit ?? 500, o.runStartedAt ?? now])).rows.map(mapA);
 }
 
 /** Stores the outcome of one run's check (decided by `decideLifecycle`). Never revokes. Refused (false) when the caller's lease token is not the row's current one. */
-export async function recordLifecycleCheck(db: Db, id: string, o: { token: string; runKey: string; runStartedAt?: Date; result: 'eligible' | 'not_eligible' | 'unknown'; reason?: string | null; decision: Exclude<LifecycleDecision, { action: 'revoke' }>; currentOffice?: string | null; now?: Date }): Promise<boolean> {
+export async function recordLifecycleCheck(db: Db, auth: Scoped, o: { token: string; runKey: string; runStartedAt?: Date; result: 'eligible' | 'not_eligible' | 'unknown'; reason?: string | null; decision: Exclude<LifecycleDecision, { action: 'revoke' }>; currentOffice?: string | null; now?: Date }): Promise<boolean> {
   const now = await dbNow(db, o.now); const d = o.decision;
   const r = await db.query<{ id: string }>(
     `UPDATE embassy_authorizations SET lifecycle_checked_at=$2, last_check_result=$3, last_check_reason=$4, ineligible_streak=$5, unknown_streak=$6, last_check_run=$7, last_check_run_started_at=COALESCE($10::timestamptz, $2), lifecycle_claim_token=NULL, lifecycle_claim_expires_at=NULL,
        ineligible_since = CASE WHEN $5 = 0 THEN NULL WHEN ineligible_since IS NULL THEN $2 ELSE ineligible_since END,
        last_verified_at = CASE WHEN $3 = 'eligible' THEN $2 ELSE last_verified_at END, current_office = COALESCE($8, current_office)
-     WHERE id=$1 AND status='active' AND lifecycle_claim_token=$9 RETURNING id`,
-    [id, now, o.result, o.reason ?? null, d.ineligibleStreak, d.unknownStreak, o.runKey, o.currentOffice ?? null, o.token, o.runStartedAt ?? null]);
+     WHERE id=$1 AND guild_id=$11 AND status='active' AND lifecycle_claim_token=$9 RETURNING id`,
+    [auth.id, now, o.result, o.reason ?? null, d.ineligibleStreak, d.unknownStreak, o.runKey, o.currentOffice ?? null, o.token, o.runStartedAt ?? null, auth.guildId]);
   return r.rows.length > 0;
 }
 
@@ -358,17 +356,17 @@ export async function recordLifecycleCheck(db: Db, id: string, o: { token: strin
  * (`revocation_state='pending'`) and the member's notice queued. The row is kept forever as history. Idempotent: revoking a revoked row changes nothing.
  * Nothing is removed from Discord here: the clean-up worker does that, safely, and may be retried.
  */
-export async function revokeAuthorization(db: Db, a: { id: string; guildId?: string; reason: RevocationReason; by: string; state?: Record<string, unknown>; now?: Date; claimToken?: string }): Promise<{ ok: true; authorization: EmbassyAuthorization } | { ok: false; code: 'NOT_FOUND' | 'ALREADY_REVOKED' | 'STALE' }> {
+export async function revokeAuthorization(db: Db, a: { id: string; guildId: string; reason: RevocationReason; by: string; state?: Record<string, unknown>; now?: Date; claimToken?: string }): Promise<{ ok: true; authorization: EmbassyAuthorization } | { ok: false; code: 'NOT_FOUND' | 'ALREADY_REVOKED' | 'STALE' }> {
   const now = await dbNow(db, a.now);
   return db.tx(async (t) => {
-    const cur = (await t.query<ARow>(a.guildId ? 'SELECT * FROM embassy_authorizations WHERE id=$1 AND guild_id=$2 FOR UPDATE' : 'SELECT * FROM embassy_authorizations WHERE id=$1 FOR UPDATE', a.guildId ? [a.id, a.guildId] : [a.id])).rows[0];
+    const cur = (await t.query<ARow>('SELECT * FROM embassy_authorizations WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.id, a.guildId])).rows[0];
     if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
     if (cur.status === 'revoked') return { ok: false as const, code: 'ALREADY_REVOKED' as const };
     if (a.claimToken && cur.lifecycle_claim_token !== a.claimToken) return { ok: false as const, code: 'STALE' as const };          // a worker whose lease was taken over cannot revoke
     const row = (await t.query<ARow>(
       `UPDATE embassy_authorizations SET status='revoked', revoked_at=$2, revoked_reason=$3, revoked_by=$4, revoked_state=$5, revocation_state='pending', revocation_attempts=0, revocation_error=NULL,
-         revocation_next_attempt_at=$2, revocation_notice_state='pending', lifecycle_claim_token=NULL, lifecycle_claim_expires_at=NULL, grant_next_attempt_at=NULL WHERE id=$1 RETURNING *`,
-      [a.id, now, a.reason, a.by, JSON.stringify(a.state ?? {})])).rows[0]!;
+         revocation_next_attempt_at=$2, revocation_notice_state='pending', lifecycle_claim_token=NULL, lifecycle_claim_expires_at=NULL, grant_next_attempt_at=NULL WHERE id=$1 AND guild_id=$6 RETURNING *`,
+      [a.id, now, a.reason, a.by, JSON.stringify(a.state ?? {}), a.guildId])).rows[0]!;
     await audit(t, { guildId: cur.guild_id, actor: a.by === 'system' ? null : a.by, action: 'embassy.revoked', target: cur.discord_user_id, details: { authorizationId: a.id, embassyId: cur.embassy_id, countryId: cur.country_id, reason: a.reason, by: a.by, state: a.state ?? {} } });
     return { ok: true as const, authorization: mapA(row) };
   });
@@ -387,15 +385,15 @@ export async function listPendingRevocations(db: Db, now: Date, limit = 25, leas
       SELECT id FROM embassy_authorizations WHERE revocation_state='pending' AND (revocation_next_attempt_at IS NULL OR revocation_next_attempt_at <= $1) ORDER BY revoked_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING *`,
     [now, limit, new Date(now.getTime() + leaseMs)])).rows.map(mapA);
 }
-export async function recordRevocationResult(db: Db, id: string, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date }): Promise<void> {
+export async function recordRevocationResult(db: Db, auth: Scoped, o: { ok: boolean; error?: string; permanent?: boolean; now?: Date }): Promise<void> {
   const now = await dbNow(db, o.now);
   await db.tx(async (t) => {
-    const r = (await t.query<ARow>(`SELECT * FROM embassy_authorizations WHERE id=$1 AND status='revoked' FOR UPDATE`, [id])).rows[0]; if (!r) return;
-    if (o.ok) { await t.query(`UPDATE embassy_authorizations SET revocation_state='done', revocation_error=NULL, revocation_next_attempt_at=NULL WHERE id=$1`, [id]); return; }
+    const r = (await t.query<ARow>(`SELECT * FROM embassy_authorizations WHERE id=$1 AND guild_id=$2 AND status='revoked' FOR UPDATE`, [auth.id, auth.guildId])).rows[0]; if (!r) return;
+    if (o.ok) { await t.query(`UPDATE embassy_authorizations SET revocation_state='done', revocation_error=NULL, revocation_next_attempt_at=NULL WHERE id=$1 AND guild_id=$2`, [auth.id, auth.guildId]); return; }
     const attempts = r.revocation_attempts + 1; const dead = o.permanent === true || attempts >= EMBASSY_LIFECYCLE.maxRevocationAttempts;
-    await t.query(`UPDATE embassy_authorizations SET revocation_attempts=$2, revocation_error=$3, revocation_state=$4, revocation_next_attempt_at=$5 WHERE id=$1`,
-      [id, attempts, (o.error ?? 'failed').slice(0, 300), dead ? 'failed' : 'pending', new Date(now.getTime() + revocationBackoffMs(attempts))]);
-    if (dead) await audit(t, { guildId: r.guild_id, actor: null, action: 'embassy.revocation_failed', target: r.discord_user_id, details: { authorizationId: id, error: (o.error ?? '').slice(0, 200) } });
+    await t.query(`UPDATE embassy_authorizations SET revocation_attempts=$2, revocation_error=$3, revocation_state=$4, revocation_next_attempt_at=$5 WHERE id=$1 AND guild_id=$6`,
+      [auth.id, attempts, (o.error ?? 'failed').slice(0, 300), dead ? 'failed' : 'pending', new Date(now.getTime() + revocationBackoffMs(attempts)), auth.guildId]);
+    if (dead) await audit(t, { guildId: r.guild_id, actor: null, action: 'embassy.revocation_failed', target: r.discord_user_id, details: { authorizationId: auth.id, error: (o.error ?? '').slice(0, 200) } });
   });
 }
 /** An administrator fixed the cause (hierarchy, permissions) and asks for the Discord clean-up to be tried again. */
@@ -406,8 +404,8 @@ export async function requeueRevocation(db: Db, id: string, guildId: string, act
 export async function listPendingRevocationNotices(db: Db, limit = 25): Promise<EmbassyAuthorization[]> {
   return (await db.query<ARow>(`SELECT * FROM embassy_authorizations WHERE revocation_notice_state='pending' AND status='revoked' ORDER BY revoked_at LIMIT $1`, [limit])).rows.map(mapA);
 }
-export async function recordRevocationNotice(db: Db, id: string, result: 'sent' | 'blocked'): Promise<void> {
-  await db.query(`UPDATE embassy_authorizations SET revocation_notice_state=$2 WHERE id=$1 AND revocation_notice_state='pending'`, [id, result === 'sent' ? 'sent' : 'failed']);
+export async function recordRevocationNotice(db: Db, auth: Scoped, result: 'sent' | 'blocked'): Promise<void> {
+  await db.query(`UPDATE embassy_authorizations SET revocation_notice_state=$2 WHERE id=$1 AND guild_id=$3 AND revocation_notice_state='pending'`, [auth.id, result === 'sent' ? 'sent' : 'failed', auth.guildId]);
 }
 
 /**
@@ -417,7 +415,7 @@ export async function recordRevocationNotice(db: Db, id: string, result: 'sent' 
 export async function requiredEmbassyRoles(db: Db, guildId: string, discordUserId: string, excludeId?: string): Promise<{ authorizationId: string; embassyId: string; roleIds: string[] }[]> {
   const g = (await db.query<{ r: string | null }>('SELECT embassy_general_role_id AS r FROM guilds WHERE guild_id=$1', [guildId])).rows[0]?.r ?? null;
   const rows = (await db.query<{ id: string; embassy_id: string; role_id: string | null }>(
-    `SELECT a.id, a.embassy_id, e.role_id FROM embassy_authorizations a JOIN embassies e ON e.id=a.embassy_id WHERE a.guild_id=$1 AND a.discord_user_id=$2 AND a.status <> 'revoked' AND ($3::uuid IS NULL OR a.id <> $3)`,
+    `SELECT a.id, a.embassy_id, e.role_id FROM embassy_authorizations a JOIN embassies e ON e.id=a.embassy_id AND e.guild_id=a.guild_id WHERE a.guild_id=$1 AND a.discord_user_id=$2 AND a.status <> 'revoked' AND ($3::uuid IS NULL OR a.id <> $3)`,
     [guildId, discordUserId, excludeId ?? null])).rows;
   return rows.map((r) => ({ authorizationId: r.id, embassyId: r.embassy_id, roleIds: [...(g ? [g] : []), ...(r.role_id ? [r.role_id] : [])] }));
 }
@@ -439,33 +437,33 @@ export async function listAuthorizationsPage(db: Db, guildId: string, o: { state
  * gets it; the others see BUSY and retry later (the application's completion is retried by the worker). Every id the holder records carries the token (`fence`): if the lease
  * expires and another process takes over, the first holder's later writes are refused (STALE) and it must stop. A claim never blocks forever: an abandoned lease expires.
  */
-export async function claimEmbassyProvisioning(db: Db, id: string, o: { owner: string; now?: Date; leaseMs?: number }): Promise<{ ok: true; fence: number; embassy: Embassy } | { ok: false; code: 'BUSY' | 'NOT_FOUND' }> {
+export async function claimEmbassyProvisioning(db: Db, e: Scoped, o: { owner: string; now?: Date; leaseMs?: number }): Promise<{ ok: true; fence: number; embassy: Embassy } | { ok: false; code: 'BUSY' | 'NOT_FOUND' }> {
   const now = await dbNow(db, o.now);
-  const r = (await db.query<ERow>(`UPDATE embassies SET provision_owner=$2, provision_lease_expires_at=$3, provision_fence=provision_fence+1 WHERE id=$1 AND (provision_lease_expires_at IS NULL OR provision_lease_expires_at <= $4) RETURNING *`,
-    [id, o.owner, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.provisionLeaseMs)), now])).rows[0];
+  const r = (await db.query<ERow>(`UPDATE embassies SET provision_owner=$2, provision_lease_expires_at=$3, provision_fence=provision_fence+1 WHERE id=$1 AND guild_id=$5 AND (provision_lease_expires_at IS NULL OR provision_lease_expires_at <= $4) RETURNING *`,
+    [e.id, o.owner, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.provisionLeaseMs)), now, e.guildId])).rows[0];
   if (r) return { ok: true, fence: Number(r.provision_fence), embassy: mapE(r) };
-  return (await db.query('SELECT 1 FROM embassies WHERE id=$1', [id])).rows.length ? { ok: false, code: 'BUSY' } : { ok: false, code: 'NOT_FOUND' };
+  return (await db.query('SELECT 1 FROM embassies WHERE id=$1 AND guild_id=$2', [e.id, e.guildId])).rows.length ? { ok: false, code: 'BUSY' } : { ok: false, code: 'NOT_FOUND' };
 }
-export async function renewEmbassyProvisioning(db: Db, id: string, fence: number, o: { now?: Date; leaseMs?: number } = {}): Promise<boolean> {
+export async function renewEmbassyProvisioning(db: Db, e: Scoped, fence: number, o: { now?: Date; leaseMs?: number } = {}): Promise<boolean> {
   const now = await dbNow(db, o.now);
-  return (await db.query(`UPDATE embassies SET provision_lease_expires_at=$3 WHERE id=$1 AND provision_fence=$2 RETURNING id`, [id, fence, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.provisionLeaseMs))])).rows.length > 0;
+  return (await db.query(`UPDATE embassies SET provision_lease_expires_at=$3 WHERE id=$1 AND provision_fence=$2 AND guild_id=$4 RETURNING id`, [e.id, fence, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.provisionLeaseMs)), e.guildId])).rows.length > 0;
 }
-export async function releaseEmbassyProvisioning(db: Db, id: string, fence: number): Promise<void> {
-  await db.query(`UPDATE embassies SET provision_lease_expires_at=NULL, provision_owner=NULL WHERE id=$1 AND provision_fence=$2`, [id, fence]);
+export async function releaseEmbassyProvisioning(db: Db, e: Scoped, fence: number): Promise<void> {
+  await db.query(`UPDATE embassies SET provision_lease_expires_at=NULL, provision_owner=NULL WHERE id=$1 AND provision_fence=$2 AND guild_id=$3`, [e.id, fence, e.guildId]);
 }
 /**
  * Writes the INTENT to create a role / channel, BEFORE the Discord call. If the process dies after Discord answered and before the id was stored, the intent tells the next
  * holder exactly what to look for (see `embassy provisioning` in docs/EMBASSIES.md). Returns false when the lease was lost.
  */
-export async function markEmbassyIntent(db: Db, id: string, fence: number, kind: 'role' | 'channel', nowIn?: Date): Promise<boolean> {
+export async function markEmbassyIntent(db: Db, e: Scoped, fence: number, kind: 'role' | 'channel', nowIn?: Date): Promise<boolean> {
   const now = await dbNow(db, nowIn);
   const col = kind === 'role' ? 'role_creating_since' : 'channel_creating_since';
-  return (await db.query(`UPDATE embassies SET ${col}=$3 WHERE id=$1 AND provision_fence=$2 RETURNING id`, [id, fence, now])).rows.length > 0;
+  return (await db.query(`UPDATE embassies SET ${col}=$3 WHERE id=$1 AND provision_fence=$2 AND guild_id=$4 RETURNING id`, [e.id, fence, now, e.guildId])).rows.length > 0;
 }
 /** After a definite "nothing was created" the intent is withdrawn (e.g. Discord refused the call). */
-export async function clearEmbassyIntent(db: Db, id: string, fence: number, kind: 'role' | 'channel'): Promise<void> {
+export async function clearEmbassyIntent(db: Db, e: Scoped, fence: number, kind: 'role' | 'channel'): Promise<void> {
   const col = kind === 'role' ? 'role_creating_since' : 'channel_creating_since';
-  await db.query(`UPDATE embassies SET ${col}=NULL WHERE id=$1 AND provision_fence=$2`, [id, fence]);
+  await db.query(`UPDATE embassies SET ${col}=NULL WHERE id=$1 AND provision_fence=$2 AND guild_id=$3`, [e.id, fence, e.guildId]);
 }
 /** Every role id registered by an embassy of this server (to tell a candidate that is somebody's registered role from a free one). */
 export async function listRegisteredEmbassyIds(db: Db, guildId: string): Promise<{ roleIds: Set<string>; channelIds: Set<string> }> {

@@ -42,7 +42,7 @@ export interface ReviewGateway {
   /** Throws `GatewayError('not_found')` when the channel is already gone (the service treats that as success). */
   deleteChannel(guildId: string, channelId: string, reason: string): Promise<void>;
   postReviewMessage(guildId: string, channelId: string, data: ReviewMessageData): Promise<{ id: string }>;
-  messageExists(channelId: string, messageId: string): Promise<boolean>;
+  messageExists(guildId: string, channelId: string, messageId: string): Promise<boolean>;
   /** 'blocked' = the member's DMs are closed (normal; not an error). Other trouble throws a `GatewayError`. */
   sendDirectMessage(userId: string, notice: ApplicationNotice): Promise<'sent' | 'blocked'>;
 }

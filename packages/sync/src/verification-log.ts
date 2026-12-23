@@ -111,7 +111,7 @@ export async function sendVerificationLogTest(deps: VerificationLogDeps, a: { gu
   if (!deps.sink) return { ok: false, code: 'sink_unavailable' };
   const queued = await enqueueVerificationEvent(deps.db, { guildId: a.guildId, kind: 'test', discordUserId: a.actor, payload: {}, ...(deps.now ? { now: deps.now() } : {}) });
   if (!queued) return { ok: false, code: 'not_configured' };
-  const ev = await claimVerificationEventById(deps.db, queued.id, { ...(deps.now ? { now: deps.now() } : {}), leaseMs: 60_000 });
+  const ev = await claimVerificationEventById(deps.db, { id: queued.id, guildId: a.guildId }, { ...(deps.now ? { now: deps.now() } : {}), leaseMs: 60_000 });
   if (!ev) return { ok: false, code: 'skipped' };
   const r = await deliverOne(deps, ev, { noRetry: true });
   await audit(deps.db, { guildId: a.guildId, actor: a.actor, action: 'verification.log.test', target: cfg.verificationLogChannelId, details: { ok: r.kind === 'sent', ...(r.kind === 'sent' ? {} : { code: r.code }) } }).catch(() => undefined);

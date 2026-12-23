@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { snowflakeTime, templateSourceFrom, type DiscordSnapshot, type TemplateDefinition } from '@aon/core';
-import { StaleLeaseError, claimAuthorizationsForRun, claimEmbassyProvisioning, claimTemplateRun, confirmTemplateRun, createTemplateRun, getEmbassyByCountry, getEmbassyById, listPendingGrants, listPendingRevocations, listRunSteps, listTemplateResources, markEmbassyIntent, recordEmbassyChannel, recordEmbassyRole, recordLifecycleCheck, renewEmbassyProvisioning, revokeAuthorization, updateGuildSettings, updateRunStep, ensureRunSteps, getTemplateRun, listAuthorizationsPage } from '@aon/db';
+import { StaleLeaseError, claimAuthorizationsForRun, claimEmbassyProvisioning, claimTemplateRun, confirmTemplateRun, createTemplateRun, getEmbassyByCountry, getEmbassy, listPendingGrants, listPendingRevocations, listRunSteps, listTemplateResources, markEmbassyIntent, recordEmbassyChannel, recordEmbassyRole, recordLifecycleCheck, renewEmbassyProvisioning, revokeAuthorization, updateGuildSettings, updateRunStep, ensureRunSteps, getTemplateRun, listAuthorizationsPage } from '@aon/db';
 import { classifyTemplate } from '@aon/core';
 import { executeTemplateRun, ensureEmbassyResources, type TemplateGateway, type TemplateDeps } from '../src/index.js';
 import { G, NOW, PLAYER2, USER2, approveAndComplete, world, type W } from './embassy-world.js';
@@ -24,31 +24,31 @@ describe('embassy provisioning across processes', () => {
   });
   it('an abandoned lease expires; the new holder takes over with a higher fence; the old holder can no longer record anything', async () => {
     const w = await world(); const { ensureEmbassyRecord } = await import('@aon/db'); const e = (await ensureEmbassyRecord(w.db, { guildId: G, countryId: 'pl', actor: null })).embassy!;
-    const first = await claimEmbassyProvisioning(w.db, e.id, { owner: 'A', now: T0 }); if (!first.ok) throw new Error('claim'); expect(await claimEmbassyProvisioning(w.db, e.id, { owner: 'B', now: at(30_000) })).toEqual({ ok: false, code: 'BUSY' });
-    const second = await claimEmbassyProvisioning(w.db, e.id, { owner: 'B', now: at(10 * 60_000) }); if (!second.ok) throw new Error('takeover'); expect(second.fence).toBe(first.fence + 1);
-    expect(await renewEmbassyProvisioning(w.db, e.id, first.fence)).toBe(false); expect(await markEmbassyIntent(w.db, e.id, first.fence, 'role', T0)).toBe(false);
-    expect(await recordEmbassyRole(w.db, e.id, { roleId: '800000000000000123', origin: 'created', fence: first.fence })).toMatchObject({ ok: false, code: 'STALE' }); expect(await recordEmbassyChannel(w.db, e.id, { channelId: '810000000000000123', categoryId: null, origin: 'created', fence: first.fence })).toMatchObject({ ok: false, code: 'STALE' });
-    expect((await getEmbassyById(w.db, e.id))?.roleId).toBeNull(); expect(await recordEmbassyRole(w.db, e.id, { roleId: '800000000000000124', origin: 'created', fence: second.fence })).toMatchObject({ ok: true });
+    const first = await claimEmbassyProvisioning(w.db, e, { owner: 'A', now: T0 }); if (!first.ok) throw new Error('claim'); expect(await claimEmbassyProvisioning(w.db, e, { owner: 'B', now: at(30_000) })).toEqual({ ok: false, code: 'BUSY' });
+    const second = await claimEmbassyProvisioning(w.db, e, { owner: 'B', now: at(10 * 60_000) }); if (!second.ok) throw new Error('takeover'); expect(second.fence).toBe(first.fence + 1);
+    expect(await renewEmbassyProvisioning(w.db, e, first.fence)).toBe(false); expect(await markEmbassyIntent(w.db, e, first.fence, 'role', T0)).toBe(false);
+    expect(await recordEmbassyRole(w.db, e, { roleId: '800000000000000123', origin: 'created', fence: first.fence })).toMatchObject({ ok: false, code: 'STALE' }); expect(await recordEmbassyChannel(w.db, e, { channelId: '810000000000000123', categoryId: null, origin: 'created', fence: first.fence })).toMatchObject({ ok: false, code: 'STALE' });
+    expect((await getEmbassy(w.db, e.guildId, e.id))?.roleId).toBeNull(); expect(await recordEmbassyRole(w.db, e, { roleId: '800000000000000124', origin: 'created', fence: second.fence })).toMatchObject({ ok: true });
   });
   it('a crash after Discord created the ROLE but before its id was stored: the next holder recognises it ONLY by evidence (exactly one unregistered role of the expected name made after the intent)', async () => {
     const w = await world(); w.deps.countryName = async () => 'Poland'; const { ensureEmbassyRecord } = await import('@aon/db'); const e = (await ensureEmbassyRecord(w.db, { guildId: G, countryId: 'pl', actor: null })).embassy!;
-    const c = await claimEmbassyProvisioning(w.db, e.id, { owner: 'dead', now: at(-10 * 60_000) }); if (!c.ok) throw new Error('x'); await markEmbassyIntent(w.db, e.id, c.fence, 'role', T0);
+    const c = await claimEmbassyProvisioning(w.db, e, { owner: 'dead', now: at(-10 * 60_000) }); if (!c.ok) throw new Error('x'); await markEmbassyIntent(w.db, e, c.fence, 'role', T0);
     const made = sid(at(5_000)); w.gw.roles.set(made, { name: 'Ambassador | Poland', managed: false });                                  // created right after the intent, never recorded
     const r = await ensureEmbassyResources(w.deps, { guildId: G, countryId: 'pl', actor: null, owner: 'alive' }); expect(r).toMatchObject({ status: 'ready' }); expect(w.gw.count('createRole')).toBe(0); expect((await getEmbassyByCountry(w.db, G, 'pl'))?.roleId).toBe(made); expect(await getEmbassyByCountry(w.db, G, 'pl')).toMatchObject({ roleOrigin: 'created' });
   });
   it('...but an older role with the same name (made before the intent) is somebody else\'s: conflict, never adopted; and two candidates are a conflict too', async () => {
     const mk = async (roles: string[]) => { const w = await world(); w.deps.countryName = async () => 'Poland'; const { ensureEmbassyRecord } = await import('@aon/db'); const e = (await ensureEmbassyRecord(w.db, { guildId: G, countryId: 'pl', actor: null })).embassy!;
-      const c = await claimEmbassyProvisioning(w.db, e.id, { owner: 'dead', now: at(-10 * 60_000) }); if (!c.ok) throw new Error('x'); await markEmbassyIntent(w.db, e.id, c.fence, 'role', T0); roles.forEach((id) => w.gw.roles.set(id, { name: 'Ambassador | Poland', managed: false })); return w; };
+      const c = await claimEmbassyProvisioning(w.db, e, { owner: 'dead', now: at(-10 * 60_000) }); if (!c.ok) throw new Error('x'); await markEmbassyIntent(w.db, e, c.fence, 'role', T0); roles.forEach((id) => w.gw.roles.set(id, { name: 'Ambassador | Poland', managed: false })); return w; };
     const old = await mk([sid(at(-24 * H))]); expect(await ensureEmbassyResources(old.deps, { guildId: G, countryId: 'pl', actor: null })).toMatchObject({ status: 'conflict', problems: ['role_ambiguous'] }); expect(old.gw.count('createRole')).toBe(0);
     const two = await mk([sid(at(2_000), 1), sid(at(3_000), 2)]); expect(await ensureEmbassyResources(two.deps, { guildId: G, countryId: 'pl', actor: null })).toMatchObject({ status: 'conflict', problems: ['role_ambiguous'] }); expect(two.gw.count('createRole')).toBe(0);
   });
   it('a crash after Discord created the CHANNEL but before its id was stored: found by the marker that carries THIS embassy\'s id; a look-alike without the marker is a conflict', async () => {
     const w = await world(); w.deps.countryName = async () => 'Poland'; const { ensureEmbassyRecord } = await import('@aon/db'); const e = (await ensureEmbassyRecord(w.db, { guildId: G, countryId: 'pl', actor: null })).embassy!;
-    const c = await claimEmbassyProvisioning(w.db, e.id, { owner: 'dead', now: at(-10 * 60_000) }); if (!c.ok) throw new Error('x'); await recordEmbassyRole(w.db, e.id, { roleId: '800000000000000200', origin: 'created', fence: c.fence }); w.gw.addRole('800000000000000200', 'Ambassador | Poland'); await markEmbassyIntent(w.db, e.id, c.fence, 'channel', T0);
+    const c = await claimEmbassyProvisioning(w.db, e, { owner: 'dead', now: at(-10 * 60_000) }); if (!c.ok) throw new Error('x'); await recordEmbassyRole(w.db, e, { roleId: '800000000000000200', origin: 'created', fence: c.fence }); w.gw.addRole('800000000000000200', 'Ambassador | Poland'); await markEmbassyIntent(w.db, e, c.fence, 'channel', T0);
     w.gw.addChannel('810000000000000200', '🇵🇱│poland-embassy', 'CAT'.length ? '820000000000000001' : null, `${embassyChannelMarker(e.id)} Poland`);
     expect(await ensureEmbassyResources(w.deps, { guildId: G, countryId: 'pl', actor: null })).toMatchObject({ status: 'ready' }); expect(w.gw.count('createChannel')).toBe(0); expect((await getEmbassyByCountry(w.db, G, 'pl'))?.channelId).toBe('810000000000000200');
-    const w2 = await world(); w2.deps.countryName = async () => 'Poland'; const e2 = (await ensureEmbassyRecord(w2.db, { guildId: G, countryId: 'pl', actor: null })).embassy!; const c2 = await claimEmbassyProvisioning(w2.db, e2.id, { owner: 'dead', now: at(-10 * 60_000) }); if (!c2.ok) throw new Error('x');
-    await recordEmbassyRole(w2.db, e2.id, { roleId: '800000000000000201', origin: 'created', fence: c2.fence }); w2.gw.addRole('800000000000000201', 'Ambassador | Poland'); w2.gw.addChannel('810000000000000201', '🇵🇱│poland-embassy', '820000000000000001', 'someone else\'s channel');
+    const w2 = await world(); w2.deps.countryName = async () => 'Poland'; const e2 = (await ensureEmbassyRecord(w2.db, { guildId: G, countryId: 'pl', actor: null })).embassy!; const c2 = await claimEmbassyProvisioning(w2.db, e2, { owner: 'dead', now: at(-10 * 60_000) }); if (!c2.ok) throw new Error('x');
+    await recordEmbassyRole(w2.db, e2, { roleId: '800000000000000201', origin: 'created', fence: c2.fence }); w2.gw.addRole('800000000000000201', 'Ambassador | Poland'); w2.gw.addChannel('810000000000000201', '🇵🇱│poland-embassy', '820000000000000001', 'someone else\'s channel');
     expect(await ensureEmbassyResources(w2.deps, { guildId: G, countryId: 'pl', actor: null })).toMatchObject({ status: 'conflict', problems: ['channel_name_exists'] }); expect(w2.gw.count('createChannel')).toBe(0);
   });
 });
@@ -63,15 +63,15 @@ describe('lifecycle, grants and clean-up across processes', () => {
     const w = await world(); await approveAndComplete(w); const tokenA = 'a0000000-0000-4000-8000-00000000000a', tokenB = 'b0000000-0000-4000-8000-00000000000b';
     const [row] = await claimAuthorizationsForRun(w.db, { guildId: G, runKey: 'r1', token: tokenA, now: T0 }); expect(await claimAuthorizationsForRun(w.db, { guildId: G, runKey: 'r1', token: tokenB, now: at(60_000) })).toHaveLength(0);       // still leased
     const [taken] = await claimAuthorizationsForRun(w.db, { guildId: G, runKey: 'r1', token: tokenB, now: at(15 * 60_000) }); expect(taken!.id).toBe(row!.id);
-    expect(await recordLifecycleCheck(w.db, row!.id, { token: tokenA, runKey: 'r1', result: 'eligible', decision: { action: 'keep', ineligibleStreak: 0, unknownStreak: 0 } })).toBe(false);
-    expect(await revokeAuthorization(w.db, { id: row!.id, reason: 'office_lost', by: 'system', claimToken: tokenA })).toMatchObject({ ok: false, code: 'STALE' }); expect((await listAuthorizationsPage(w.db, G, { state: 'live' })).total).toBe(1);
-    expect(await recordLifecycleCheck(w.db, row!.id, { token: tokenB, runKey: 'r1', result: 'eligible', decision: { action: 'keep', ineligibleStreak: 0, unknownStreak: 0 } })).toBe(true);
+    expect(await recordLifecycleCheck(w.db, row!, { token: tokenA, runKey: 'r1', result: 'eligible', decision: { action: 'keep', ineligibleStreak: 0, unknownStreak: 0 } })).toBe(false);
+    expect(await revokeAuthorization(w.db, { guildId: G, id: row!.id, reason: 'office_lost', by: 'system', claimToken: tokenA })).toMatchObject({ ok: false, code: 'STALE' }); expect((await listAuthorizationsPage(w.db, G, { state: 'live' })).total).toBe(1);
+    expect(await recordLifecycleCheck(w.db, row!, { token: tokenB, runKey: 'r1', result: 'eligible', decision: { action: 'keep', ineligibleStreak: 0, unknownStreak: 0 } })).toBe(true);
   });
   it('pending grants and revocation clean-ups are leased: concurrent workers never take the same row, and a crashed worker\'s rows become due again', async () => {
     const w = await world(); w.discord.failAdd.add('800000000000000001'); await approveAndComplete(w); w.discord.failAdd.clear();
     const [g1, g2] = await Promise.all([listPendingGrants(w.db, at(10 * 60_000)), listPendingGrants(w.db, at(10 * 60_000))]); expect(g1.length + g2.length).toBe(1);
     expect(await listPendingGrants(w.db, at(11 * 60_000))).toHaveLength(0); expect(await listPendingGrants(w.db, at(40 * 60_000))).toHaveLength(1);                   // lease expired: another worker may try
-    const w2 = await world(); await approveAndComplete(w2); const a = (await listAuthorizationsPage(w2.db, G, { state: 'live' })).rows[0]!; await revokeAuthorization(w2.db, { id: a.id, reason: 'office_lost', by: 'system', now: T0 });
+    const w2 = await world(); await approveAndComplete(w2); const a = (await listAuthorizationsPage(w2.db, G, { state: 'live' })).rows[0]!; await revokeAuthorization(w2.db, { guildId: G, id: a.id, reason: 'office_lost', by: 'system', now: T0 });
     const [r1, r2] = await Promise.all([listPendingRevocations(w2.db, T0), listPendingRevocations(w2.db, T0)]); expect(r1.length + r2.length).toBe(1); expect(await listPendingRevocations(w2.db, at(60_000))).toHaveLength(0); expect(await listPendingRevocations(w2.db, at(30 * 60_000))).toHaveLength(1);
   });
 });
@@ -111,7 +111,7 @@ describe('template runs across processes', () => {
     t.gw.hook = async () => { if (t.gw.calls.length === 0) await t.db.query(`UPDATE template_runs SET fence=fence+1, lease_owner='B' WHERE id=$1`, [a.id]); };          // another process takes over while the first role is being created
     expect(await executeTemplateRun({ ...t.deps, now: () => at(1_000) }, a)).toBe('stale'); expect(t.gw.calls).toEqual(['role:Role Alpha']);
     expect(await listTemplateResources(t.db, G, 'country')).toEqual([]);                                                                                                 // the late write was refused
-    const steps = await listRunSteps(t.db, a.id); expect(steps.find((s) => s.key === 'r_one')?.state).toBe('creating');
+    const steps = await listRunSteps(t.db, a); expect(steps.find((s) => s.key === 'r_one')?.state).toBe('creating');
   });
   it('the new holder RECOGNISES what the dead worker made (same name, made after the step went to creating, exactly one) and does not create it again', async () => {
     const t = await tw(); const a = (await claimTemplateRun(t.db, { now: T0, owner: 'A', leaseMs: 60_000 }))!;
@@ -130,7 +130,7 @@ describe('template runs across processes', () => {
   });
   it('StaleLeaseError is what a refused write raises', async () => {
     const t = await tw(); const a = (await claimTemplateRun(t.db, { now: T0, owner: 'A' }))!; await ensureRunSteps(t.db, a, [{ position: 0, key: 'r_one', type: 'role', action: 'create' }]);
-    await expect(updateRunStep(t.db, { id: a.id, fence: a.fence + 5 }, 'r_one', { state: 'done' })).rejects.toBeInstanceOf(StaleLeaseError);
+    await expect(updateRunStep(t.db, { id: a.id, guildId: a.guildId, fence: a.fence + 5 }, 'r_one', { state: 'done' })).rejects.toBeInstanceOf(StaleLeaseError);
   });
 });
 void (null as unknown as W);

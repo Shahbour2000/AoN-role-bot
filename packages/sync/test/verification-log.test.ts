@@ -20,7 +20,7 @@ async function world() {
   const deps = (over: Partial<VerificationLogDeps> = {}): VerificationLogDeps => ({ db: h.db, sink, now: () => clock.t, log: (m) => logs.push(m), ...over });
   const rec = (g = 'A', extra: Record<string, unknown> = {}) => recordVerificationEvent({ db: h.db, now: () => clock.t, log: (m) => logs.push(m) }, { guildId: g, kind: 'verified', discordUserId: '111111', playerId: 'usr_1', playerUsername: 'Abu', ...extra });
   const tick = (sec: number) => { clock.t = new Date(clock.t.getTime() + sec * 1000); };
-  const ev = (id: string | null) => getVerificationEvent(h.db, id!);
+  const ev = async (id: string | null) => getVerificationEvent(h.db, { id: id!, guildId: (await h.db.query<{ guild_id: string }>('SELECT guild_id FROM verification_log_events WHERE id=$1', [id])).rows[0]?.guild_id ?? 'A' });
   return { ...h, sink, clock, logs, deps, rec, tick, ev };
 }
 

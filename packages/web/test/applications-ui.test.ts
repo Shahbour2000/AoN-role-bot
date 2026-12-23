@@ -45,10 +45,10 @@ describe('citizenship requests page', () => {
     expect(p.doc.querySelector('.page-head h2')!.textContent).toBe(lang === 'ar' ? 'الطلبات' : 'Applications');
     click(row.querySelector('[data-act="approve"]'));                                                    // asks first: nothing is decided yet
     const dlg = await waitFor(() => p.doc.querySelector('.overlay .dialog'), 'confirmation'); expect(dlg.textContent).toContain('Ann Lee');
-    expect((await getApplication(c.db, app.id))!.status).toBe('pending');
+    expect((await getApplication(c.db, app.id, app.guildId))!.status).toBe('pending');
     click(p.doc.getElementById('ap-confirm'));
     await waitFor(() => !p.doc.querySelector(`tr[data-application="${app.id}"]`), 'row leaves the pending list');
-    expect(await getApplication(c.db, app.id)).toMatchObject({ status: 'approved', decidedBy: '42' });
+    expect(await getApplication(c.db, app.id, app.guildId)).toMatchObject({ status: 'approved', decidedBy: '42' });
     expect(p.rejections).toEqual([]); p.done(); await c.app.close();
   });
   it('rejecting carries the reason the administrator typed; cancelling the dialog decides nothing', async () => {
@@ -57,11 +57,11 @@ describe('citizenship requests page', () => {
     const row = await waitFor(() => p.doc.querySelector(`tr[data-application="${app.id}"]`), 'row');
     click(row.querySelector('[data-act="reject"]')); await waitFor(() => p.doc.getElementById('ap-reason'), 'reason box');
     click([...p.doc.querySelectorAll('.overlay .dialog button')].find((b) => /Cancel/.test(b.textContent!)));
-    await new Promise((r) => setTimeout(r, 100)); expect((await getApplication(c.db, app.id))!.status).toBe('pending');
+    await new Promise((r) => setTimeout(r, 100)); expect((await getApplication(c.db, app.id, app.guildId))!.status).toBe('pending');
     click(p.doc.querySelector(`tr[data-application="${app.id}"] [data-act="reject"]`)); const box = await waitFor(() => p.doc.getElementById('ap-reason') as HTMLTextAreaElement | null, 'reason box again');
     box.value = 'please join our server first'; click(p.doc.getElementById('ap-confirm'));
     await waitFor(() => !p.doc.querySelector(`tr[data-application="${app.id}"]`), 'gone');
-    expect(await getApplication(c.db, app.id)).toMatchObject({ status: 'rejected', decisionReason: 'please join our server first' });
+    expect(await getApplication(c.db, app.id, app.guildId)).toMatchObject({ status: 'rejected', decisionReason: 'please join our server first' });
     p.done(); await c.app.close();
   });
   it('the settings card saves the switch, the expiry and a category', async () => {

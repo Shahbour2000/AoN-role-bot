@@ -2,6 +2,18 @@
 
 # Linking a Discord account to a game account
 
+## What travels between servers (Phase 6.4)
+This section overrides anything older below or in other documents about links being usable in every server.
+
+- Only a **proven** (company-name verified) identity is used in other servers.
+- A forced, staff-approved or legacy link counts in the server where it was made or is already in use, and nowhere else. A member verifies once by company name to use it everywhere.
+- `/force link` with `replace` ends only links that live entirely in this server. It cannot end one that was made or is in use elsewhere.
+- A member's own company-name proof still ends unproven links to that game account (or of that member) everywhere, and `/unlink` still ends the member's global link everywhere.
+- A verification ticket can be checked, renewed or closed only in the server that opened it. One open ticket per member and the daily limit remain global.
+- A server's audit log never lists other servers.
+
+**Known limitation:** an unproven global row still occupies the "one active global link" slot, so it can block another server's force-link or approval of a clashing pair. The member's proof overrides it. Removing the block needs a schema migration (change to the `account_links_global_guard` trigger) and has not been done.
+
 ## How it works
 `/link username:<game name>` — the Discord **user ID** of the person running the command is the identity (never a typed Discord name).
 The bot looks the player up (`GET /players/by-name/{username}`), shows the resolved name and **stable player ID**, and links on **Confirm**.

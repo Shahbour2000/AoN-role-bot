@@ -14,8 +14,8 @@ describe('force link and global links', () => {
   it('an administrator cannot force-replace a company-verified link (operator recovery only)', async () => {
     const { c, l } = await ctx(); const T = new Date(c.clock.now.getTime() + 1000);
     const a = await createAttempt(c.db, { guildId: G1, discordUserId: 'u1', playerId: 'usr_p1', username: 'Alpha', now: T }); if (!a.ok) throw new Error();
-    await beginCheck(c.db, { attemptId: a.attemptId, discordUserId: 'u1', now: T });
-    await completeVerification(c.db, { attemptId: a.attemptId, discordUserId: 'u1', companyId: 'c', now: T });
+    await beginCheck(c.db, { attemptId: a.attemptId, guildId: G1, discordUserId: 'u1', now: T });
+    await completeVerification(c.db, { attemptId: a.attemptId, guildId: G1, discordUserId: 'u1', companyId: 'c', now: T });
     const r = await mut(c, l, 'POST', `/api/guilds/${G1}/links/force`, { discordUserId: '300000000000000009', playerName: 'Alpha', replace: true });
     expect(r.statusCode).toBe(409); expect(r.json().error).toBe('global_conflict');
   });
@@ -52,8 +52,8 @@ describe('verification channel + statistics API', () => {
     const { c, l } = await ctx(); const T = new Date(c.clock.now.getTime() + 1000);      // the session clock is fake: stay inside its lifetime
     const a = await createAttempt(c.db, { guildId: G1, discordUserId: 'u1', playerId: 'P1', username: 'Alpha', now: T }); if (!a.ok) throw new Error();
     const b = await createAttempt(c.db, { guildId: G2, discordUserId: 'u2', playerId: 'P2', username: 'Beta', now: T }); if (!b.ok) throw new Error();
-    await beginCheck(c.db, { attemptId: a.attemptId, discordUserId: 'u1', now: new Date(T.getTime() + 1000) });
-    await completeVerification(c.db, { attemptId: a.attemptId, discordUserId: 'u1', companyId: 'c', now: new Date(T.getTime() + 1000) });
+    await beginCheck(c.db, { attemptId: a.attemptId, guildId: G1, discordUserId: 'u1', now: new Date(T.getTime() + 1000) });
+    await completeVerification(c.db, { attemptId: a.attemptId, guildId: G1, discordUserId: 'u1', companyId: 'c', now: new Date(T.getTime() + 1000) });
     c.clock.now = new Date(T.getTime() + 60_000);
     const raw = await get(c, l, `/api/guilds/${G1}/verification`); const r = raw.json(); if (!r.last30d) throw new Error(raw.statusCode + ' ' + raw.body);
     expect(r.last30d).toMatchObject({ verified: 1, pending: 0 }); expect(r.recent).toHaveLength(1); expect(r.recent[0]).toMatchObject({ playerUsername: 'Alpha', status: 'verified' });

@@ -89,8 +89,8 @@ describe('citizenship approval: the review channel and the decision', () => {
     const reply = await press(h, `ap:approve:${app.id}`, { userId: 'adm', admin: true });
     expect(reply.content).toContain('Approved'); expect(h.kicks()).toBe(2);
     await h.work();
-    expect(await getApplication(h.db, app.id)).toMatchObject({ status: 'approved', decidedBy: 'adm', channelState: 'deleted', noticeState: 'sent' });
-    expect((await getApplication(h.db, app.id))!.completedAt).not.toBeNull();
+    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ status: 'approved', decidedBy: 'adm', channelState: 'deleted', noticeState: 'sent' });
+    expect((await getApplication(h.db, app.id, app.guildId))!.completedAt).not.toBeNull();
     expect((await findLinkForUser(h.db, 'A', 'u1'))?.status).toBe('verified');
     expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);
     expect(h.gw.channels.size).toBe(0); expect(h.gw.dms).toMatchObject([{ outcome: 'approved', seq: 1, type: 'citizenship' }]);
@@ -109,7 +109,7 @@ describe('citizenship approval: the review channel and the decision', () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
     const app = await theApp(h);
     expect((await press(h, `ap:approve:${app.id}`, { userId: 'rando' })).content).toContain('Only server administrators');
-    expect((await getApplication(h.db, app.id))!.status).toBe('pending');
+    expect((await getApplication(h.db, app.id, app.guildId))!.status).toBe('pending');
     await addAdminRole(h.db, { guildId: 'A', roleId: '777777777777777777', actor: 'adm' });
     expect((await press(h, `ap:approve:${app.id}`, { userId: 'mod', roles: ['777777777777777777'] })).content).toContain('Approved');
   });
@@ -117,14 +117,14 @@ describe('citizenship approval: the review channel and the decision', () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
     const app = await theApp(h);
     expect((await press(h, `ap:approve:${app.id}`, { userId: 'u1', admin: true })).content).toContain('cannot decide your own');
-    expect((await getApplication(h.db, app.id))!.status).toBe('pending');
+    expect((await getApplication(h.db, app.id, app.guildId))!.status).toBe('pending');
   });
   it('the second click is told who decided first and nothing is applied twice', async () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
     const app = await theApp(h);
     await press(h, `ap:reject:${app.id}`, { userId: 'adm1', admin: true });
     expect((await press(h, `ap:approve:${app.id}`, { userId: 'adm2', admin: true })).content).toContain('<@adm1>');
-    expect((await getApplication(h.db, app.id))!.status).toBe('rejected');
+    expect((await getApplication(h.db, app.id, app.guildId))!.status).toBe('rejected');
   });
   it('a button used in another server, or with a forged id, decides nothing', async () => {
     const h = await approvalWorld({ guilds: ['A', 'B'] }); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
@@ -132,7 +132,7 @@ describe('citizenship approval: the review channel and the decision', () => {
     expect((await press(h, `ap:approve:${app.id}`, { userId: 'badmin', admin: true, guildId: 'B' })).content).toContain('no longer exists');
     expect((await press(h, 'ap:approve:not-a-uuid', { userId: 'adm', admin: true })).content).toContain('no longer exists');
     expect((await press(h, `ap:delete:${app.id}`, { userId: 'adm', admin: true })).content).toContain('no longer exists');
-    expect((await getApplication(h.db, app.id))!.status).toBe('pending');
+    expect((await getApplication(h.db, app.id, app.guildId))!.status).toBe('pending');
   });
   it('approval is refused when the applicant unlinked their game account after applying; rejection still works', async () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
@@ -154,7 +154,7 @@ describe('citizenship approval: the review channel and the decision', () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
     await h.work(); const app = await theApp(h); h.gw.dmMode = 'blocked';
     await press(h, `ap:approve:${app.id}`, { userId: 'adm', admin: true }); await h.work();
-    expect(await getApplication(h.db, app.id)).toMatchObject({ status: 'approved', noticeState: 'failed', channelState: 'deleted' });
+    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ status: 'approved', noticeState: 'failed', channelState: 'deleted' });
     expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);
   });
   it('without channel permissions the application is decided from the dashboard path (same rules, no channel)', async () => {

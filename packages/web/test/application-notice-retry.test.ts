@@ -22,8 +22,8 @@ const unconfirmed = async (c: C, user: string, guild = G1) => {
   if (!r.ok) throw new Error(r.code); const a = r.application;
   expect((await decideApplication(c.db, { id: a.id, guildId: guild, decision: 'approved', reviewerId: 'adm', now: c.clock.now })).ok).toBe(true);
   const t1 = new Date(c.clock.now.getTime() + 1000), t2 = new Date(c.clock.now.getTime() + 20 * 60_000);
-  const c1 = (await claimNotices(c.db, { owner: 'w1', now: t1 })).find((x) => x.app.id === a.id)!; await markNoticeSending(c.db, a.id, c1.fence, t1);
-  const c2 = (await claimNotices(c.db, { owner: 'w2', now: t2 })).find((x) => x.app.id === a.id)!; await recordNoticeUnconfirmed(c.db, a.id, c2.fence);
+  const c1 = (await claimNotices(c.db, { owner: 'w1', now: t1 })).find((x) => x.app.id === a.id)!; await markNoticeSending(c.db, a, c1.fence, t1);
+  const c2 = (await claimNotices(c.db, { owner: 'w2', now: t2 })).find((x) => x.app.id === a.id)!; await recordNoticeUnconfirmed(c.db, a, c2.fence);
   return a;
 };
 const url = (g: string, id: string) => `/api/guilds/${g}/applications/${id}/retry-notice`;
@@ -42,13 +42,13 @@ describe('POST /applications/:id/retry-notice', () => {
       const r = await mut(c, admin, 'POST', url(G1, a.id), body); expect(r.statusCode).toBe(422);
     }
     expect((await mut(c, admin, 'POST', url(G1, a.id), {})).json().error).toBe('duplicate_warning_required');
-    expect((await getApplication(c.db, a.id))!.noticeState).toBe('failed');                    // refusals change nothing
+    expect((await getApplication(c.db, a.id, a.guildId))!.noticeState).toBe('failed');                    // refusals change nothing
   });
   it('an authorised administrator retries it; who and when are audited and the earlier history is kept', async () => {
     const { c, admin } = await ctx(); const a = await unconfirmed(c, 'u1');
     const r = await mut(c, admin, 'POST', url(G1, a.id), { acknowledgeDuplicate: true });
     expect(r.statusCode).toBe(200); expect(r.json()).toMatchObject({ ok: true, requested: true, notice: 'pending' });
-    expect(await getApplication(c.db, a.id)).toMatchObject({ noticeState: 'pending', noticeError: null });
+    expect(await getApplication(c.db, a.id, a.guildId)).toMatchObject({ noticeState: 'pending', noticeError: null });
     const ev = await actions(c, a.id); expect(ev.map((e) => e.action)).toEqual(expect.arrayContaining(['notice_unconfirmed', 'notice_manual_retry']));
     const retry = ev.find((e) => e.action === 'notice_manual_retry')!; expect(retry.actor).toBe(OWNER); expect(typeof retry.details['at']).toBe('string');
   });
@@ -71,7 +71,7 @@ describe('POST /applications/:id/retry-notice', () => {
     expect((await mut(c, nobody, 'POST', url(G1, a.id), { acknowledgeDuplicate: true })).statusCode).toBe(403);
     const other = await login(c, '88', [guildInfo(G2, ADMIN)]);
     expect((await mut(c, other, 'POST', url(G1, a.id), { acknowledgeDuplicate: true })).statusCode).toBeGreaterThanOrEqual(403);
-    expect((await getApplication(c.db, a.id))!.noticeState).toBe('failed');
+    expect((await getApplication(c.db, a.id, a.guildId))!.noticeState).toBe('failed');
   });
   it('a trusted bot-administrator (the same authority as the other application retries) may use it', async () => {
     const { c, mod } = await ctx(); const a = await unconfirmed(c, 'u1');
@@ -81,7 +81,7 @@ describe('POST /applications/:id/retry-notice', () => {
   it('server isolation: an administrator of server 2 cannot retry server 1\'s notice through server 2\'s URL either', async () => {
     const { c, admin } = await ctx(); const a = await unconfirmed(c, 'u1', G1);
     const r = await mut(c, admin, 'POST', url(G2, a.id), { acknowledgeDuplicate: true });
-    expect(r.statusCode).toBe(404); expect((await getApplication(c.db, a.id))!.noticeState).toBe('failed');
+    expect(r.statusCode).toBe(404); expect((await getApplication(c.db, a.id, a.guildId))!.noticeState).toBe('failed');
   });
   it('anything that is not an unconfirmed notice is refused (a closed-DM failure is a definite failure)', async () => {
     const { c, admin } = await ctx();

@@ -13,7 +13,7 @@ import { EMBASSY_LIFECYCLE, decideLifecycle, rolesToRemove, type LifecycleResult
 import { restoreUnverifiedRole } from './unverified.js';
 import { randomUUID } from 'node:crypto';
 import {
-  claimAuthorizationsForRun, getAuthorization, getEmbassyById, getProvenGlobalLinkForUser, listEmbassiesDueForHealth, listPendingRevocationNotices, listPendingRevocations, recordLifecycleCheck, recordRevocationNotice,
+  claimAuthorizationsForRun, getAuthorization, getEmbassy, getProvenGlobalLinkForUser, listEmbassiesDueForHealth, listPendingRevocationNotices, listPendingRevocations, recordLifecycleCheck, recordRevocationNotice,
   recordRevocationResult, requiredEmbassyRoles, revokeAuthorization, setEmbassyHealth, getApprovalSettings, getSyncJobStartedAt, isSucceededScheduledRun, type Db, type EmbassyAuthorization, dbNow } from '@aon/db';
 import type { Fetched } from '@aon/core';
 import type { GovernmentRoster, PlayerProfile } from '@aon/client';
@@ -68,11 +68,11 @@ export async function checkGuildAuthorizations(deps: LifecycleDeps, a: { guildId
       const d = decideLifecycle({ ineligibleStreak: auth.ineligibleStreak, unknownStreak: auth.unknownStreak }, out.result);
       s.checked++;
       if (d.action === 'revoke') {
-        const r = await revokeAuthorization(deps.db, { id: auth.id, reason: out.revoke ?? 'office_lost', by: 'system', now, claimToken: token, state: { reason: out.reason, consecutiveRuns: d.ineligibleStreak, runKey: a.runKey, office: out.office ?? null, countryObserved: out.countryId ?? null, wasOffice: auth.currentOffice ?? auth.office, wasCountry: auth.countryId, observedAt: now.toISOString() } });
+        const r = await revokeAuthorization(deps.db, { id: auth.id, guildId: auth.guildId, reason: out.revoke ?? 'office_lost', by: 'system', now, claimToken: token, state: { reason: out.reason, consecutiveRuns: d.ineligibleStreak, runKey: a.runKey, office: out.office ?? null, countryObserved: out.countryId ?? null, wasOffice: auth.currentOffice ?? auth.office, wasCountry: auth.countryId, observedAt: now.toISOString() } });
         if (r.ok) s.revoked++; else if (r.code === 'STALE') s.stale++;
         return;
       }
-      if (!(await recordLifecycleCheck(deps.db, auth.id, { token, runKey: a.runKey, runStartedAt, result: out.result, reason: out.reason, decision: d, currentOffice: out.office ?? null, now }))) { s.stale++; return; }
+      if (!(await recordLifecycleCheck(deps.db, auth, { token, runKey: a.runKey, runStartedAt, result: out.result, reason: out.reason, decision: d, currentOffice: out.office ?? null, now }))) { s.stale++; return; }
       if (d.action === 'keep') s.eligible++; else if (d.action === 'confirm') s.confirming++; else s.unknown++;
     } catch (e) { deps.log?.(`embassy lifecycle check failed (${errText(e)})`); }       // the lease expires by itself: the row is checked again by the next run, nothing was changed
   });
@@ -82,7 +82,7 @@ export async function checkGuildAuthorizations(deps: LifecycleDeps, a: { guildId
 /** Takes the Discord effects of ONE revoked authorization back. Returns ok, or an error to retry later. */
 export async function applyRevocation(deps: LifecycleDeps, auth: EmbassyAuthorization): Promise<{ ok: true } | { ok: false; error: string; permanent?: boolean }> {
   try {
-    const embassy = await getEmbassyById(deps.db, auth.embassyId);
+    const embassy = await getEmbassy(deps.db, auth.guildId, auth.embassyId);
     const general = (await getApprovalSettings(deps.db, auth.guildId))?.embassyGeneralRoleId ?? null;
     const ended = { roleIds: [...(general ? [general] : []), ...(embassy?.roleId ? [embassy.roleId] : [])] };
     const required = await requiredEmbassyRoles(deps.db, auth.guildId, auth.discordUserId, auth.id);
@@ -118,7 +118,7 @@ export async function applyRevocations(deps: LifecycleDeps, limit = 25): Promise
   const now = await nowOf(deps); let done = 0, failed = 0;
   for (const a of await listPendingRevocations(deps.db, now, limit)) {
     const r = await applyRevocation(deps, a);
-    await recordRevocationResult(deps.db, a.id, r.ok ? { ok: true } : { ok: false, error: r.error, ...(r.permanent ? { permanent: true } : {}), now });
+    await recordRevocationResult(deps.db, a, r.ok ? { ok: true } : { ok: false, error: r.error, ...(r.permanent ? { permanent: true } : {}), now });
     if (r.ok) done++; else failed++;
   }
   return { done, failed };
@@ -132,7 +132,7 @@ export async function refreshEmbassyHealth(deps: Pick<LifecycleDeps, 'db' | 'emb
       const problems: string[] = [];
       if (e.roleId && !(await deps.embassyGateway.roleExists(e.guildId, e.roleId))) problems.push('role_missing');
       if (e.channelId && !(await deps.embassyGateway.channelExists(e.guildId, e.channelId))) problems.push('channel_missing');
-      await setEmbassyHealth(deps.db, e.id, problems.length ? { health: 'attention', problems, now } : { health: 'ok', now });
+      await setEmbassyHealth(deps.db, e, problems.length ? { health: 'attention', problems, now } : { health: 'ok', now });
       checked++; if (problems.length) attention++;
     } catch (err) { deps.log?.(`embassy health check inconclusive (${errText(err)})`); }       // Discord trouble is not evidence that something is gone
   }
@@ -142,8 +142,8 @@ export async function refreshEmbassyHealth(deps: Pick<LifecycleDeps, 'db' | 'emb
 export async function deliverRevocationNotices(deps: Pick<LifecycleDeps, 'db' | 'embassyGateway' | 'now' | 'log'>, limit = 25): Promise<number> {
   let n = 0; const now = await nowOf(deps);
   for (const a of await listPendingRevocationNotices(deps.db, limit)) {
-    if (a.revokedAt && now.getTime() - a.revokedAt.getTime() > 7 * 86_400_000) { await recordRevocationNotice(deps.db, a.id, 'blocked'); continue; }       // stop trying after a week
-    try { const r = await deps.embassyGateway.sendDirectMessage(a.discordUserId, { guildId: a.guildId, kind: 'revoked', countryId: a.countryId, reason: a.revokedReason ?? 'revoked' }); await recordRevocationNotice(deps.db, a.id, r); if (r === 'sent') n++; }
+    if (a.revokedAt && now.getTime() - a.revokedAt.getTime() > 7 * 86_400_000) { await recordRevocationNotice(deps.db, a, 'blocked'); continue; }       // stop trying after a week
+    try { const r = await deps.embassyGateway.sendDirectMessage(a.discordUserId, { guildId: a.guildId, kind: 'revoked', countryId: a.countryId, reason: a.revokedReason ?? 'revoked' }); await recordRevocationNotice(deps.db, a, r); if (r === 'sent') n++; }
     catch (e) { deps.log?.(`embassy revocation notice postponed (${errText(e)})`); }
   }
   return n;
@@ -167,7 +167,7 @@ export async function afterScheduledSync(deps: LifecycleDeps, result: { ok: bool
   try {
     // Only a run the DATABASE records as a succeeded SCHEDULED run of this guild counts (a worker that lost its job can never reach this point, and a made-up key is refused).
     if (!(await isSucceededScheduledRun(deps.db, guildId, result.jobId))) return null;
-    const started = await getSyncJobStartedAt(deps.db, result.jobId);
+    const started = await getSyncJobStartedAt(deps.db, guildId, result.jobId);
     return await checkGuildAuthorizations(deps, { guildId, runKey: result.jobId, ...(started ? { runStartedAt: started } : {}) });
   } catch (e) { deps.log?.(`embassy lifecycle after sync failed (${errText(e)})`); return null; }
 }

@@ -111,7 +111,7 @@ describe('embassy approval from the dashboard', () => {
   it('WITHOUT game access an embassy approval is refused (never approved on trust) and the application stays pending', async () => {
     const x = await ctx(); const a = await mkApp(x);
     const r = await mut(x.c, x.admin, 'POST', `/api/guilds/${G1}/applications/${a.id}/decision`, { decision: 'approved' });
-    expect(r.statusCode).toBe(503); expect(r.json().error).toBe('eligibility_unknown'); expect((await getApplication(x.c.db, a.id))?.status).toBe('pending');
+    expect(r.statusCode).toBe(503); expect(r.json().error).toBe('eligibility_unknown'); expect((await getApplication(x.c.db, a.id, a.guildId))?.status).toBe('pending');
     expect((await mut(x.c, x.admin, 'POST', `/api/guilds/${G1}/applications/${a.id}/decision`, { decision: 'rejected' })).statusCode).toBe(200);    // rejecting never needs the game
   });
   it('with game access: approves an eligible applicant, refuses one who lost the office, refuses when the game cannot answer', async () => {
@@ -122,8 +122,8 @@ describe('embassy approval from the dashboard', () => {
     const a = await mkApp(x); const id = (await listEmbassies(x.c.db, G1))[0]!.id; await mut(x.c, x.admin, 'PUT', `/api/guilds/${G1}/embassies/${id}`, { status: 'active' });
     const decide = () => mut(x.c, x.admin, 'POST', `/api/guilds/${G1}/applications/${a.id}/decision`, { decision: 'approved' });
     state.fail = true; expect((await decide()).json().error).toBe('eligibility_unknown'); state.fail = false;
-    state.office = 'ministerEconomy'; expect((await decide()).json().error).toBe('not_eligible'); expect((await getApplication(x.c.db, a.id))?.status).toBe('pending');
-    state.office = 'president'; expect((await decide()).statusCode).toBe(200); expect((await getApplication(x.c.db, a.id))?.status).toBe('approved');
+    state.office = 'ministerEconomy'; expect((await decide()).json().error).toBe('not_eligible'); expect((await getApplication(x.c.db, a.id, a.guildId))?.status).toBe('pending');
+    state.office = 'president'; expect((await decide()).statusCode).toBe(200); expect((await getApplication(x.c.db, a.id, a.guildId))?.status).toBe('approved');
     expect((await decide()).json().error).toBe('already_decided');
   });
   it('the applications list can show embassy requests with their country and office', async () => {

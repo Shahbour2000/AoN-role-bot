@@ -42,12 +42,12 @@ describe('embassy ticket (panel button, no slash command)', () => {
   it('the ticket opens ONE numbered request with a private review channel; approving in Discord completes it (resources created, roles and access granted)', async () => {
     const h = await world(); expect((await press(h)).content).toContain('request **#1**'); expect((await press(h)).content).toContain('already have an open embassy request');
     expect(h.gw.count('create')).toBe(0); await h.work(); const app = (await listApplications(h.db, 'A', { type: 'embassy' }))[0]!; expect(app).toMatchObject({ type: 'embassy', subject: 'pl', status: 'pending', channelState: 'open' }); expect([...h.review.channels.values()][0]!.spec.name).toBe('embassy-0001');
-    const dec = click(`ap:approve:${app.id}`, { userId: 'adm1', admin: true }); await handleButton(h.deps, dec.b); expect((await getApplication(h.db, app.id))?.status).toBe('approved');
+    const dec = click(`ap:approve:${app.id}`, { userId: 'adm1', admin: true }); await handleButton(h.deps, dec.b); expect((await getApplication(h.db, app.id, app.guildId))?.status).toBe('approved');
     await h.work(); const e = (await getEmbassyByCountry(h.db, 'A', 'pl'))!; expect(held(h)).toEqual([GENERAL, e.roleId!].sort()); expect(h.gw.access.get(e.channelId!)?.has('u1')).toBe(true);
   });
   it('a non-reviewer pressing Approve changes nothing', async () => {
     const h = await world(); await press(h); const app = (await listApplications(h.db, 'A', { type: 'embassy' }))[0]!;
-    const dec = click(`ap:approve:${app.id}`, { userId: 'rando', admin: false }); await handleButton(h.deps, dec.b); expect((await getApplication(h.db, app.id))?.status).toBe('pending'); expect(held(h)).toEqual([]);
+    const dec = click(`ap:approve:${app.id}`, { userId: 'rando', admin: false }); await handleButton(h.deps, dec.b); expect((await getApplication(h.db, app.id, app.guildId))?.status).toBe('pending'); expect(held(h)).toEqual([]);
   });
   it('refusals: other offices, own country, server not configured for embassies, embassy needing attention, game unavailable, wrong server type', async () => {
     let h = await world(); h.game.roster = rosterOf('pl', [{ userId: 'p1', role: 'ministerEconomy' }]); expect((await press(h)).content).toContain('President**, **Vice President** or **Minister of Foreign Affairs');

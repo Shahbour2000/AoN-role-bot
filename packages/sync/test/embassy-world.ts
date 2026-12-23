@@ -52,8 +52,8 @@ export async function approveAndComplete(w: W, user = USER, reviewer = 'rev1') {
   const r = await ask(w, user); if (r.status !== 'created') throw new Error(`ticket: ${r.status}`);
   const d = await reviewApplication(w.db, { applicationId: r.application.id, guildId: G, decision: 'approved', reviewerId: reviewer, canManageGuild: true, hasTrustedRole: false, context: { game: w.game, embassyGateway: w.gw } });
   if (!d.ok) throw new Error(`review: ${d.code}`);
-  const done = await completeEmbassyApplication(w.deps, (await getApplication(w.db, r.application.id))!);
-  if (done.ok) await recordCompletion(w.db, r.application.id, { ok: true, fence: ADMIN_UNFENCED });
+  const done = await completeEmbassyApplication(w.deps, (await getApplication(w.db, r.application.id, r.application.guildId))!);
+  if (done.ok) await recordCompletion(w.db, r.application, { ok: true, fence: ADMIN_UNFENCED });
   const e = await getEmbassyByCountry(w.db, G, 'pl');
-  return { application: r.application, completion: done, authorization: e ? await getLiveAuthorization(w.db, e.id, user) : null };
+  return { application: r.application, completion: done, authorization: e ? await getLiveAuthorization(w.db, e, user) : null };
 }

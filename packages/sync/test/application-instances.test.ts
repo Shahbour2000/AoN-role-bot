@@ -45,7 +45,7 @@ describe('review channels across instances', () => {
     expect(gw.channels.size).toBe(10);
     const markers = [...gw.channels.values()].map((c) => c.spec.topic); expect(new Set(markers).size).toBe(10);   // no application has two channels
     for (const a of apps) {
-      const row = (await getApplication(db, a.id))!;
+      const row = (await getApplication(db, a.id, a.guildId))!;
       expect(row.channelState).toBe('open'); expect(gw.channels.get(row.reviewChannelId!)?.guildId).toBe(row.guildId);   // each channel lives in its OWN server
       expect(gw.channels.get(row.reviewChannelId!)?.spec.topic).toBe(channelMarker(a.id));
     }
@@ -53,34 +53,34 @@ describe('review channels across instances', () => {
   it('a crash after Discord created the channel but before the id was saved: the next instance ADOPTS it by its marker and creates nothing', async () => {
     const { db, gw, insts } = await world(2); const a = await open(db, 'u1');
     const c = (await claimChannelWork(db, { owner: 'dead', now: at(MIN) }))[0]!;
-    await markChannelCreating(db, a.id, c.fence, at(MIN));                                     // intent recorded ...
+    await markChannelCreating(db, a, c.fence, at(MIN));                                     // intent recorded ...
     gw.channels.set('chan-lost', { guildId: G, spec: { name: 'citizenship-0001', topic: channelMarker(a.id), categoryId: null, allowUserIds: [], allowRoleIds: [], reason: 'x' }, messages: new Map() });   // ... Discord made it ... and the process died
     const s = await reconcileApplications(insts[1]!, {}); expect(s.channelsCreated).toBe(0);   // lease still live: nothing happens yet
     expect(gw.calls.some((x) => x.startsWith('create:'))).toBe(false);
     insts[1]!.now = () => at(10 * MIN);                                                         // the dead worker's lease has expired
     const s2 = await reconcileApplications(insts[1]!); expect(s2.channelsCreated).toBe(1);
     expect(gw.calls.some((x) => x.startsWith('create:'))).toBe(false); expect(gw.channels.size).toBe(1);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan-lost', channelCreatingSince: null });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan-lost', channelCreatingSince: null });
   });
   it('an AMBIGUOUS create failure keeps the intent; the next holder waits for the settle window, looks again, and adopts a channel that landed meanwhile', async () => {
     const { db, gw, insts, setNow } = await world(2); const a = await open(db, 'u1');
     gw.errors['create'] = [new GatewayError('transient', 'timeout: the request may or may not have reached Discord')];
     await reconcileApplications(insts[0]!);
-    const failed = (await getApplication(db, a.id))!; expect(failed.channelState).toBe('pending_create'); expect(failed.channelCreatingSince?.getTime()).toBe(T0.getTime());
+    const failed = (await getApplication(db, a.id, a.guildId))!; expect(failed.channelState).toBe('pending_create'); expect(failed.channelCreatingSince?.getTime()).toBe(T0.getTime());
     setNow(at(MIN));                                                                            // past the 30 s back-off, inside the 2 minute settle window
     gw.calls.length = 0; await reconcileApplications(insts[1]!);
     expect(gw.calls.some((x) => x.startsWith('create:'))).toBe(false);                          // waited: did NOT create a second channel
-    expect((await getApplication(db, a.id))!.channelNextAttemptAt?.getTime()).toBe(at(2 * MIN).getTime());
+    expect((await getApplication(db, a.id, a.guildId))!.channelNextAttemptAt?.getTime()).toBe(at(2 * MIN).getTime());
     gw.channels.set('chan-late', { guildId: G, spec: { name: 'citizenship-0001', topic: channelMarker(a.id), categoryId: null, allowUserIds: [], allowRoleIds: [], reason: 'x' }, messages: new Map() });   // the in-flight request landed
     setNow(at(3 * MIN)); await reconcileApplications(insts[1]!);
     expect(gw.calls.some((x) => x.startsWith('create:'))).toBe(false); expect(gw.channels.size).toBe(1);
-    expect((await getApplication(db, a.id))!.reviewChannelId).toBe('chan-late');
+    expect((await getApplication(db, a.id, a.guildId))!.reviewChannelId).toBe('chan-late');
   });
   it('...and when nothing landed after the settle window it creates exactly one', async () => {
     const { db, gw, insts, setNow } = await world(2); const a = await open(db, 'u1');
     gw.errors['create'] = [new GatewayError('transient', 'timeout')];
     await reconcileApplications(insts[0]!); setNow(at(3 * MIN)); await reconcileApplications(insts[1]!);
-    expect(gw.channels.size).toBe(1); expect((await getApplication(db, a.id))!.channelState).toBe('open');
+    expect(gw.channels.size).toBe(1); expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('open');
   });
   it('THE ACKNOWLEDGED RESIDUAL WINDOW: a worker whose lease was taken over while its create request was in flight cannot record anything; its channel is neither deleted nor lost, and the conflict is reported', async () => {
     const { db, gw, mk, logs, setNow } = await world(0); const a = await open(db, 'u1');
@@ -92,7 +92,7 @@ describe('review channels across instances', () => {
     };
     await reconcileApplications(slow);                                                          // its request now lands: the SECOND channel with this marker
     expect(gw.channels.size).toBe(2);                                                           // Discord cannot be made to cancel: two channels exist
-    const row = (await getApplication(db, a.id))!;
+    const row = (await getApplication(db, a.id, a.guildId))!;
     expect(row.channelState).toBe('open'); expect(gw.channels.get(row.reviewChannelId!)).toBeDefined();   // the database records exactly ONE
     expect(gw.calls.some((x) => x.startsWith('delete:'))).toBe(false);                          // nothing was deleted on a stale worker's say-so
     expect(logs.some((l) => l.includes('claim lost while creating channel'))).toBe(true);       // reported, not silent
@@ -105,7 +105,7 @@ describe('review channels across instances', () => {
     const { db, gw, insts } = await world(1); const a = await open(db, 'u1');
     gw.hook.onCreate = async () => { await decideApplication(db, { id: a.id, guildId: G, decision: 'rejected', reviewerId: 'adm', now: at(1000) }); };
     await reconcileApplications(insts[0]!);
-    expect(gw.channels.size).toBe(0); expect((await getApplication(db, a.id))!.channelState).toBe('deleted');
+    expect(gw.channels.size).toBe(0); expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('deleted');
   });
 });
 
@@ -120,10 +120,10 @@ describe('notices across instances', () => {
   });
   it('a holder that died while the DM was in flight: nobody resends; the notice is unconfirmed; an administrator\'s explicit retry sends it once and is audited', async () => {
     const { db, gw, insts, setNow } = await world(2); const a = await open(db, 'u1'); await approve(db, a.id);
-    const c = (await claimNotices(db, { owner: 'dead', now: at(MIN) }))[0]!; await markNoticeSending(db, a.id, c.fence, at(MIN));      // the request left, the process died
+    const c = (await claimNotices(db, { owner: 'dead', now: at(MIN) }))[0]!; await markNoticeSending(db, a, c.fence, at(MIN));      // the request left, the process died
     setNow(at(10 * MIN)); const s = await reconcileApplications(insts[1]!);
     expect(gw.dms.length).toBe(0); expect(s.noticesFailed).toBe(1);
-    expect(await getApplication(db, a.id)).toMatchObject({ noticeState: 'failed', noticeError: 'interrupted_unconfirmed' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ noticeState: 'failed', noticeError: 'interrupted_unconfirmed' });
     setNow(at(60 * MIN)); await reconcileApplications(insts[0]!); await reconcileApplications(insts[1]!);
     expect(gw.dms.length).toBe(0);                                                             // never retried automatically, however often the workers run
     expect((await requeueUnconfirmedNotice(db, a.id, G, 'admin-1', at(61 * MIN))).ok).toBe(true);
@@ -137,12 +137,12 @@ describe('notices across instances', () => {
     gw.hook.onDm = async () => { if (!once) return; once = false; setNow(at(10 * MIN)); await reconcileApplications(fast); };
     await reconcileApplications(slow);
     expect(gw.dms.length).toBe(1);                                                             // exactly one DM left the system
-    expect(await getApplication(db, a.id)).toMatchObject({ noticeState: 'failed', noticeError: 'interrupted_unconfirmed' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ noticeState: 'failed', noticeError: 'interrupted_unconfirmed' });
   });
   it('an error the worker itself observed is retried as before (Phase 2 behaviour)', async () => {
     const { db, gw, insts, setNow } = await world(1); const a = await open(db, 'u1'); await approve(db, a.id);
-    gw.dmMode = 'error'; await reconcileApplications(insts[0]!); expect((await getApplication(db, a.id))!.noticeState).toBe('pending');
-    gw.dmMode = 'sent'; setNow(at(MIN)); await reconcileApplications(insts[0]!); expect((await getApplication(db, a.id))!.noticeState).toBe('sent'); expect(gw.dms.length).toBe(1);
+    gw.dmMode = 'error'; await reconcileApplications(insts[0]!); expect((await getApplication(db, a.id, a.guildId))!.noticeState).toBe('pending');
+    gw.dmMode = 'sent'; setNow(at(MIN)); await reconcileApplications(insts[0]!); expect((await getApplication(db, a.id, a.guildId))!.noticeState).toBe('sent'); expect(gw.dms.length).toBe(1);
   });
 });
 
@@ -156,7 +156,7 @@ describe('review-fix regressions (found in the Phase 6.1 focused review)', () =>
     expect(logs.some((l) => l.includes('database unavailable'))).toBe(true);
     setNow(at(10 * MIN)); await reconcileApplications(mk('b')); await reconcileApplications(mk('c'));
     expect(gw.dms.length).toBe(1);                                                                  // ... and never sent again
-    expect(await getApplication(db, a.id)).toMatchObject({ noticeState: 'failed', noticeError: 'interrupted_unconfirmed' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ noticeState: 'failed', noticeError: 'interrupted_unconfirmed' });
   });
   it('a rate-limited server gives its other claimed channel rows back at once (no 5 minute lease wait), and other servers are not held up', async () => {
     const { db, gw, insts, setNow } = await world(1);
@@ -165,9 +165,9 @@ describe('review-fix regressions (found in the Phase 6.1 focused review)', () =>
     await reconcileApplications(insts[0]!);
     const leases = (await db.query<{ id: string; l: Date | null }>('SELECT id, channel_lease_expires_at AS l FROM applications')).rows;
     expect(leases.every((r) => r.l === null)).toBe(true);                                         // nothing stays leased
-    expect((await getApplication(db, b1.id))!.channelState).toBe('open');                          // the other server was processed normally
+    expect((await getApplication(db, b1.id, b1.guildId))!.channelState).toBe('open');                          // the other server was processed normally
     setNow(at(MIN)); await reconcileApplications(insts[0]!);                                       // one minute later (> Retry-After): the paused rows are retried immediately
-    for (const a of [a1, a2]) expect((await getApplication(db, a.id))!.channelState).toBe('open');
+    for (const a of [a1, a2]) expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('open');
   });
 });
 
@@ -190,7 +190,7 @@ describe('creation intent: withdrawn only by a definitive rejection of the attem
       gw.channels.set('landed', { guildId: G, spec: { name: 'citizenship-0001', topic: channelMarker(a.id), categoryId: null, allowUserIds: [], allowRoleIds: [], reason: 'x' }, messages: new Map() });
       gw.calls.length = 0; setNow(at(3 * MIN)); await reconcileApplications(insts[1]!);
       expect(gw.calls.some((x) => x.startsWith('create:'))).toBe(false);
-      expect((await getApplication(db, a.id))!.reviewChannelId).toBe('landed');
+      expect((await getApplication(db, a.id, a.guildId))!.reviewChannelId).toBe('landed');
     });
   }
   it('a definitive rejection never erases the trace of an EARLIER ambiguous attempt', async () => {
@@ -205,7 +205,7 @@ describe('creation intent: withdrawn only by a definitive rejection of the attem
     const { db, gw, insts, setNow } = await world(1); const a = await open(db, 'u1');
     gw.errors['create'] = [new GatewayError('rate_limited', 'slow down', 5_000)];
     await reconcileApplications(insts[0]!); setNow(at(MIN)); await reconcileApplications(insts[0]!);
-    expect((await getApplication(db, a.id))!.channelState).toBe('open');
+    expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('open');
   });
 });
 
@@ -225,7 +225,7 @@ describe('completion across instances', () => {
     const slow = mk('slow', { completers }); fast = mk('fast', { completers });
     await reconcileApplications(slow);
     expect(calls).toBe(2);                                                                     // completers are idempotent by contract: running twice is allowed ...
-    expect((await getApplication(db, a.id))!.completedAt).not.toBeNull();
+    expect((await getApplication(db, a.id, a.guildId))!.completedAt).not.toBeNull();
     expect((await events(db, a.id)).filter((e) => e === 'completed').length).toBe(1);          // ... recording twice is not
     expect(logs.some((l) => l.includes('completion result not recorded'))).toBe(true);
   });

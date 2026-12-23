@@ -15,7 +15,7 @@ import { EMBASSY_LIFECYCLE, embassyChannelMarker, embassyChannelName, embassyRol
 import {
   authorizeAmbassador, claimEmbassyProvisioning, clearEmbassyIntent, createApplication, ensureEmbassyRecord, getApplication, getApprovalSettings, getAuthorization, getEmbassyByCountry, getGuildConfig, getLiveAuthorization, getProvenGlobalLinkForUser,
   getGovernmentRoleIds, listPendingGrants, listRegisteredEmbassyIds, markEmbassyIntent, recordEmbassyChannel, recordEmbassyRole, recordGrant, releaseEmbassyProvisioning, renewEmbassyProvisioning, setEmbassyHealth,
-  type Application, type Db, type Embassy, type EmbassyAuthorization, dbNow } from '@aon/db';
+  type Application, type Db, type Scoped, type Embassy, type EmbassyAuthorization, dbNow } from '@aon/db';
 import { GatewayError, type EmbassyGateway, type ReviewGateway } from './application-ports.js';
 import type { DiscordGateway } from './ports.js';
 import type { ApprovalPrecondition } from './citizenship.js';
@@ -152,13 +152,13 @@ export async function ensureEmbassyResources(deps: Pick<EmbassyDeps, 'db' | 'emb
     try {
       const problems: string[] = [];
       if (!(await gw.roleExists(a.guildId, embassy.roleId))) problems.push('role_missing'); if (!(await gw.channelExists(a.guildId, embassy.channelId))) problems.push('channel_missing');
-      if (problems.length) { const e2 = await setEmbassyHealth(deps.db, embassy.id, { health: 'attention', problems, now: await now() }); return { status: 'attention', embassy: e2 ?? embassy, problems }; }
+      if (problems.length) { const e2 = await setEmbassyHealth(deps.db, embassy, { health: 'attention', problems, now: await now() }); return { status: 'attention', embassy: e2 ?? embassy, problems }; }
     } catch (e) { return gwErr(e); }
     return { status: 'ready', embassy: embassy as Embassy & { roleId: string; channelId: string }, generalRoleId: general, createdRole: false, createdChannel: false };
   }
   // ---- inconsistent registry (a role without a channel, or the reverse) that the bot did not create itself: report, do not repair
   if (embassy && !a.recover && ((embassy.roleId && !embassy.channelId && embassy.roleOrigin === 'manual') || (embassy.channelId && !embassy.roleId && embassy.channelOrigin === 'manual'))) {
-    const problems = [embassy.roleId ? 'channel_missing' : 'role_missing']; const e2 = await setEmbassyHealth(deps.db, embassy.id, { health: 'attention', problems, now: await now() }); return { status: 'attention', embassy: e2 ?? embassy, problems };
+    const problems = [embassy.roleId ? 'channel_missing' : 'role_missing']; const e2 = await setEmbassyHealth(deps.db, embassy, { health: 'attention', problems, now: await now() }); return { status: 'attention', embassy: e2 ?? embassy, problems };
   }
   // ---- creation: needs the whole server configuration
   if (cfg.length) return { status: 'config_error', problems: cfg };
@@ -167,10 +167,10 @@ export async function ensureEmbassyResources(deps: Pick<EmbassyDeps, 'db' | 'emb
     if (!ens.embassy) return { status: 'unavailable', reason: 'guild_unknown' };
     embassy = ens.embassy;
   }
-  const claim = await claimEmbassyProvisioning(deps.db, embassy.id, { owner: a.owner ?? workerId(), now: await now() });
+  const claim = await claimEmbassyProvisioning(deps.db, embassy, { owner: a.owner ?? workerId(), now: await now() });
   if (!claim.ok) return { status: 'unavailable', reason: 'provisioning_busy', retryAfterMs: 30_000 };           // another worker (maybe another process) is on it; the completion is retried and then finds the result
   const fence = claim.fence; embassy = claim.embassy;
-  const done = async (r: EnsureResult): Promise<EnsureResult> => { await releaseEmbassyProvisioning(deps.db, embassy!.id, fence).catch(() => undefined); return r; };
+  const done = async (r: EnsureResult): Promise<EnsureResult> => { await releaseEmbassyProvisioning(deps.db, embassy!, fence).catch(() => undefined); return r; };
   const stale: EnsureResult = { status: 'unavailable', reason: 'lease_lost' };
   try {
     if (a.recover && embassy.health === 'attention') {                                   // forget only what Discord definitely no longer has
@@ -191,14 +191,14 @@ export async function ensureEmbassyResources(deps: Pick<EmbassyDeps, 'db' | 'emb
         roleId = mine[0]?.id;
       } else if (clashes.length) return done({ status: 'conflict', embassy, problems: ['role_name_exists'] });
       if (!roleId) {
-        if (!(await markEmbassyIntent(deps.db, embassy.id, fence, 'role', await now()))) return done(stale);
+        if (!(await markEmbassyIntent(deps.db, embassy, fence, 'role', await now()))) return done(stale);
         roleId = (await gw.createRole(a.guildId, { name: want, reason: `embassy of ${a.countryId}` })).id; createdRole = true;
       }
-      const rec = await recordEmbassyRole(deps.db, embassy.id, { roleId, origin: 'created', actor: a.actor, fence });
+      const rec = await recordEmbassyRole(deps.db, embassy, { roleId, origin: 'created', actor: a.actor, fence });
       if (!rec.ok) return done(rec.code === 'STALE' ? stale : rec.code === 'ROLE_IN_USE' ? { status: 'conflict', embassy, problems: ['role_in_use'] } : { status: 'unavailable', reason: 'role_not_recorded' });
       embassy = rec.embassy;
     }
-    if (!(await renewEmbassyProvisioning(deps.db, embassy.id, fence, { now: await now() }))) return done(stale);
+    if (!(await renewEmbassyProvisioning(deps.db, embassy, fence, { now: await now() }))) return done(stale);
     if (!embassy.channelId) {
       const categoryId = st!.embassyCategoryId!; const want = embassyChannelName(name, a.countryId);
       if (!want) return done({ status: 'conflict', embassy, problems: ['flag_unknown'] });             // no known flag for this country name: nothing is invented; register the embassy by hand
@@ -208,16 +208,16 @@ export async function ensureEmbassyResources(deps: Pick<EmbassyDeps, 'db' | 'emb
       let channelId = marked[0]?.id;                                                    // a marker carries THIS embassy's id: it is the channel the bot made for it
       if (!channelId && found.length) return done({ status: 'conflict', embassy, problems: ['channel_name_exists'] });
       if (!channelId) {
-        if (!(await markEmbassyIntent(deps.db, embassy.id, fence, 'channel', await now()))) return done(stale);
+        if (!(await markEmbassyIntent(deps.db, embassy, fence, 'channel', await now()))) return done(stale);
         const govRoles = [...new Set([gov.foreignMinister, gov.president, gov.vicePresident].filter((x): x is string => !!x))];
         channelId = (await gw.createEmbassyChannel(a.guildId, { name: want, topic: `${embassyChannelMarker(embassy.id)} ${name ?? a.countryId}`.slice(0, 1000), categoryId, ambassadorRoleId: embassy.roleId!, governmentRoleIds: govRoles, reason: `embassy of ${a.countryId}` })).id;
         createdChannel = true;
       }
-      const rec = await recordEmbassyChannel(deps.db, embassy.id, { channelId, categoryId, origin: 'created', actor: a.actor, fence });
+      const rec = await recordEmbassyChannel(deps.db, embassy, { channelId, categoryId, origin: 'created', actor: a.actor, fence });
       if (!rec.ok) return done(rec.code === 'STALE' ? stale : rec.code === 'CHANNEL_IN_USE' ? { status: 'conflict', embassy, problems: ['channel_in_use'] } : { status: 'unavailable', reason: 'channel_not_recorded' });
       embassy = rec.embassy;
     }
-    const ok = await setEmbassyHealth(deps.db, embassy.id, { health: 'ok', now: await now(), actor: a.actor });
+    const ok = await setEmbassyHealth(deps.db, embassy, { health: 'ok', now: await now(), actor: a.actor });
     if (!ok || !ok.roleId || !ok.channelId) return done({ status: 'unavailable', reason: 'not_ready' });
     return done({ status: 'ready', embassy: ok as Embassy & { roleId: string; channelId: string }, generalRoleId: general, createdRole, createdChannel });
   } catch (e) { return done(gwErr(e)); }
@@ -227,9 +227,9 @@ export async function ensureEmbassyResources(deps: Pick<EmbassyDeps, 'db' | 'emb
 async function clearMissing(db: Db, e: Embassy, f: { roleGone: boolean; chanGone: boolean }): Promise<Embassy> {
   if (!f.roleGone && !f.chanGone) return e;
   await db.tx(async (t) => {
-    await t.query(`UPDATE embassies SET role_id = CASE WHEN $2::boolean THEN NULL ELSE role_id END, channel_id = CASE WHEN $3::boolean THEN NULL ELSE channel_id END, role_creating_since = CASE WHEN $2::boolean THEN NULL ELSE role_creating_since END, channel_creating_since = CASE WHEN $3::boolean THEN NULL ELSE channel_creating_since END, health='provisioning', updated_at=now() WHERE id=$1`, [e.id, f.roleGone, f.chanGone]);
+    await t.query(`UPDATE embassies SET role_id = CASE WHEN $2::boolean THEN NULL ELSE role_id END, channel_id = CASE WHEN $3::boolean THEN NULL ELSE channel_id END, role_creating_since = CASE WHEN $2::boolean THEN NULL ELSE role_creating_since END, channel_creating_since = CASE WHEN $3::boolean THEN NULL ELSE channel_creating_since END, health='provisioning', updated_at=now() WHERE id=$1 AND guild_id=$4`, [e.id, f.roleGone, f.chanGone, e.guildId]);
     // Every live ambassador is granted again on the new resources (their old roles / overwrites died with the deleted ones).
-    await t.query(`UPDATE embassy_authorizations SET status='granting', grant_attempts=0, grant_error=NULL, grant_next_attempt_at=NULL, channel_access_granted = CASE WHEN $2::boolean THEN false ELSE channel_access_granted END WHERE embassy_id=$1 AND status='active'`, [e.id, f.chanGone]);
+    await t.query(`UPDATE embassy_authorizations SET status='granting', grant_attempts=0, grant_error=NULL, grant_next_attempt_at=NULL, channel_access_granted = CASE WHEN $2::boolean THEN false ELSE channel_access_granted END WHERE embassy_id=$1 AND guild_id=$3 AND status='active'`, [e.id, f.chanGone, e.guildId]);
   });
   return (await getEmbassyByCountry(db, e.guildId, e.countryId)) ?? e;
 }
@@ -282,7 +282,7 @@ export async function requestEmbassy(deps: EmbassyDeps, a: { guildId: string; di
   if (pre.status === 'attention') return { status: 'embassy_attention', countryId: el.countryId, problems: pre.problems };
   if (pre.status === 'not_configured') return { status: 'embassy_not_configured', countryId: el.countryId, problems: pre.problems };
   const existing = await getEmbassyByCountry(deps.db, a.guildId, el.countryId);
-  if (existing) { const live = await getLiveAuthorization(deps.db, existing.id, a.discordUserId); if (live) return { status: 'already_ambassador', authorization: live }; }
+  if (existing) { const live = await getLiveAuthorization(deps.db, existing, a.discordUserId); if (live) return { status: 'already_ambassador', authorization: live }; }
   // An approved ticket whose completion has not finished yet is still "the" ticket: a second click must not open another one.
   const inProgress = (await deps.db.query<{ id: string }>(`SELECT id FROM applications WHERE guild_id=$1 AND type='embassy' AND applicant_discord_id=$2 AND subject=$3 AND status='approved' AND completed_at IS NULL AND completion_attempts < 5 LIMIT 1`, [a.guildId, a.discordUserId, el.countryId])).rows[0];
   if (inProgress) { const app = await getApplication(deps.db, inProgress.id, a.guildId); if (app) return { status: 'duplicate', application: app }; }
@@ -309,11 +309,11 @@ export type GrantResult = { ok: true } | { ok: false; error: string; permanent?:
  * member has, or an overwrite that exists, changes nothing) and recorded: the authorization becomes `active` only when ALL of it succeeded.
  * It re-checks the registry (active, resources exist) and never touches any other role or channel.
  */
-export async function grantEmbassyAccess(deps: Pick<EmbassyDeps, 'db' | 'discord' | 'embassyGateway' | 'now'>, authorizationId: string): Promise<GrantResult> {
+export async function grantEmbassyAccess(deps: Pick<EmbassyDeps, 'db' | 'discord' | 'embassyGateway' | 'now'>, authorization: Scoped): Promise<GrantResult> {
   const now = await nowOf(deps);
-  const auth = await getAuthorization(deps.db, authorizationId);
+  const auth = await getAuthorization(deps.db, authorization);
   if (!auth || auth.status !== 'granting') return auth?.status === 'active' ? { ok: true } : { ok: false, error: 'not_pending', permanent: true };
-  const fail = async (error: string, permanent = false): Promise<GrantResult> => { await recordGrant(deps.db, auth.id, { ok: false, error, permanent, now }); return { ok: false, error, ...(permanent ? { permanent } : {}) }; };
+  const fail = async (error: string, permanent = false): Promise<GrantResult> => { await recordGrant(deps.db, auth, { ok: false, error, permanent, now }); return { ok: false, error, ...(permanent ? { permanent } : {}) }; };
   const ready = await embassyReadiness({ db: deps.db, embassyGateway: deps.embassyGateway }, auth.guildId, auth.countryId);
   if (ready.status === 'unknown') return fail(`discord_${ready.reason}`);
   if (ready.status === 'inactive') return fail('embassy_inactive', true);
@@ -334,14 +334,14 @@ export async function grantEmbassyAccess(deps: Pick<EmbassyDeps, 'db' | 'discord
     const kind = e instanceof GatewayError ? e.kind : 'unknown';
     return fail(`${kind}: ${e instanceof Error ? e.message : 'error'}`.slice(0, 200), kind === 'not_found');
   }
-  await recordGrant(deps.db, auth.id, { ok: true, now, channelAccess: true });
+  await recordGrant(deps.db, auth, { ok: true, now, channelAccess: true });
   return { ok: true };
 }
 
 /** Worker pass: finishes authorizations whose Discord effects are still pending (automatic approvals, and any grant that failed). Returns how many were completed. */
 export async function retryPendingGrants(deps: Pick<EmbassyDeps, 'db' | 'discord' | 'embassyGateway' | 'now'>): Promise<number> {
   let n = 0;
-  for (const a of await listPendingGrants(deps.db, deps.now?.())) { if ((await grantEmbassyAccess(deps, a.id)).ok) n++; }
+  for (const a of await listPendingGrants(deps.db, deps.now?.())) { if ((await grantEmbassyAccess(deps, a)).ok) n++; }
   return n;
 }
 
@@ -367,7 +367,7 @@ export function embassyPrecondition(): ApprovalPrecondition {
  * them), then authorizes and grants. Eligibility lost since the decision is permanent (nothing is granted); an unreadable game API or Discord is retried.
  */
 export async function completeEmbassyApplication(deps: Pick<EmbassyDeps, 'db' | 'game' | 'discord' | 'embassyGateway' | 'reviewGateway' | 'countryName' | 'now' | 'log'>, app: Application): Promise<GrantResult> {
-  const fresh = await getApplication(deps.db, app.id);
+  const fresh = await getApplication(deps.db, app.id, app.guildId);
   if (!fresh || fresh.status !== 'approved' || fresh.type !== 'embassy') return { ok: false, error: 'not_approved', permanent: true };
   const link = await getProvenGlobalLinkForUser(deps.db, fresh.applicantDiscordId);
   if (!link || link.playerId !== fresh.playerId) return { ok: false, error: 'identity_changed', permanent: true };
@@ -386,7 +386,7 @@ export async function completeEmbassyApplication(deps: Pick<EmbassyDeps, 'db' | 
   }
   if (!fresh.decidedBy || fresh.decidedBy === 'system') return { ok: false, error: 'no_human_reviewer', permanent: true };       // an embassy authorization always names the reviewer who approved it
   const { authorization } = await authorizeAmbassador(deps.db, { guildId: fresh.guildId, embassyId: res.embassy.id, discordUserId: fresh.applicantDiscordId, playerId: fresh.playerId, countryId: el.countryId, office: el.office, applicationId: fresh.id, decidedBy: fresh.decidedBy, ...(deps.now ? { now: deps.now() } : {}) });
-  return grantEmbassyAccess(deps, authorization.id);
+  return grantEmbassyAccess(deps, authorization);
 }
 /** The completer registered with the application engine. */
 export function embassyCompleter(deps: Pick<EmbassyDeps, 'db' | 'game' | 'discord' | 'embassyGateway' | 'reviewGateway' | 'countryName' | 'now' | 'log'>) {

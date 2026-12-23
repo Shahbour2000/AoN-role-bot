@@ -32,6 +32,17 @@ export async function getGlobalLinkForPlayer(db: Db, playerId: string): Promise<
   return rows[0] ? map(rows[0]) : null;
 }
 
+/** May a link of this method, first recorded in `origin`, be relied on in `guildId`? */
+export const usableIn = (method: GlobalMethod, origin: string | null, guildId: string): boolean => isProof(method) || origin === guildId;
+
+/** The member's global link as far as THIS server may see it: proven, asserted here, or already linked here. Anything else is another server's business. */
+export async function getUsableGlobalLinkForUser(db: Db, guildId: string, discordUserId: string): Promise<GlobalLink | null> {
+  const g = await getGlobalLinkForUser(db, discordUserId);
+  if (!g || usableIn(g.method, g.verifiedInGuild, guildId)) return g;
+  const here = await db.query(`SELECT 1 FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND player_id=$3 AND status IN ('verified','admin_linked')`, [guildId, discordUserId, g.playerId]);
+  return here.rows.length ? g : null;
+}
+
 /**
  * `approval_required`: this server asks an administrator to approve new citizens (guilds.citizenship_approval_required) and the member has no
  * link here yet. NOTHING was changed: the caller opens (or finds) a citizenship application instead. Members who are already linked here are never
@@ -47,11 +58,13 @@ export async function ensureGuildLinkTx(t: Db, a: { guildId: string; discordUser
   if (!g) return { status: 'no_global_link' };
   const mine = (await t.query<{ id: string; player_id: string }>(`SELECT id, player_id FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND status IN ('verified','admin_linked')`, [a.guildId, a.discordUserId])).rows[0];
   if (mine && mine.player_id === g.player_id) return { status: 'exists', linkId: mine.id };
+  // Phase 6.4: only a PROVEN identity travels between servers. An administrator's assertion (forced / staff approved) or a legacy name claim counts where it was made and nowhere else.
+  if (!usableIn(g.method, g.verified_in_guild ?? null, a.guildId)) return mine ? { status: 'exists', linkId: mine.id } : { status: 'no_global_link' };
   if (!a.bypassApproval) {
     const gate = (await t.query<{ r: boolean }>('SELECT citizenship_approval_required AS r FROM guilds WHERE guild_id=$1', [a.guildId])).rows[0];
     if (gate?.r) return { status: 'approval_required' };
   }
-  if (mine) await t.query(`UPDATE account_links SET status='unlinked', reason='replaced by the global link', reviewed_at=now() WHERE id=$1`, [mine.id]);
+  if (mine) await t.query(`UPDATE account_links SET status='unlinked', reason='replaced by the global link', reviewed_at=now() WHERE id=$1 AND guild_id=$2`, [mine.id, a.guildId]);
   await t.query(`UPDATE account_links SET status='rejected', reason='superseded by the global link', conflict=false WHERE guild_id=$1 AND status='pending' AND (discord_user_id=$2 OR player_id=$3)`, [a.guildId, a.discordUserId, g.player_id]);
   const { rows } = await t.query<{ id: string }>(
     `INSERT INTO account_links (guild_id, discord_user_id, player_id, player_username, status, method, reviewed_by, reviewed_at)
@@ -72,7 +85,7 @@ export async function unlinkGlobalTx(t: Db, a: { by: { discordUserId: string } |
     `WITH target AS (SELECT id, guild_id, managed_role_ids FROM account_links WHERE discord_user_id=$1 AND player_id=$2 AND status IN ('verified','admin_linked','pending') FOR UPDATE)
      UPDATE account_links l SET status='unlinked', reviewed_by=$3, reviewed_at=now(), managed_role_ids='{}' FROM target WHERE l.id=target.id
      RETURNING l.guild_id AS guild_id, target.managed_role_ids AS managed_role_ids`, [g.discord_user_id, g.player_id, a.actorId]);
-  await audit(t, { guildId: a.auditGuildId, actor: a.actorId, action: a.action, target: g.player_id, details: { discordUserId: g.discord_user_id, method: g.method, guilds: rows.map((r) => r.guild_id), reason: a.reason ?? null } });
+  await audit(t, { guildId: a.auditGuildId, actor: a.actorId, action: a.action, target: g.player_id, details: { discordUserId: g.discord_user_id, method: g.method, ...(a.auditGuildId === '*' ? { guilds: rows.map((r) => r.guild_id) } : {}), reason: a.reason ?? null } });   // a server's log never names another server
   for (const r of rows) if (r.guild_id !== a.auditGuildId) await audit(t, { guildId: r.guild_id, actor: a.actorId, action: a.action, target: g.player_id, details: { discordUserId: g.discord_user_id, global: true } });
   return { discordUserId: g.discord_user_id, playerId: g.player_id, method: g.method, guilds: rows.map((r) => ({ guildId: r.guild_id, managedRoleIds: r.managed_role_ids })) };
 }

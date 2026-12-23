@@ -34,7 +34,7 @@ describe('review channel creation', () => {
     expect([...ch.spec.allowRoleIds].sort()).toEqual(['900001', 'role-admin']);
     expect(parseChannelMarker(ch.spec.topic)).toBe(a.id);
     expect([...ch.messages.values()][0]).toMatchObject({ applicationId: a.id, playerId: 'p-u1', applicantDiscordId: 'u1', type: 'citizenship', seq: 1 });
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'open', reviewChannelId: id });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', reviewChannelId: id });
     const again = await reconcileApplications(deps);
     expect(again.channelsCreated).toBe(0); expect(gw.channels.size).toBe(1);
   });
@@ -50,18 +50,18 @@ describe('review channel creation', () => {
     const a = await open(db, 'u1');
     const s = await reconcileApplications(deps);
     expect(s.channelFailures).toBe(1); expect(gw.channels.size).toBe(0);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'pending_create', channelAttempts: 1, channelError: 'missing_permission: ManageChannels' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'pending_create', channelAttempts: 1, channelError: 'missing_permission: ManageChannels' });
     expect((await reconcileApplications(deps)).channelFailures).toBe(0);                      // inside the back-off: not even tried
     gw.missing = []; setNow(at(10 * MIN));
     expect((await reconcileApplications(deps)).channelsCreated).toBe(1);
-    expect((await getApplication(db, a.id))!.channelState).toBe('open');
+    expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('open');
   });
   it('after the attempt limit the application is marked failed (decisions continue from the dashboard) and an administrator can requeue it', async () => {
     const { db, gw, deps, setNow } = await world();
     gw.missing = ['ManageChannels', 'ViewChannel'];
     const a = await open(db, 'u1');
     for (let i = 0; i < 5; i++) { await reconcileApplications(deps); setNow(new Date(deps.now!().getTime() + 3 * 3_600_000)); }
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'failed', status: 'pending', channelError: 'missing_permission: ViewChannel, ManageChannels' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'failed', status: 'pending', channelError: 'missing_permission: ViewChannel, ManageChannels' });
     const r = await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: deps.now!() });
     expect(r.ok).toBe(true);                                                                     // the dashboard path still decides it
     expect(await requeueChannel(db, a.id, G, 'adm')).toBe(false);                                // nothing to delete: there never was a channel id
@@ -72,7 +72,7 @@ describe('review channel creation', () => {
     gw.channels.set('orphan-1', { guildId: G, spec: { name: 'citizenship-0001', topic: channelMarker(a.id), categoryId: null, allowUserIds: ['u1'], allowRoleIds: [], reason: '' }, messages: new Map() });
     await reconcileApplications(deps);
     expect(gw.channels.size).toBe(1);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'open', reviewChannelId: 'orphan-1' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', reviewChannelId: 'orphan-1' });
     expect(gw.calls.some((c) => c.startsWith('create:'))).toBe(false);
   });
   it('an application decided while its channel was being created leaves no channel behind', async () => {
@@ -81,7 +81,7 @@ describe('review channel creation', () => {
     gw.hook.onCreate = async () => { await decideApplication(db, { id: a.id, guildId: G, decision: 'rejected', reviewerId: 'adm', now: at(1000) }); };
     await reconcileApplications(deps);
     expect(gw.channels.size).toBe(0);
-    expect(await getApplication(db, a.id)).toMatchObject({ status: 'rejected', channelState: 'deleted' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'rejected', channelState: 'deleted' });
   });
   it('a rate limit pauses only that server and honours Retry-After', async () => {
     const { db, gw, deps, setNow } = await world();
@@ -89,8 +89,8 @@ describe('review channel creation', () => {
     gw.errors['create'] = [new GatewayError('rate_limited', 'slow down', 20 * MIN)];
     const s = await reconcileApplications(deps);
     expect(s.rateLimited).toBe(true);
-    expect((await getApplication(db, a.id))!.channelState).toBe('pending_create');
-    expect((await getApplication(db, b.id))!.channelState).toBe('open');                       // the other server was not blocked
+    expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('pending_create');
+    expect((await getApplication(db, b.id, b.guildId))!.channelState).toBe('open');                       // the other server was not blocked
     setNow(at(10 * MIN)); expect((await reconcileApplications(deps)).channelsCreated).toBe(0);  // 20 minutes were asked for
     setNow(at(21 * MIN)); expect((await reconcileApplications(deps)).channelsCreated).toBe(1);
   });
@@ -111,7 +111,7 @@ describe('decisions close the channel and notify the applicant', () => {
     const s = await reconcileApplications(deps);
     expect(s.channelsDeleted).toBe(1); expect(s.noticesSent).toBe(1); expect(gw.channels.size).toBe(0);
     expect(gw.dms).toEqual([{ guildId: G, applicationId: a.id, type: 'citizenship', seq: 1, outcome: 'approved', reason: 'welcome' }]);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'deleted', noticeState: 'sent', reviewChannelId: 'chan-1' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'deleted', noticeState: 'sent', reviewChannelId: 'chan-1' });
   });
   it('closed DMs are recorded as failed, not retried, and never block the channel cleanup', async () => {
     const { db, gw, deps } = await world();
@@ -120,7 +120,7 @@ describe('decisions close the channel and notify the applicant', () => {
     gw.dmMode = 'blocked';
     const s = await reconcileApplications(deps);
     expect(s.noticesFailed).toBe(1); expect(gw.channels.size).toBe(0);
-    expect((await getApplication(db, a.id))!.noticeState).toBe('failed');
+    expect((await getApplication(db, a.id, a.guildId))!.noticeState).toBe('failed');
     expect((await reconcileApplications(deps)).noticesFailed).toBe(0);
     expect(gw.dms).toHaveLength(0);
   });
@@ -129,8 +129,8 @@ describe('decisions close the channel and notify the applicant', () => {
     const a = await open(db, 'u1', { wantsChannel: false });
     await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: at(MIN) });
     gw.dmMode = 'error';
-    for (let i = 0; i < 2; i++) { await reconcileApplications(deps); expect((await getApplication(db, a.id))!.noticeState).toBe('pending'); }
-    await reconcileApplications(deps); expect((await getApplication(db, a.id))!.noticeState).toBe('failed');
+    for (let i = 0; i < 2; i++) { await reconcileApplications(deps); expect((await getApplication(db, a.id, a.guildId))!.noticeState).toBe('pending'); }
+    await reconcileApplications(deps); expect((await getApplication(db, a.id, a.guildId))!.noticeState).toBe('failed');
   });
   it('an expired application is closed, its channel removed and the applicant told', async () => {
     const { db, gw, deps, setNow } = await world();
@@ -139,7 +139,7 @@ describe('decisions close the channel and notify the applicant', () => {
     const s = await reconcileApplications(deps);
     expect(s.expired).toBe(1); expect(gw.channels.size).toBe(0);
     expect(gw.dms.map((d) => d.outcome)).toEqual(['expired']);
-    expect(await getApplication(db, a.id)).toMatchObject({ status: 'expired', channelState: 'deleted', noticeState: 'sent' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'expired', channelState: 'deleted', noticeState: 'sent' });
   });
   it('a channel that is already gone counts as deleted', async () => {
     const { db, gw, deps } = await world();
@@ -147,7 +147,7 @@ describe('decisions close the channel and notify the applicant', () => {
     gw.channels.clear();
     await decideApplication(db, { id: a.id, guildId: G, decision: 'rejected', reviewerId: 'adm', now: at(MIN) });
     await reconcileApplications(deps);
-    expect((await getApplication(db, a.id))!.channelState).toBe('deleted');
+    expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('deleted');
   });
   it('a failing delete is retried with back-off; the decision itself is unaffected', async () => {
     const { db, gw, deps, setNow } = await world();
@@ -155,9 +155,9 @@ describe('decisions close the channel and notify the applicant', () => {
     await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: at(MIN) });
     gw.errors['delete'] = [new GatewayError('missing_permission', 'no', undefined, ['ManageChannels'])];
     expect((await reconcileApplications(deps)).channelFailures).toBe(1);
-    expect(await getApplication(db, a.id)).toMatchObject({ status: 'approved', channelState: 'pending_delete', channelAttempts: 1 });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'approved', channelState: 'pending_delete', channelAttempts: 1 });
     setNow(at(10 * MIN)); await reconcileApplications(deps);
-    expect((await getApplication(db, a.id))!.channelState).toBe('deleted');
+    expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('deleted');
   });
 });
 
@@ -167,30 +167,30 @@ describe('the database is the truth: repairs', () => {
     const a = await open(db, 'u1'); await reconcileApplications(deps);
     gw.channels.clear();
     setNow(at(11 * MIN)); await reconcileApplications(deps);                                   // health check finds it missing
-    expect(await getApplication(db, a.id)).toMatchObject({ status: 'pending', channelState: 'pending_create' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'pending', channelState: 'pending_create' });
     await reconcileApplications(deps);
     expect(gw.channels.size).toBe(1);
-    expect(await getApplication(db, a.id)).toMatchObject({ status: 'pending', channelState: 'open', reviewChannelId: 'chan-3' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'pending', channelState: 'open', reviewChannelId: 'chan-3' });
   });
   it('a review message deleted by hand is posted again in the same channel', async () => {
     const { db, gw, deps, setNow } = await world();
     const a = await open(db, 'u1'); await reconcileApplications(deps);
     const ch = gw.channels.get('chan-1')!; ch.messages.clear();
     setNow(at(11 * MIN)); await reconcileApplications(deps);
-    expect(ch.messages.size).toBe(1); expect((await getApplication(db, a.id))!.reviewChannelId).toBe('chan-1');
+    expect(ch.messages.size).toBe(1); expect((await getApplication(db, a.id, a.guildId))!.reviewChannelId).toBe('chan-1');
   });
   it('an inconclusive health check (Discord error) changes nothing', async () => {
     const { db, gw, deps, setNow } = await world();
     const a = await open(db, 'u1'); await reconcileApplications(deps);
     gw.errors['exists'] = [new GatewayError('transient', 'discord 503')];
     setNow(at(11 * MIN)); await reconcileApplications(deps);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan-1' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan-1' });
     expect(gw.channels.size).toBe(1);
   });
   it('checkOpenChannel ignores applications that are not open', async () => {
     const { db, deps } = await world();
     const a = await open(db, 'u1', { wantsChannel: false });
-    expect(await checkOpenChannel(deps, a.id)).toBe('skipped');
+    expect(await checkOpenChannel(deps, a)).toBe('skipped');
   });
 });
 
@@ -200,16 +200,16 @@ describe('completion after approval survives a crash', () => {
     const a = await open(db, 'u1', { wantsChannel: false });
     await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: at(MIN) });
     await reconcileApplications(deps);
-    expect((await getApplication(db, a.id))!.completedAt).toBeNull();                          // nothing registered yet: untouched
+    expect((await getApplication(db, a.id, a.guildId))!.completedAt).toBeNull();                          // nothing registered yet: untouched
     let calls = 0;
     deps.completers = { citizenship: async () => (++calls === 1 ? { ok: false, error: 'discord down' } : { ok: true }) };
     setNow(at(10 * MIN));
     expect((await reconcileApplications(deps)).completionFailures).toBe(1);
-    expect(await getApplication(db, a.id)).toMatchObject({ completedAt: null, completionAttempts: 1, completionError: 'discord down' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ completedAt: null, completionAttempts: 1, completionError: 'discord down' });
     expect((await reconcileApplications(deps)).completed).toBe(0);                             // spaced out: not retried within 2 minutes
     setNow(at(13 * MIN));
     expect((await reconcileApplications(deps)).completed).toBe(1);
-    expect((await getApplication(db, a.id))!.completedAt).not.toBeNull();
+    expect((await getApplication(db, a.id, a.guildId))!.completedAt).not.toBeNull();
     expect((await reconcileApplications(deps)).completed).toBe(0); expect(calls).toBe(2);
   });
   it('a completer that throws is recorded, not propagated', async () => {
@@ -218,7 +218,7 @@ describe('completion after approval survives a crash', () => {
     await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: at(MIN) });
     deps.completers = { citizenship: async () => { throw new Error('kaboom'); } };
     await expect(reconcileApplications(deps)).resolves.toMatchObject({ completionFailures: 1 });
-    expect((await getApplication(db, a.id))!.completionError).toBe('kaboom');
+    expect((await getApplication(db, a.id, a.guildId))!.completionError).toBe('kaboom');
   });
   it('rejected applications are never completed', async () => {
     const { db, deps } = await world();
@@ -243,7 +243,7 @@ describe('orphan sweep', () => {
     const rep = await sweepOrphanChannels(deps, G);
     expect(rep).toEqual({ deleted: 1, adopted: 1, unknown: ['c-unknown'] });
     expect([...gw.channels.keys()].sort()).toEqual(['c-other-guild', 'c-pend', 'c-unknown']);
-    expect(await getApplication(db, pend.id)).toMatchObject({ reviewChannelId: 'c-pend', channelState: 'open' });
+    expect(await getApplication(db, pend.id, pend.guildId)).toMatchObject({ reviewChannelId: 'c-pend', channelState: 'open' });
   });
   it('a delete that Discord refuses is not counted and is left for the next pass', async () => {
     const { db, gw, deps } = await world();

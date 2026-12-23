@@ -85,19 +85,19 @@ describe('ambassador authorizations', () => {
     await expect(db.query(`UPDATE embassy_authorizations SET status='active', granted_at=NULL WHERE status='granting'`)).rejects.toThrow();        // 'active' needs its grant time
   });
   it('grant bookkeeping: failures back off and are listed for retry, success activates, a dashboard retry clears the back-off', async () => {
-    const db = await world(); const e = (await mk(db) as { ok: true; embassy: { id: string } }).embassy; const { authorization: a } = await grant(db, e.id);
+    const db = await world(); const e = (await mk(db) as { ok: true; embassy: { id: string; guildId: string } }).embassy; const { authorization: a } = await grant(db, e.id);
     const t0 = new Date('2026-12-06T12:00:00Z'); expect((await listPendingGrants(db, t0)).map((x) => x.id)).toEqual([a.id]);
-    await recordGrant(db, a.id, { ok: false, error: 'role_not_assignable', now: t0 }); expect((await listPendingGrants(db, t0)).length).toBe(0);
+    await recordGrant(db, a, { ok: false, error: 'role_not_assignable', now: t0 }); expect((await listPendingGrants(db, t0)).length).toBe(0);
     expect((await listPendingGrants(db, new Date(t0.getTime() + 10 * 60_000))).length).toBe(1);
-    await recordGrant(db, a.id, { ok: false, error: 'embassy_changed', permanent: true, now: t0 }); expect((await listPendingGrants(db, new Date(t0.getTime() + 86_400_000))).length).toBe(0);
+    await recordGrant(db, a, { ok: false, error: 'embassy_changed', permanent: true, now: t0 }); expect((await listPendingGrants(db, new Date(t0.getTime() + 86_400_000))).length).toBe(0);
     expect(await requeueGrant(db, a.id, G, 'adm')).toBe(true); expect((await listPendingGrants(db, t0)).length).toBe(1); expect(await requeueGrant(db, a.id, H, 'adm')).toBe(false);
-    await recordGrant(db, a.id, { ok: true, now: t0 }); expect(await getLiveAuthorization(db, e.id, '1')).toMatchObject({ status: 'active', grantError: null }); expect(await requeueGrant(db, a.id, G, 'adm')).toBe(false);
+    await recordGrant(db, a, { ok: true, now: t0 }); expect(await getLiveAuthorization(db, e, '1')).toMatchObject({ status: 'active', grantError: null }); expect(await requeueGrant(db, a.id, G, 'adm')).toBe(false);
   });
   it('a permanent completion failure stops the application engine from retrying (an administrator can still requeue)', async () => {
     const db = await world(); await setApprovalSettings(db, { guildId: G, actor: null, embassyApprovalRequired: true });
     const r = await createApplication(db, { guildId: G, type: 'embassy', applicantDiscordId: '1', playerId: 'p1', subject: 'pl' }); if (!r.ok) throw new Error(r.code);
     await db.query(`UPDATE applications SET status='approved', decided_by='rev', decided_at=now() WHERE id=$1`, [r.application.id]);
-    await recordCompletion(db, r.application.id, { ok: false, error: 'not_eligible', permanent: true, fence: ADMIN_UNFENCED });
+    await recordCompletion(db, r.application, { ok: false, error: 'not_eligible', permanent: true, fence: ADMIN_UNFENCED });
     const { listAwaitingCompletion, requeueCompletion } = await import('../src/index.js');
     expect(await listAwaitingCompletion(db, 10, new Date(Date.now() + 86_400_000))).toHaveLength(0);
     expect(await requeueCompletion(db, r.application.id, G, 'adm')).toBe(true); expect(await listAwaitingCompletion(db, 10, new Date(Date.now() + 86_400_000))).toHaveLength(1);

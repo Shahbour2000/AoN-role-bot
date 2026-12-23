@@ -1,6 +1,6 @@
 import type { TemplateKind, TemplatePlan, TemplateResourceType, TrackedResource } from '@aon/core';
 import { audit } from './audit.js';
-import type { Db } from './db.js';
+import type { Db, Scoped } from './db.js';
 import { dbNow } from './clock.js';
 
 /**
@@ -58,7 +58,7 @@ export async function confirmTemplateRun(db: Db, a: { id: string; guildId: strin
       if (cur.status !== 'planned') return { ok: false, code: 'NOT_PLANNED' };
       if (cur.plan_hash !== a.planHash) return { ok: false, code: 'PLAN_MISMATCH' };
       if ((await t.query('SELECT 1 FROM template_runs WHERE guild_id=$1 AND status = ANY($2::text[]) LIMIT 1', [a.guildId, ACTIVE])).rows.length) return { ok: false, code: 'ACTIVE_RUN' };
-      const r = (await t.query<Row>(`UPDATE template_runs SET status='queued', confirmed_by=$2, confirmed_at=$3, resume_at=$3 WHERE id=$1 RETURNING *`, [a.id, a.actor, now])).rows[0]!;
+      const r = (await t.query<Row>(`UPDATE template_runs SET status='queued', confirmed_by=$2, confirmed_at=$3, resume_at=$3 WHERE id=$1 AND guild_id=$4 RETURNING *`, [a.id, a.actor, now, a.guildId])).rows[0]!;
       await audit(t, { guildId: a.guildId, actor: a.actor, action: 'template.confirmed', target: a.id, details: { kind: cur.kind, version: cur.template_version, planHash: cur.plan_hash } });
       return { ok: true, run: map(r) };
     });
@@ -87,9 +87,9 @@ export async function claimTemplateRun(db: Db, o: { now?: Date; owner?: string; 
   return r ? map(r) : null;
 }
 /** Extends the lease while the worker is still alive. False = the lease was lost: stop. */
-export async function renewTemplateLease(db: Db, run: { id: string; fence: number }, o: { now?: Date; leaseMs?: number } = {}): Promise<boolean> {
+export async function renewTemplateLease(db: Db, run: { id: string; guildId: string; fence: number }, o: { now?: Date; leaseMs?: number } = {}): Promise<boolean> {
   const now = await dbNow(db, o.now);
-  return (await db.query(`UPDATE template_runs SET lease_expires_at=$3 WHERE id=$1 AND fence=$2 AND status='running' RETURNING id`, [run.id, run.fence, new Date(now.getTime() + (o.leaseMs ?? TEMPLATE_LEASE_MS))])).rows.length > 0;
+  return (await db.query(`UPDATE template_runs SET lease_expires_at=$3 WHERE id=$1 AND fence=$2 AND guild_id=$4 AND status='running' RETURNING id`, [run.id, run.fence, new Date(now.getTime() + (o.leaseMs ?? TEMPLATE_LEASE_MS)), run.guildId])).rows.length > 0;
 }
 /** An administrator asks a stopped run (partial / failed) to try its unfinished steps again. Finished steps stay finished. */
 export async function requeueTemplateRun(db: Db, a: { id: string; guildId: string; actor: string; now?: Date }): Promise<{ ok: true } | { ok: false; code: 'NOT_FOUND' | 'NOT_RESUMABLE' | 'ACTIVE_RUN' }> {
@@ -99,20 +99,20 @@ export async function requeueTemplateRun(db: Db, a: { id: string; guildId: strin
       const cur = (await t.query<Row>('SELECT * FROM template_runs WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.id, a.guildId])).rows[0];
       if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
       if (cur.status !== 'partial' && cur.status !== 'failed') return { ok: false as const, code: 'NOT_RESUMABLE' as const };
-      await t.query(`UPDATE template_run_steps SET state='pending', error=NULL WHERE run_id=$1 AND state IN ('failed','skipped')`, [a.id]);
-      await t.query(`UPDATE template_runs SET status='queued', resume_at=$2, finished_at=NULL, last_error=NULL WHERE id=$1`, [a.id, now]);
+      await t.query(`UPDATE template_run_steps SET state='pending', error=NULL WHERE run_id=$1 AND guild_id=$2 AND state IN ('failed','skipped')`, [a.id, a.guildId]);
+      await t.query(`UPDATE template_runs SET status='queued', resume_at=$2, finished_at=NULL, last_error=NULL WHERE id=$1 AND guild_id=$3`, [a.id, now, a.guildId]);
       await audit(t, { guildId: a.guildId, actor: a.actor, action: 'template.resumed', target: a.id });
       return { ok: true as const };
     });
   } catch (e) { if (/unique|duplicate/i.test(e instanceof Error ? e.message : '')) return { ok: false, code: 'ACTIVE_RUN' }; throw e; }
 }
-export async function pauseTemplateRun(db: Db, run: { id: string; fence: number }, o: { resumeAt: Date; error: string }): Promise<boolean> {
-  return (await db.query(`UPDATE template_runs SET status='paused', resume_at=$3, last_error=$4, lease_owner=NULL, lease_expires_at=NULL WHERE id=$1 AND fence=$2 AND status='running' RETURNING id`, [run.id, run.fence, o.resumeAt, o.error.slice(0, 300)])).rows.length > 0;
+export async function pauseTemplateRun(db: Db, run: { id: string; guildId: string; fence: number }, o: { resumeAt: Date; error: string }): Promise<boolean> {
+  return (await db.query(`UPDATE template_runs SET status='paused', resume_at=$3, last_error=$4, lease_owner=NULL, lease_expires_at=NULL WHERE id=$1 AND fence=$2 AND guild_id=$5 AND status='running' RETURNING id`, [run.id, run.fence, o.resumeAt, o.error.slice(0, 300), run.guildId])).rows.length > 0;
 }
-export async function finishTemplateRun(db: Db, run: { id: string; fence: number }, o: { status: 'completed' | 'partial' | 'failed'; summary: Record<string, unknown>; error?: string | null; now?: Date }): Promise<boolean> {
+export async function finishTemplateRun(db: Db, run: { id: string; guildId: string; fence: number }, o: { status: 'completed' | 'partial' | 'failed'; summary: Record<string, unknown>; error?: string | null; now?: Date }): Promise<boolean> {
   const finishedAt = await dbNow(db, o.now);
   return db.tx(async (t) => {
-    const r = (await t.query<Row>(`UPDATE template_runs SET status=$3, finished_at=$4, summary=$5, last_error=$6, resume_at=NULL, lease_owner=NULL, lease_expires_at=NULL WHERE id=$1 AND fence=$2 AND status='running' RETURNING *`, [run.id, run.fence, o.status, finishedAt, JSON.stringify(o.summary), o.error?.slice(0, 300) ?? null])).rows[0];
+    const r = (await t.query<Row>(`UPDATE template_runs SET status=$3, finished_at=$4, summary=$5, last_error=$6, resume_at=NULL, lease_owner=NULL, lease_expires_at=NULL WHERE id=$1 AND fence=$2 AND guild_id=$7 AND status='running' RETURNING *`, [run.id, run.fence, o.status, finishedAt, JSON.stringify(o.summary), o.error?.slice(0, 300) ?? null, run.guildId])).rows[0];
     if (r) await audit(t, { guildId: r.guild_id, actor: null, action: `template.${o.status}`, target: run.id, details: { kind: r.kind, summary: o.summary } });
     return !!r;
   });
@@ -128,14 +128,14 @@ export async function ensureRunSteps(db: Db, run: { id: string; guildId: string 
   for (const s of steps) await db.query(`INSERT INTO template_run_steps (run_id, guild_id, position, resource_key, resource_type, action, state, discord_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (run_id, resource_key) DO NOTHING`,
     [run.id, run.guildId, s.position, s.key, s.type, s.action, s.state ?? 'pending', s.discordId ?? null]);
 }
-export async function listRunSteps(db: Db, runId: string): Promise<RunStep[]> {
-  return (await db.query<SRow>('SELECT * FROM template_run_steps WHERE run_id=$1 ORDER BY position', [runId])).rows.map(mapS);
+export async function listRunSteps(db: Db, run: Scoped): Promise<RunStep[]> {
+  return (await db.query<SRow>('SELECT * FROM template_run_steps WHERE run_id=$1 AND guild_id=$2 ORDER BY position', [run.id, run.guildId])).rows.map(mapS);
 }
 /** Records a step's state. Refused (StaleLeaseError) when the caller's lease is no longer the run's current one. */
-export async function updateRunStep(db: Db, run: { id: string; fence: number }, key: string, o: { state: StepState; discordId?: string | null; error?: string | null; countAttempt?: boolean }): Promise<void> {
+export async function updateRunStep(db: Db, run: { id: string; guildId: string; fence: number }, key: string, o: { state: StepState; discordId?: string | null; error?: string | null; countAttempt?: boolean }): Promise<void> {
   const r = await db.query(`UPDATE template_run_steps s SET state=$4, discord_id=COALESCE($5, discord_id), error=$6, attempts=attempts + CASE WHEN $7::boolean THEN 1 ELSE 0 END, updated_at=now()
-    WHERE s.run_id=$1 AND s.resource_key=$2 AND EXISTS (SELECT 1 FROM template_runs r WHERE r.id=s.run_id AND r.fence=$3 AND r.status='running') RETURNING s.id`,
-    [run.id, key, run.fence, o.state, o.discordId ?? null, o.error?.slice(0, 300) ?? null, o.countAttempt ?? false]);
+    WHERE s.run_id=$1 AND s.guild_id=$8 AND s.resource_key=$2 AND EXISTS (SELECT 1 FROM template_runs r WHERE r.id=s.run_id AND r.guild_id=s.guild_id AND r.fence=$3 AND r.status='running') RETURNING s.id`,
+    [run.id, key, run.fence, o.state, o.discordId ?? null, o.error?.slice(0, 300) ?? null, o.countAttempt ?? false, run.guildId]);
   if (!r.rows.length) throw new StaleLeaseError();
 }
 
@@ -151,11 +151,11 @@ export const trackedOf = (rows: readonly TemplateResourceRow[]): TrackedResource
  * Remembers a Discord resource the bot CREATED for a template key (a re-created one replaces the old id). Only resources the bot made are ever recorded. The id can belong to
  * only one template resource in a server. Refused (StaleLeaseError) when the caller's lease is no longer the run's current one.
  */
-export async function recordTemplateResource(db: Db, a: { guildId: string; kind: TemplateKind; key: string; type: TemplateResourceType; discordId: string; name: string; version: number; run: { id: string; fence: number } }): Promise<{ ok: true } | { ok: false; code: 'ID_IN_USE' }> {
+export async function recordTemplateResource(db: Db, a: { guildId: string; kind: TemplateKind; key: string; type: TemplateResourceType; discordId: string; name: string; version: number; run: { id: string; guildId: string; fence: number } }): Promise<{ ok: true } | { ok: false; code: 'ID_IN_USE' }> {
   try {
     const r = await db.query(
       `INSERT INTO template_resources (guild_id, kind, resource_key, resource_type, discord_id, name, origin, template_version, run_id)
-       SELECT $1,$2,$3,$4,$5,$6,'created',$7,$8 WHERE EXISTS (SELECT 1 FROM template_runs WHERE id=$8 AND fence=$9 AND status='running')
+       SELECT $1,$2,$3,$4,$5,$6,'created',$7,$8 WHERE EXISTS (SELECT 1 FROM template_runs WHERE guild_id=$1 AND id=$8 AND fence=$9 AND status='running')
        ON CONFLICT (guild_id, kind, resource_key) DO UPDATE SET discord_id=EXCLUDED.discord_id, name=EXCLUDED.name, template_version=EXCLUDED.template_version, run_id=EXCLUDED.run_id RETURNING id`,
       [a.guildId, a.kind, a.key, a.type, a.discordId, a.name, a.version, a.run.id, a.run.fence]);
     if (!r.rows.length) throw new StaleLeaseError();

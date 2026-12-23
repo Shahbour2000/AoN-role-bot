@@ -122,7 +122,7 @@ describe('ownership of a sync job', () => {
     expect(await isSucceededScheduledRun(db, 'A', j.jobId)).toBe(true);
     expect(await isSucceededScheduledRun(db, 'B', j.jobId)).toBe(false);                    // another server
     expect(await isSucceededScheduledRun(db, 'A', 'sync-job-1')).toBe(false);               // made-up key
-    expect((await getSyncJobStartedAt(db, j.jobId))?.getTime()).toBe(T0.getTime());
+    expect((await getSyncJobStartedAt(db, j.guildId, j.jobId))?.getTime()).toBe(T0.getTime());
     const manual = await start('A', 'all', undefined, at(2 * M)); await finishSyncJob(db, manual, 'succeeded', {});
     expect(await isSucceededScheduledRun(db, 'A', manual.jobId)).toBe(false);               // a manual run never counts
   });

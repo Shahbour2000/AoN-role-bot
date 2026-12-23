@@ -34,6 +34,9 @@ export function mapDiscordError(e: unknown): GatewayError {
 }
 const wrap = async <T>(fn: () => Promise<T>): Promise<T> => { try { return await fn(); } catch (e) { throw mapDiscordError(e); } };
 
+/** Channel ids are global in Discord: one that is not in the server we are acting for is never read or written. */
+const inGuild = (ch: object, guildId: string): boolean => 'guildId' in ch && ch.guildId === guildId;
+
 export class DiscordReviewGateway implements ReviewGateway {
   constructor(private readonly client: Client, private readonly db: Db) {}
 
@@ -102,7 +105,7 @@ export class DiscordReviewGateway implements ReviewGateway {
     const lang = await this.lang(guildId);
     return wrap(async () => {
       const ch = await this.client.channels.fetch(channelId);
-      if (!ch || !ch.isTextBased() || !('send' in ch)) throw new GatewayError('not_found', 'review channel is not a text channel');
+      if (!ch || !inGuild(ch, guildId) || !ch.isTextBased() || !('send' in ch)) throw new GatewayError('not_found', 'review channel is not a text channel');
       const user = await this.client.users.fetch(data.applicantDiscordId).catch(() => null);
       const m = renderReviewMessage(lang, data, { discordUsername: user?.username ?? null });
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(m.buttons.map((b) => new ButtonBuilder().setCustomId(b.id).setLabel(b.label).setStyle(b.style === 'success' ? ButtonStyle.Success : ButtonStyle.Danger)));
@@ -111,10 +114,10 @@ export class DiscordReviewGateway implements ReviewGateway {
     });
   }
 
-  async messageExists(channelId: string, messageId: string): Promise<boolean> {
+  async messageExists(guildId: string, channelId: string, messageId: string): Promise<boolean> {
     try {
       const ch = await this.client.channels.fetch(channelId);
-      if (!ch || !ch.isTextBased()) return false;
+      if (!ch || !inGuild(ch, guildId) || !ch.isTextBased()) return false;
       await ch.messages.fetch(messageId); return true;
     } catch (e) { const m = mapDiscordError(e); if (m.kind === 'not_found') return false; throw m; }
   }

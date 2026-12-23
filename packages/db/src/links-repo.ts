@@ -72,8 +72,8 @@ export async function reviewLink(db: Db, a: { guildId: string; linkId: string; r
       if (clash.some((c) => c.player_id === link.player_id)) return { ok: false, code: 'PLAYER_ALREADY_LINKED' } as const;
       if (clash.length) return { ok: false, code: 'USER_ALREADY_LINKED' } as const;
     }
-    await t.query(`UPDATE account_links SET status=$1, method=CASE WHEN $1='verified' THEN 'staff_approved' ELSE method END, reviewed_by=$2, reviewed_at=now(), reason=$3, conflict=false WHERE id=$4`,
-      [a.approve ? 'verified' : 'rejected', a.reviewerId, a.reason ?? null, a.linkId]);
+    await t.query(`UPDATE account_links SET status=$1, method=CASE WHEN $1='verified' THEN 'staff_approved' ELSE method END, reviewed_by=$2, reviewed_at=now(), reason=$3, conflict=false WHERE id=$4 AND guild_id=$5`,
+      [a.approve ? 'verified' : 'rejected', a.reviewerId, a.reason ?? null, a.linkId, a.guildId]);
     if (a.approve) { // competing pending claims on that player are auto-rejected
       await t.query(`UPDATE account_links SET status='rejected', reviewed_by=$1, reviewed_at=now(), reason='player linked to another user', conflict=false WHERE guild_id=$2 AND player_id=$3 AND status='pending' AND id<>$4`, [a.reviewerId, a.guildId, link.player_id, a.linkId]);
     }
@@ -82,16 +82,26 @@ export async function reviewLink(db: Db, a: { guildId: string; linkId: string; r
   });
 }
 
-export type ForceResult = { ok: true; replaced: string[]; /** other servers' links ended by `replace` (the caller strips their roles) */ displaced: GlobalUnlinkResult[] } | { ok: false; code: 'CONFLICT_REQUIRES_REPLACE' | 'GLOBAL_CONFLICT' };
+export type ForceResult = { ok: true; replaced: string[]; /** links ended by `replace`, all in this server (the caller strips their roles) */ displaced: GlobalUnlinkResult[] } | { ok: false; code: 'CONFLICT_REQUIRES_REPLACE' | 'GLOBAL_CONFLICT' };
+
+/** Does this identity pair have a live or pending link in any server other than `guildId`? A yes / no only: nothing about that server leaves this function. */
+async function usedOutside(t: Db, g: { discord_user_id: string; player_id: string }, guildId: string): Promise<boolean> {
+  return (await t.query(`SELECT 1 FROM account_links WHERE guild_id <> $3 AND discord_user_id=$1 AND player_id=$2 AND status IN ('verified','admin_linked','pending') LIMIT 1`, [g.discord_user_id, g.player_id, guildId])).rows.length > 0;
+}
 
 /** /force link. By default refuses to displace an existing active link; `replace` unlinks them (audited, reversible via audit). */
 export async function forceLink(db: Db, a: { guildId: string; adminId: string; discordUserId: string; playerId: string; username: string | null; reason?: string; replace?: boolean }): Promise<ForceResult> {
   return db.tx(async (t) => {
     // Global identity first: a server administrator can never break a PROVEN (company-verified) link that other servers rely on.
-    const globals = (await t.query<{ discord_user_id: string; player_id: string; method: GlobalMethod }>(`SELECT discord_user_id, player_id, method FROM global_links WHERE status='active' AND (player_id=$1 OR discord_user_id=$2) FOR UPDATE`, [a.playerId, a.discordUserId])).rows;
+    const globals = (await t.query<{ discord_user_id: string; player_id: string; method: GlobalMethod; verified_in_guild: string | null }>(`SELECT discord_user_id, player_id, method, verified_in_guild FROM global_links WHERE status='active' AND (player_id=$1 OR discord_user_id=$2) FOR UPDATE`, [a.playerId, a.discordUserId])).rows;
     const clashing = globals.filter((g) => !(g.discord_user_id === a.discordUserId && g.player_id === a.playerId));
     if (clashing.some((g) => isProof(g.method))) return { ok: false, code: 'GLOBAL_CONFLICT' } as const;
     if (clashing.length && !a.replace) return { ok: false, code: 'CONFLICT_REQUIRES_REPLACE' } as const;
+    // `replace` displaces only an assertion that lives entirely in THIS server. One made or used elsewhere belongs to that server too:
+    // this administrator cannot end it (the member can, with /unlink, or a company-name proof overrides it).
+    for (const g of clashing) {
+      if ((g.verified_in_guild !== null && g.verified_in_guild !== a.guildId) || await usedOutside(t, g, a.guildId)) return { ok: false, code: 'GLOBAL_CONFLICT' } as const;
+    }
     const displaced: GlobalUnlinkResult[] = [];
     for (const g of clashing) {
       const r = await unlinkGlobalTx(t, { by: { playerId: g.player_id }, actorId: a.adminId, action: 'link.unlinked_by_replace', reason: a.reason ?? 'replaced by admin link', auditGuildId: a.guildId });
@@ -100,7 +110,7 @@ export async function forceLink(db: Db, a: { guildId: string; adminId: string; d
     const { rows: existing } = await t.query<LinkRow>(`SELECT * FROM account_links WHERE guild_id=$1 AND status IN ('verified','admin_linked') AND (player_id=$2 OR discord_user_id=$3) FOR UPDATE`, [a.guildId, a.playerId, a.discordUserId]);
     if (existing.length && !a.replace) return { ok: false, code: 'CONFLICT_REQUIRES_REPLACE' } as const;
     for (const e of existing) {
-      await t.query(`UPDATE account_links SET status='unlinked', reviewed_by=$1, reviewed_at=now(), reason='replaced by admin link' WHERE id=$2`, [a.adminId, e.id]);
+      await t.query(`UPDATE account_links SET status='unlinked', reviewed_by=$1, reviewed_at=now(), reason='replaced by admin link' WHERE id=$2 AND guild_id=$3`, [a.adminId, e.id, a.guildId]);
       await audit(t, { guildId: a.guildId, actor: a.adminId, action: 'link.unlinked_by_replace', target: e.player_id, details: { discordUserId: e.discord_user_id } });
     }
     await t.query(`UPDATE account_links SET status='rejected', reason='superseded by admin link', conflict=false WHERE guild_id=$1 AND status='pending' AND (player_id=$2 OR discord_user_id=$3)`, [a.guildId, a.playerId, a.discordUserId]);
@@ -130,7 +140,7 @@ export async function unlinkWithRoles(db: Db, a: { guildId: string; actorId: str
     // Read the roles BEFORE clearing them (RETURNING would otherwise hand back the already-cleared value).
     const { rows } = await t.query<{ player_id: string; status: string; managed_role_ids: string[] }>(
       `WITH target AS (SELECT id, status, managed_role_ids FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND status IN ('verified','admin_linked','pending') FOR UPDATE)
-       UPDATE account_links l SET status='unlinked', reviewed_by=$3, reviewed_at=now(), managed_role_ids='{}' FROM target WHERE l.id = target.id
+       UPDATE account_links l SET status='unlinked', reviewed_by=$3, reviewed_at=now(), managed_role_ids='{}' FROM target WHERE l.guild_id=$1 AND l.id = target.id
        RETURNING l.player_id, target.status AS status, target.managed_role_ids AS managed_role_ids`, [a.guildId, a.discordUserId, a.actorId]);
     for (const r of rows) await audit(t, { guildId: a.guildId, actor: a.actorId, action: a.action ?? 'link.unlinked', target: r.player_id, details: { discordUserId: a.discordUserId } });
     return rows.map((r) => ({ discordUserId: a.discordUserId, playerId: r.player_id, status: r.status, managedRoleIds: r.managed_role_ids }));

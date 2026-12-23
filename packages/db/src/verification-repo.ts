@@ -1,14 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { generateVerificationCode, hashVerificationCode, VERIFICATION } from '@aon/core';
 import { audit } from './audit.js';
-import type { Db } from './db.js';
-import { ensureGuildLinkTx, isProof, unlinkGlobalTx, type GlobalMethod, type GlobalUnlinkResult } from './global-links-repo.js';
+import type { Db, Scoped } from './db.js';
+import { ensureGuildLinkTx, isProof, unlinkGlobalTx, usableIn, type GlobalMethod, type GlobalUnlinkResult } from './global-links-repo.js';
 
 export type AttemptStatus = 'pending' | 'verified' | 'expired' | 'cancelled' | 'locked' | 'superseded';
 export interface Attempt { id: string; guildId: string; discordUserId: string; playerId: string; playerUsername: string | null; codeHash: string; status: AttemptStatus; createdAt: Date; expiresAt: Date; checkCount: number; lastCheckAt: Date | null; lastResult: string | null }
 interface Row { id: string; guild_id: string; discord_user_id: string; player_id: string; player_username: string | null; code_hash: string; status: AttemptStatus; created_at: Date; expires_at: Date; check_count: number; last_check_at: Date | null; last_result: string | null }
 const map = (r: Row): Attempt => ({ id: r.id, guildId: r.guild_id, discordUserId: r.discord_user_id, playerId: r.player_id, playerUsername: r.player_username, codeHash: r.code_hash, status: r.status, createdAt: r.created_at, expiresAt: r.expires_at, checkCount: r.check_count, lastCheckAt: r.last_check_at, lastResult: r.last_result });
 const isUnique = (e: unknown) => /unique|duplicate/i.test(e instanceof Error ? e.message : '');
+
+interface GlobalRow { id: string; discord_user_id: string; player_id: string; method: GlobalMethod; verified_in_guild: string | null }
+/** Does this active global link bind the member in `guildId` (proven, asserted here, or in use here)? */
+async function bindsIn(t: Db, g: GlobalRow, guildId: string): Promise<boolean> {
+  if (usableIn(g.method, g.verified_in_guild, guildId)) return true;
+  return (await t.query(`SELECT 1 FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND player_id=$3 AND status IN ('verified','admin_linked')`, [guildId, g.discord_user_id, g.player_id])).rows.length > 0;
+}
 
 export type CreateResult =
   | { ok: true; attemptId: string; code: string; expiresAt: Date }
@@ -20,7 +27,8 @@ export async function createAttempt(db: Db, a: { guildId: string; discordUserId:
   try {
     return await db.tx(async (t) => {
       await t.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`verify:${a.discordUserId}`]);      // one opener per member at a time
-      const mine = (await t.query<{ player_id: string }>(`SELECT player_id FROM global_links WHERE status='active' AND discord_user_id=$1`, [a.discordUserId])).rows[0];
+      const held = (await t.query<GlobalRow>(`SELECT id, discord_user_id, player_id, method, verified_in_guild FROM global_links WHERE status='active' AND discord_user_id=$1`, [a.discordUserId])).rows[0];
+      const mine = held && await bindsIn(t, held, a.guildId) ? held : null;          // another server's unproven assertion neither counts nor blocks here
       if (mine) return { ok: false, code: mine.player_id === a.playerId ? 'ALREADY_LINKED_SELF' : 'USER_LINKED_OTHER', existingPlayerId: mine.player_id } as const;
       const owner = (await t.query<{ method: GlobalMethod }>(`SELECT method FROM global_links WHERE status='active' AND player_id=$1`, [a.playerId])).rows[0];
       if (owner && isProof(owner.method)) return { ok: false, code: 'PLAYER_LINKED_OTHER' } as const;      // a proven link is never displaced here
@@ -37,49 +45,49 @@ export async function createAttempt(db: Db, a: { guildId: string; discordUserId:
   } catch (e) { if (isUnique(e)) return { ok: false, code: 'RATE_LIMITED' }; throw e; }
 }
 
-export async function getAttempt(db: Db, id: string): Promise<Attempt | null> {
+export async function getAttempt(db: Db, guildId: string, id: string): Promise<Attempt | null> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
-  const { rows } = await db.query<Row>('SELECT * FROM verification_attempts WHERE id=$1', [id]);
+  const { rows } = await db.query<Row>('SELECT * FROM verification_attempts WHERE id=$1 AND guild_id=$2', [id, guildId]);
   return rows[0] ? map(rows[0]) : null;
 }
-export async function getPendingAttemptForUser(db: Db, discordUserId: string, now: Date = new Date()): Promise<Attempt | null> {
-  const { rows } = await db.query<Row>(`SELECT * FROM verification_attempts WHERE discord_user_id=$1 AND status='pending' AND expires_at > $2`, [discordUserId, now]);
+export async function getPendingAttemptForUser(db: Db, guildId: string, discordUserId: string, now: Date = new Date()): Promise<Attempt | null> {
+  const { rows } = await db.query<Row>(`SELECT * FROM verification_attempts WHERE discord_user_id=$1 AND status='pending' AND expires_at > $2 AND guild_id=$3`, [discordUserId, now, guildId]);
   return rows[0] ? map(rows[0]) : null;
 }
 
 export type CheckGate = { ok: true; attempt: Attempt } | { ok: false; code: 'NOT_FOUND' | 'NOT_PENDING' | 'EXPIRED' | 'LOCKED' | 'TOO_SOON'; retryAfterMs?: number };
 /** Gate in front of every game-API check: owner only, still pending, not expired, within the check limit and the minimum interval. Counts the check. */
-export async function beginCheck(db: Db, a: { attemptId: string; discordUserId: string; now?: Date }): Promise<CheckGate> {
+export async function beginCheck(db: Db, a: { attemptId: string; discordUserId: string; guildId: string; now?: Date }): Promise<CheckGate> {
   const now = a.now ?? new Date();
   if (!/^[0-9a-f-]{36}$/i.test(a.attemptId)) return { ok: false, code: 'NOT_FOUND' };
   return db.tx(async (t) => {
-    const r = (await t.query<Row>('SELECT * FROM verification_attempts WHERE id=$1 AND discord_user_id=$2 FOR UPDATE', [a.attemptId, a.discordUserId])).rows[0];   // somebody else's id is simply "not found"
+    const r = (await t.query<Row>('SELECT * FROM verification_attempts WHERE id=$1 AND discord_user_id=$2 AND guild_id=$3 FOR UPDATE', [a.attemptId, a.discordUserId, a.guildId])).rows[0];   // somebody else's id is simply "not found"
     if (!r) return { ok: false, code: 'NOT_FOUND' } as const;
     if (r.status !== 'pending') return { ok: false, code: 'NOT_PENDING' } as const;
     if (r.expires_at.getTime() <= now.getTime()) {
-      await t.query(`UPDATE verification_attempts SET status='expired', closed_at=$2, close_reason='expired' WHERE id=$1`, [r.id, now]);
+      await t.query(`UPDATE verification_attempts SET status='expired', closed_at=$2, close_reason='expired' WHERE id=$1 AND guild_id=$3`, [r.id, now, a.guildId]);
       await audit(t, { guildId: r.guild_id, actor: r.discord_user_id, action: 'verification.expired', target: r.player_id, details: { attemptId: r.id } });
       return { ok: false, code: 'EXPIRED' } as const;
     }
     if (r.check_count >= VERIFICATION.maxChecks) {
-      await t.query(`UPDATE verification_attempts SET status='locked', closed_at=$2, close_reason='too many checks' WHERE id=$1`, [r.id, now]);
+      await t.query(`UPDATE verification_attempts SET status='locked', closed_at=$2, close_reason='too many checks' WHERE id=$1 AND guild_id=$3`, [r.id, now, a.guildId]);
       await audit(t, { guildId: r.guild_id, actor: r.discord_user_id, action: 'verification.locked', target: r.player_id, details: { attemptId: r.id } });
       return { ok: false, code: 'LOCKED' } as const;
     }
     if (r.last_check_at && now.getTime() - r.last_check_at.getTime() < VERIFICATION.minCheckIntervalMs) return { ok: false, code: 'TOO_SOON', retryAfterMs: VERIFICATION.minCheckIntervalMs - (now.getTime() - r.last_check_at.getTime()) } as const;
-    await t.query('UPDATE verification_attempts SET check_count=check_count+1, last_check_at=$2 WHERE id=$1', [r.id, now]);
+    await t.query('UPDATE verification_attempts SET check_count=check_count+1, last_check_at=$2 WHERE id=$1 AND guild_id=$3', [r.id, now, a.guildId]);
     return { ok: true, attempt: map({ ...r, check_count: r.check_count + 1, last_check_at: now }) } as const;
   });
 }
 /** Records why a check did not verify; an API outage does not use up one of the member's checks. */
-export async function endCheck(db: Db, attemptId: string, result: 'code_not_found' | 'api_down' | 'player_missing' | 'incomplete_data'): Promise<void> {
-  await db.query(`UPDATE verification_attempts SET last_result=$2, check_count = CASE WHEN $2 IN ('api_down','incomplete_data') THEN GREATEST(check_count-1,0) ELSE check_count END WHERE id=$1 AND status='pending'`, [attemptId, result]);
+export async function endCheck(db: Db, attempt: Scoped, result: 'code_not_found' | 'api_down' | 'player_missing' | 'incomplete_data'): Promise<void> {
+  await db.query(`UPDATE verification_attempts SET last_result=$2, check_count = CASE WHEN $2 IN ('api_down','incomplete_data') THEN GREATEST(check_count-1,0) ELSE check_count END WHERE id=$1 AND guild_id=$3 AND status='pending'`, [attempt.id, result, attempt.guildId]);
 }
 
-export async function cancelAttempt(db: Db, a: { attemptId: string; discordUserId: string; now?: Date }): Promise<boolean> {
+export async function cancelAttempt(db: Db, a: { attemptId: string; discordUserId: string; guildId: string; now?: Date }): Promise<boolean> {
   if (!/^[0-9a-f-]{36}$/i.test(a.attemptId)) return false;
   return db.tx(async (t) => {
-    const { rows } = await t.query<{ guild_id: string; player_id: string }>(`UPDATE verification_attempts SET status='cancelled', closed_at=$3, close_reason='closed by the member' WHERE id=$1 AND discord_user_id=$2 AND status='pending' RETURNING guild_id, player_id`, [a.attemptId, a.discordUserId, a.now ?? new Date()]);
+    const { rows } = await t.query<{ guild_id: string; player_id: string }>(`UPDATE verification_attempts SET status='cancelled', closed_at=$3, close_reason='closed by the member' WHERE id=$1 AND discord_user_id=$2 AND guild_id=$4 AND status='pending' RETURNING guild_id, player_id`, [a.attemptId, a.discordUserId, a.now ?? new Date(), a.guildId]);
     if (rows[0]) await audit(t, { guildId: rows[0].guild_id, actor: a.discordUserId, action: 'verification.cancelled', target: rows[0].player_id, details: { attemptId: a.attemptId } });
     return rows.length > 0;
   });
@@ -87,39 +95,45 @@ export async function cancelAttempt(db: Db, a: { attemptId: string; discordUserI
 
 export type CompleteResult =
   /** `approvalRequired`: the identity was proven and recorded globally, but THIS server wants an administrator's approval before the member becomes a citizen (no server link, no roles yet). */
-  | { ok: true; linkId: string; alreadyLinked: boolean; displaced: GlobalUnlinkResult | null; approvalRequired: boolean }
+  | { ok: true; linkId: string; alreadyLinked: boolean; displaced: GlobalUnlinkResult | null; /** the member's own unproven link to ANOTHER game account, ended by this proof (the caller strips its roles) */ replacedOwn: GlobalUnlinkResult | null; approvalRequired: boolean }
   | { ok: false; code: 'NOT_FOUND' | 'NOT_PENDING' | 'EXPIRED' | 'USER_LINKED_OTHER' | 'PLAYER_LINKED_OTHER' };
 /**
  * Called ONLY after the game API showed the attempt's code in a company of the attempt's player. One transaction: locks the attempt, the
  * global rows of both identities, creates the global link and this server's link, closes the attempt. Concurrent attempts for the same
  * Discord user or game account can never both succeed (partial unique indexes decide; the loser gets a clean refusal).
  */
-export async function completeVerification(db: Db, a: { attemptId: string; discordUserId: string; companyId: string | null; now?: Date }): Promise<CompleteResult> {
+export async function completeVerification(db: Db, a: { attemptId: string; discordUserId: string; guildId: string; companyId: string | null; now?: Date }): Promise<CompleteResult> {
   const now = a.now ?? new Date();
   try {
     return await db.tx(async (t): Promise<CompleteResult> => {
-      const at = (await t.query<Row>('SELECT * FROM verification_attempts WHERE id=$1 AND discord_user_id=$2 FOR UPDATE', [a.attemptId, a.discordUserId])).rows[0];
+      const at = (await t.query<Row>('SELECT * FROM verification_attempts WHERE id=$1 AND discord_user_id=$2 AND guild_id=$3 FOR UPDATE', [a.attemptId, a.discordUserId, a.guildId])).rows[0];
       if (!at) return { ok: false, code: 'NOT_FOUND' };
       if (at.status !== 'pending') return { ok: false, code: 'NOT_PENDING' };
       if (at.expires_at.getTime() <= now.getTime()) return { ok: false, code: 'EXPIRED' };
-      const globals = (await t.query<{ id: string; discord_user_id: string; player_id: string; method: GlobalMethod }>(
-        `SELECT id, discord_user_id, player_id, method FROM global_links WHERE status='active' AND (discord_user_id=$1 OR player_id=$2) FOR UPDATE`, [at.discord_user_id, at.player_id])).rows;
+      const globals = (await t.query<GlobalRow>(
+        `SELECT id, discord_user_id, player_id, method, verified_in_guild FROM global_links WHERE status='active' AND (discord_user_id=$1 OR player_id=$2) FOR UPDATE`, [at.discord_user_id, at.player_id])).rows;
       const exact = globals.find((g) => g.discord_user_id === at.discord_user_id && g.player_id === at.player_id);
-      let displaced: GlobalUnlinkResult | null = null;
+      let displaced: GlobalUnlinkResult | null = null; let replacedOwn: GlobalUnlinkResult | null = null;
+      // The same pair was only asserted so far: the proof turns it into a proven identity.
+      const upgraded = !!exact && !isProof(exact.method);
+      if (upgraded) await t.query(`UPDATE global_links SET method='company_verified', verified_in_guild=$2, attempt_id=$3, verified_at=$4 WHERE id=$1`, [exact!.id, at.guild_id, at.id, now]);
       if (!exact) {
-        if (globals.some((g) => g.discord_user_id === at.discord_user_id)) return { ok: false, code: 'USER_LINKED_OTHER' };
-        const other = globals.find((g) => g.player_id === at.player_id);
+        const own = globals.find((g) => g.discord_user_id === at.discord_user_id);
+        if (own && await bindsIn(t, own, at.guild_id)) return { ok: false, code: 'USER_LINKED_OTHER' };
+        const other = globals.find((g) => g.player_id === at.player_id && g.discord_user_id !== at.discord_user_id);
+        if (other && isProof(other.method)) return { ok: false, code: 'PLAYER_LINKED_OTHER' };
+        // An unproven assertion made elsewhere about THIS member gives way to their own proof.
+        if (own) replacedOwn = await unlinkGlobalTx(t, { by: { discordUserId: at.discord_user_id }, actorId: at.discord_user_id, action: 'link.displaced_by_verification', reason: `verified by company name (attempt ${at.id})`, auditGuildId: at.guild_id });
         if (other) {
-          if (isProof(other.method)) return { ok: false, code: 'PLAYER_LINKED_OTHER' };
           // A real proof of ownership replaces an unproven link (legacy claim / staff approval / forced link). Audited; the caller strips their roles.
           displaced = await unlinkGlobalTx(t, { by: { playerId: at.player_id }, actorId: at.discord_user_id, action: 'link.displaced_by_verification', reason: `verified by company name (attempt ${at.id})`, auditGuildId: at.guild_id });
         }
         await t.query(`INSERT INTO global_links (discord_user_id, player_id, player_username, method, verified_in_guild, attempt_id) VALUES ($1,$2,$3,'company_verified',$4,$5)`, [at.discord_user_id, at.player_id, at.player_username, at.guild_id, at.id]);
       }
       const g = await ensureGuildLinkTx(t, { guildId: at.guild_id, discordUserId: at.discord_user_id });
-      await t.query(`UPDATE verification_attempts SET status='verified', closed_at=$2, close_reason='verified', last_result='verified', company_id=$3, displaced_legacy=$4 WHERE id=$1`, [at.id, now, a.companyId, displaced !== null]);
-      await audit(t, { guildId: at.guild_id, actor: at.discord_user_id, action: 'verification.verified', target: at.player_id, details: { attemptId: at.id, companyId: a.companyId, alreadyLinked: !!exact, displacedUser: displaced?.discordUserId ?? null } });
-      return { ok: true, linkId: g.status === 'created' || g.status === 'exists' ? g.linkId : '', alreadyLinked: !!exact, displaced, approvalRequired: g.status === 'approval_required' };
+      await t.query(`UPDATE verification_attempts SET status='verified', closed_at=$2, close_reason='verified', last_result='verified', company_id=$3, displaced_legacy=$4 WHERE id=$1 AND guild_id=$5`, [at.id, now, a.companyId, displaced !== null, at.guild_id]);
+      await audit(t, { guildId: at.guild_id, actor: at.discord_user_id, action: 'verification.verified', target: at.player_id, details: { attemptId: at.id, companyId: a.companyId, alreadyLinked: !!exact && !upgraded, displacedUser: displaced?.discordUserId ?? null } });
+      return { ok: true, linkId: g.status === 'created' || g.status === 'exists' ? g.linkId : '', alreadyLinked: !!exact && !upgraded, displaced, replacedOwn, approvalRequired: g.status === 'approval_required' };
     });
   } catch (e) {
     if (!isUnique(e)) throw e;

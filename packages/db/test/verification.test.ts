@@ -19,7 +19,7 @@ async function open(db: Db, user: string, player: string, guild = G1, now = T0) 
   if (!r.ok) throw new Error(`open failed: ${r.code}`);
   return r;
 }
-async function ready(db: Db, attemptId: string, user: string, now: Date) { const g = await beginCheck(db, { attemptId, discordUserId: user, now }); if (!g.ok) throw new Error(g.code); return g; }
+async function ready(db: Db, attemptId: string, user: string, now: Date) { const guildId = (await db.query<{ guild_id: string }>('SELECT guild_id FROM verification_attempts WHERE id=$1', [attemptId])).rows[0]!.guild_id; const g = await beginCheck(db, { attemptId, guildId, discordUserId: user, now }); if (!g.ok) throw new Error(g.code); return g; }
 
 describe('migration 0009 keeps existing links and resolves conflicts without deleting anything', () => {
   it('collapses duplicates, keeps the strongest conflicting link, audits the rest', async () => {
@@ -76,8 +76,8 @@ describe('verification attempts', () => {
     const a = await open(db, U1, 'P1'); const b = await open(db, U1, 'P1', G1, at(1000));
     expect(b.code).not.toBe(a.code);
     expect((await db.query<{ status: string }>(`SELECT status FROM verification_attempts WHERE id=$1`, [a.attemptId])).rows[0]!.status).toBe('superseded');
-    expect((await getPendingAttemptForUser(db, U1, at(2000)))?.id).toBe(b.attemptId);
-    expect((await beginCheck(db, { attemptId: a.attemptId, discordUserId: U1, now: at(2000) }))).toEqual({ ok: false, code: 'NOT_PENDING' });
+    expect((await getPendingAttemptForUser(db, G1, U1, at(2000)))?.id).toBe(b.attemptId);
+    expect((await beginCheck(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, now: at(2000) }))).toEqual({ ok: false, code: 'NOT_PENDING' });
   });
   it('is rate limited per member per day and refuses already-linked identities', async () => {
     const db = await freshDb(); await addGuild(db, G1);
@@ -85,7 +85,7 @@ describe('verification attempts', () => {
     expect(await createAttempt(db, { guildId: G1, discordUserId: U1, playerId: 'P1', username: 'x', now: at(60_000) })).toEqual({ ok: false, code: 'RATE_LIMITED' });
     expect((await createAttempt(db, { guildId: G1, discordUserId: U1, playerId: 'P1', username: 'x', now: at(25 * 3_600_000) })).ok).toBe(true);     // a day later
     const db2 = await freshDb(); await addGuild(db2, G1);
-    const a = await open(db2, U2, 'P2'); await ready(db2, a.attemptId, U2, at(1000)); await completeVerification(db2, { attemptId: a.attemptId, discordUserId: U2, companyId: 'c', now: at(1000) });
+    const a = await open(db2, U2, 'P2'); await ready(db2, a.attemptId, U2, at(1000)); await completeVerification(db2, { attemptId: a.attemptId, guildId: G1, discordUserId: U2, companyId: 'c', now: at(1000) });
     expect(await createAttempt(db2, { guildId: G1, discordUserId: U2, playerId: 'P2', username: 'x', now: at(5000) })).toMatchObject({ ok: false, code: 'ALREADY_LINKED_SELF' });
     expect(await createAttempt(db2, { guildId: G1, discordUserId: U2, playerId: 'P3', username: 'x', now: at(5000) })).toMatchObject({ ok: false, code: 'USER_LINKED_OTHER' });
     expect(await createAttempt(db2, { guildId: G1, discordUserId: U3, playerId: 'P2', username: 'x', now: at(5000) })).toMatchObject({ ok: false, code: 'PLAYER_LINKED_OTHER' });
@@ -93,24 +93,24 @@ describe('verification attempts', () => {
   it('checks: owner only, minimum interval, limit, expiry; API outages do not use a check', async () => {
     const db = await freshDb(); await addGuild(db, G1);
     const a = await open(db, U1, 'P1');
-    expect(await beginCheck(db, { attemptId: a.attemptId, discordUserId: U2, now: at(1000) })).toEqual({ ok: false, code: 'NOT_FOUND' });       // someone else's attempt is invisible
-    expect(await beginCheck(db, { attemptId: 'not-a-uuid', discordUserId: U1, now: at(1000) })).toEqual({ ok: false, code: 'NOT_FOUND' });
-    expect((await beginCheck(db, { attemptId: a.attemptId, discordUserId: U1, now: at(1000) })).ok).toBe(true);
-    const soon = await beginCheck(db, { attemptId: a.attemptId, discordUserId: U1, now: at(5000) });
+    expect(await beginCheck(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U2, now: at(1000) })).toEqual({ ok: false, code: 'NOT_FOUND' });       // someone else's attempt is invisible
+    expect(await beginCheck(db, { attemptId: 'not-a-uuid', guildId: G1, discordUserId: U1, now: at(1000) })).toEqual({ ok: false, code: 'NOT_FOUND' });
+    expect((await beginCheck(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, now: at(1000) })).ok).toBe(true);
+    const soon = await beginCheck(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, now: at(5000) });
     expect(soon).toMatchObject({ ok: false, code: 'TOO_SOON' });
-    await endCheck(db, a.attemptId, 'api_down');
+    await endCheck(db, { id: a.attemptId, guildId: G1 }, 'api_down');
     expect((await db.query<{ check_count: number }>('SELECT check_count FROM verification_attempts WHERE id=$1', [a.attemptId])).rows[0]!.check_count).toBe(0);
-    for (let i = 0; i < VERIFICATION.maxChecks; i++) { await ready(db, a.attemptId, U1, at(30_000 * (i + 1))); await endCheck(db, a.attemptId, 'code_not_found'); }
-    expect(await beginCheck(db, { attemptId: a.attemptId, discordUserId: U1, now: at(30_000 * 20) })).toEqual({ ok: false, code: 'LOCKED' });
+    for (let i = 0; i < VERIFICATION.maxChecks; i++) { await ready(db, a.attemptId, U1, at(30_000 * (i + 1))); await endCheck(db, { id: a.attemptId, guildId: G1 }, 'code_not_found'); }
+    expect(await beginCheck(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, now: at(30_000 * 20) })).toEqual({ ok: false, code: 'LOCKED' });
     const b = await open(db, U2, 'P2', G1, at(0));
-    expect(await beginCheck(db, { attemptId: b.attemptId, discordUserId: U2, now: at(VERIFICATION.ttlMs + 1) })).toEqual({ ok: false, code: 'EXPIRED' });
-    expect(await completeVerification(db, { attemptId: b.attemptId, discordUserId: U2, companyId: null, now: at(VERIFICATION.ttlMs + 1) })).toMatchObject({ ok: false });
+    expect(await beginCheck(db, { attemptId: b.attemptId, guildId: G1, discordUserId: U2, now: at(VERIFICATION.ttlMs + 1) })).toEqual({ ok: false, code: 'EXPIRED' });
+    expect(await completeVerification(db, { attemptId: b.attemptId, guildId: G1, discordUserId: U2, companyId: null, now: at(VERIFICATION.ttlMs + 1) })).toMatchObject({ ok: false });
     expect(await getGlobalLinkForUser(db, U2)).toBeNull();
   });
   it('closing a ticket cancels it, only for its owner', async () => {
     const db = await freshDb(); await addGuild(db, G1); const a = await open(db, U1, 'P1');
-    expect(await cancelAttempt(db, { attemptId: a.attemptId, discordUserId: U2 })).toBe(false);
-    expect(await cancelAttempt(db, { attemptId: a.attemptId, discordUserId: U1 })).toBe(true);
+    expect(await cancelAttempt(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U2 })).toBe(false);
+    expect(await cancelAttempt(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1 })).toBe(true);
     expect(await actions(db, G1)).toContain('verification.cancelled');
   });
 });
@@ -119,12 +119,12 @@ describe('completing a verification', () => {
   it('creates the global link and this server link once; a code cannot be reused', async () => {
     const db = await freshDb(); await addGuild(db, G1);
     const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000));
-    const r = await completeVerification(db, { attemptId: a.attemptId, discordUserId: U1, companyId: 'c9', now: at(1000) });
+    const r = await completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, companyId: 'c9', now: at(1000) });
     expect(r).toMatchObject({ ok: true, alreadyLinked: false, displaced: null });
     expect(await getGlobalLinkForPlayer(db, 'P1')).toMatchObject({ discordUserId: U1, method: 'company_verified' });
     expect((await db.query<{ method: string; status: string }>('SELECT method, status FROM account_links WHERE guild_id=$1', [G1])).rows).toEqual([{ method: 'global_link', status: 'verified' }]);
-    expect(await completeVerification(db, { attemptId: a.attemptId, discordUserId: U1, companyId: 'c9', now: at(2000) })).toEqual({ ok: false, code: 'NOT_PENDING' });
-    expect(await completeVerification(db, { attemptId: a.attemptId, discordUserId: U2, companyId: 'c9', now: at(2000) })).toEqual({ ok: false, code: 'NOT_FOUND' });   // someone else's attempt
+    expect(await completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, companyId: 'c9', now: at(2000) })).toEqual({ ok: false, code: 'NOT_PENDING' });
+    expect(await completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U2, companyId: 'c9', now: at(2000) })).toEqual({ ok: false, code: 'NOT_FOUND' });   // someone else's attempt
     expect(await actions(db, G1)).toEqual(expect.arrayContaining(['verification.opened', 'verification.verified', 'link.global_materialized']));
   });
   it('a proof replaces an UNPROVEN link, never a proven one', async () => {
@@ -132,7 +132,7 @@ describe('completing a verification', () => {
     await claimLink(db, { guildId: G2, discordUserId: U2, playerId: 'P1', username: 'a', direct: true });                    // legacy, unproven
     await db.query(`UPDATE account_links SET managed_role_ids='{r1,r2}' WHERE guild_id=$1`, [G2]);
     const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000));
-    const r = await completeVerification(db, { attemptId: a.attemptId, discordUserId: U1, companyId: 'c', now: at(1000) });
+    const r = await completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, companyId: 'c', now: at(1000) });
     expect(r).toMatchObject({ ok: true, displaced: { discordUserId: U2, guilds: [{ guildId: G2, managedRoleIds: ['r1', 'r2'] }] } });
     expect(await getGlobalLinkForUser(db, U2)).toBeNull();
     expect(await actions(db, G1)).toContain('link.displaced_by_verification');
@@ -141,7 +141,7 @@ describe('completing a verification', () => {
     const db = await freshDb(); await addGuild(db, G1); await addGuild(db, G2);
     const a = await open(db, U1, 'P1', G1); const b = await open(db, U2, 'P1', G2);
     await Promise.all([ready(db, a.attemptId, U1, at(1000)), ready(db, b.attemptId, U2, at(1000))]);
-    const res = await Promise.all([completeVerification(db, { attemptId: a.attemptId, discordUserId: U1, companyId: 'c', now: at(1000) }), completeVerification(db, { attemptId: b.attemptId, discordUserId: U2, companyId: 'c', now: at(1000) })]);
+    const res = await Promise.all([completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, companyId: 'c', now: at(1000) }), completeVerification(db, { attemptId: b.attemptId, guildId: G2, discordUserId: U2, companyId: 'c', now: at(1000) })]);
     expect(res.filter((r) => r.ok).length).toBe(1);
     expect(res.find((r) => !r.ok)).toMatchObject({ ok: false, code: 'PLAYER_LINKED_OTHER' });
     expect(Number((await db.query<{ n: string }>(`SELECT count(*)::text AS n FROM global_links WHERE player_id='P1' AND status='active'`)).rows[0]!.n)).toBe(1);
@@ -149,7 +149,7 @@ describe('completing a verification', () => {
   it('double-clicking "check" cannot create two links', async () => {
     const db = await freshDb(); await addGuild(db, G1);
     const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000));
-    const res = await Promise.all([1, 2, 3].map(() => completeVerification(db, { attemptId: a.attemptId, discordUserId: U1, companyId: 'c', now: at(1000) })));
+    const res = await Promise.all([1, 2, 3].map(() => completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, companyId: 'c', now: at(1000) })));
     expect(res.filter((r) => r.ok).length).toBe(1);
     expect(Number((await db.query<{ n: string }>('SELECT count(*)::text AS n FROM account_links')).rows[0]!.n)).toBe(1);
   });
@@ -158,7 +158,7 @@ describe('completing a verification', () => {
 describe('using one global link in another server, unlinking and recovery', () => {
   it('materialises the link in a second server without verifying again', async () => {
     const db = await freshDb(); await addGuild(db, G1); await addGuild(db, G2);
-    const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000)); await completeVerification(db, { attemptId: a.attemptId, discordUserId: U1, companyId: 'c', now: at(1000) });
+    const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000)); await completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, companyId: 'c', now: at(1000) });
     expect(await ensureGuildLink(db, { guildId: G2, discordUserId: U1 })).toMatchObject({ status: 'created' });
     expect(await ensureGuildLink(db, { guildId: G2, discordUserId: U1 })).toMatchObject({ status: 'exists' });
     expect(await ensureGuildLink(db, { guildId: G2, discordUserId: U2 })).toEqual({ status: 'no_global_link' });
@@ -166,13 +166,13 @@ describe('using one global link in another server, unlinking and recovery', () =
   });
   it('self unlink ends the link everywhere and reports each server\'s granted roles; operator recovery needs a reason and is audited', async () => {
     const db = await freshDb(); await addGuild(db, G1); await addGuild(db, G2);
-    const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000)); await completeVerification(db, { attemptId: a.attemptId, discordUserId: U1, companyId: 'c', now: at(1000) });
+    const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000)); await completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, companyId: 'c', now: at(1000) });
     await ensureGuildLink(db, { guildId: G2, discordUserId: U1 });
     await db.query(`UPDATE account_links SET managed_role_ids='{rx}' WHERE guild_id=$1`, [G2]);
     const r = await unlinkGlobalSelf(db, { discordUserId: U1, guildId: G1 });
     expect(r?.guilds.map((g) => g.guildId).sort()).toEqual([G1, G2]); expect(r?.guilds.find((g) => g.guildId === G2)?.managedRoleIds).toEqual(['rx']);
     expect(await getGlobalLinkForUser(db, U1)).toBeNull();
-    const b = await open(db, U2, 'P1', G1, at(5000)); await ready(db, b.attemptId, U2, at(6000)); await completeVerification(db, { attemptId: b.attemptId, discordUserId: U2, companyId: 'c', now: at(6000) });
+    const b = await open(db, U2, 'P1', G1, at(5000)); await ready(db, b.attemptId, U2, at(6000)); await completeVerification(db, { attemptId: b.attemptId, guildId: G1, discordUserId: U2, companyId: 'c', now: at(6000) });
     await expect(recoverGlobalLink(db, { playerId: 'P1', operator: 'ops', reason: '  ' })).rejects.toThrow(/reason/);
     expect(await recoverGlobalLink(db, { playerId: 'P1', operator: 'ops', reason: 'owner lost the Discord account' })).toMatchObject({ discordUserId: U2 });
     expect(await actions(db, '*')).toContain('link.recovered');
@@ -182,10 +182,13 @@ describe('using one global link in another server, unlinking and recovery', () =
     const db = await freshDb(); await addGuild(db, G1); await addGuild(db, G2);
     await claimLink(db, { guildId: G2, discordUserId: U2, playerId: 'P5', username: 'a', direct: true });
     expect(await forceLink(db, { guildId: G1, adminId: 'adm', discordUserId: U1, playerId: 'P5', username: 'a' })).toEqual({ ok: false, code: 'CONFLICT_REQUIRES_REPLACE' });
-    const ok = await forceLink(db, { guildId: G1, adminId: 'adm', discordUserId: U1, playerId: 'P5', username: 'a', replace: true });
+    // Phase 6.4: the claim lives in G2, so G1's administrator cannot end it, with or without `replace`. Only G2's can.
+    expect(await forceLink(db, { guildId: G1, adminId: 'adm', discordUserId: U1, playerId: 'P5', username: 'a', replace: true })).toEqual({ ok: false, code: 'GLOBAL_CONFLICT' });
+    expect(await getGlobalLinkForPlayer(db, 'P5')).toMatchObject({ discordUserId: U2 });
+    const ok = await forceLink(db, { guildId: G2, adminId: 'adm', discordUserId: U1, playerId: 'P5', username: 'a', replace: true });
     expect(ok).toMatchObject({ ok: true, displaced: [{ discordUserId: U2 }] });
     expect(await getGlobalLinkForPlayer(db, 'P5')).toMatchObject({ discordUserId: U1, method: 'admin_forced' });
-    const a = await open(db, U3, 'P6', G1, at(0)); await ready(db, a.attemptId, U3, at(1000)); await completeVerification(db, { attemptId: a.attemptId, discordUserId: U3, companyId: 'c', now: at(1000) });
+    const a = await open(db, U3, 'P6', G1, at(0)); await ready(db, a.attemptId, U3, at(1000)); await completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U3, companyId: 'c', now: at(1000) });
     expect(await forceLink(db, { guildId: G2, adminId: 'adm', discordUserId: U1, playerId: 'P6', username: 'a', replace: true })).toEqual({ ok: false, code: 'GLOBAL_CONFLICT' });
   });
 });
@@ -193,7 +196,7 @@ describe('using one global link in another server, unlinking and recovery', () =
 describe('verification statistics', () => {
   it('counts attempts and linked members by method, and lists recent attempts without codes', async () => {
     const db = await freshDb(); await addGuild(db, G1);
-    const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000)); await completeVerification(db, { attemptId: a.attemptId, discordUserId: U1, companyId: 'c', now: at(1000) });
+    const a = await open(db, U1, 'P1'); await ready(db, a.attemptId, U1, at(1000)); await completeVerification(db, { attemptId: a.attemptId, guildId: G1, discordUserId: U1, companyId: 'c', now: at(1000) });
     await open(db, U2, 'P2', G1, at(2000));
     const s = await verificationStats(db, G1, at(3000));
     expect(s.last30d).toMatchObject({ verified: 1, pending: 1 }); expect(s.linkedMembers).toEqual({ total: 1, byMethod: { company_verified: 1 } });

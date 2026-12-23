@@ -127,18 +127,18 @@ describe('decisions', () => {
     const db = await world();
     const a = await open(db, 'u1');
     expect(await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'u1', now: at(1) })).toEqual({ ok: false, code: 'SELF_REVIEW' });
-    expect((await getApplication(db, a.id))?.status).toBe('pending');
+    expect((await getApplication(db, a.id, a.guildId))?.status).toBe('pending');
   });
   it('an application past its time cannot be approved: it expires instead', async () => {
     const db = await world();
     const a = await open(db, 'u1');
     expect(await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(8 * DAY) })).toEqual({ ok: false, code: 'EXPIRED' });
-    expect(await getApplication(db, a.id)).toMatchObject({ status: 'expired', decidedBy: null, noticeState: 'pending' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'expired', decidedBy: null, noticeState: 'pending' });
   });
   it('malformed ids are simply not found', async () => {
     const db = await world();
     expect(await decideApplication(db, { id: 'x', guildId: A, decision: 'approved', reviewerId: 'adm' })).toEqual({ ok: false, code: 'NOT_FOUND' });
-    expect(await getApplication(db, "x'; DROP TABLE applications;--")).toBeNull();
+    expect(await getApplication(db, "x'; DROP TABLE applications;--", A)).toBeNull();
   });
   it('a long reason is cut, not rejected', async () => {
     const db = await world();
@@ -186,12 +186,12 @@ describe('the database itself protects decisions and history', () => {
 describe('expiry, cancellation, reopening', () => {
   it('expires only what is due, once, queues notices and channel deletion', async () => {
     const db = await world();
-    const early = await open(db, 'u1', { wantsChannel: true }); await recordChannelCreated(db, early.id, 'c1');
+    const early = await open(db, 'u1', { wantsChannel: true }); await recordChannelCreated(db, early, 'c1');
     const later = await open(db, 'u2', { now: at(5 * DAY) });
     const first = await expireDueApplications(db, { now: at(8 * DAY) });
     expect(first.map((x) => x.id)).toEqual([early.id]);
-    expect(await getApplication(db, early.id)).toMatchObject({ status: 'expired', channelState: 'pending_delete', noticeState: 'pending' });
-    expect((await getApplication(db, later.id))?.status).toBe('pending');
+    expect(await getApplication(db, early.id, early.guildId)).toMatchObject({ status: 'expired', channelState: 'pending_delete', noticeState: 'pending' });
+    expect((await getApplication(db, later.id, later.guildId))?.status).toBe('pending');
     expect(await expireDueApplications(db, { now: at(8 * DAY) })).toEqual([]);
     expect((await expireDueApplications(db, { now: at(13 * DAY) })).map((x) => x.id)).toEqual([later.id]);
   });
@@ -207,7 +207,7 @@ describe('expiry, cancellation, reopening', () => {
     expect(await cancelApplication(db, { id: a.id, guildId: A, applicantDiscordId: 'u2' })).toBe(false);
     expect(await cancelApplication(db, { id: a.id, guildId: B, applicantDiscordId: 'u1' })).toBe(false);
     expect(await cancelApplication(db, { id: a.id, guildId: A, applicantDiscordId: 'u1', now: at(10) })).toBe(true);
-    expect(await getApplication(db, a.id)).toMatchObject({ status: 'cancelled', noticeState: 'none' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'cancelled', noticeState: 'none' });
     expect(await cancelApplication(db, { id: a.id, guildId: A, applicantDiscordId: 'u1' })).toBe(false);
   });
   it('reopening creates a NEW application that points at the old one; pending and approved ones are not reopenable', async () => {
@@ -217,7 +217,7 @@ describe('expiry, cancellation, reopening', () => {
     await expireDueApplications(db, { now: at(8 * DAY) });
     const r = await reopenApplication(db, { id: a.id, guildId: A, actor: 'adm', now: at(9 * DAY) });
     expect(r.ok && r.application).toMatchObject({ seq: 2, status: 'pending', reopenedFrom: a.id, applicantDiscordId: 'u1', playerId: a.playerId });
-    expect((await getApplication(db, a.id))?.status).toBe('expired');
+    expect((await getApplication(db, a.id, a.guildId))?.status).toBe('expired');
     const b = await open(db, 'u3'); await decideApplication(db, { id: b.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) });
     expect(await reopenApplication(db, { id: b.id, guildId: A, actor: 'adm' })).toEqual({ ok: false, code: 'NOT_REOPENABLE' });
     expect(await reopenApplication(db, { id: a.id, guildId: B, actor: 'adm' })).toEqual({ ok: false, code: 'NOT_FOUND' });
@@ -229,62 +229,62 @@ describe('review channel bookkeeping', () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
     expect((await listChannelWork(db, T0)).map((x) => x.id)).toEqual([a.id]);
-    expect(await recordChannelCreated(db, a.id, 'chan1')).toBe(true);
+    expect(await recordChannelCreated(db, a, 'chan1')).toBe(true);
     expect(await listChannelWork(db, T0)).toEqual([]);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan1' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan1' });
     await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) });
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'pending_delete', reviewChannelId: 'chan1' });
-    await recordChannelDeleted(db, a.id, ADMIN_UNFENCED);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'deleted' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'pending_delete', reviewChannelId: 'chan1' });
+    await recordChannelDeleted(db, a, ADMIN_UNFENCED);
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'deleted' });
     expect(await listChannelWork(db, at(DAY))).toEqual([]);
   });
   it('decided while the channel was being created: the id is NOT recorded and deletion is queued', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
     await decideApplication(db, { id: a.id, guildId: A, decision: 'rejected', reviewerId: 'adm', now: at(1) });
-    expect(await recordChannelCreated(db, a.id, 'late')).toBe(false);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'pending_delete', reviewChannelId: null });
+    expect(await recordChannelCreated(db, a, 'late')).toBe(false);
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'pending_delete', reviewChannelId: null });
   });
   it('an application without a channel stays without one when decided', async () => {
     const db = await world();
     const a = await open(db, 'u1');
     await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) });
-    expect((await getApplication(db, a.id))?.channelState).toBe('none');
+    expect((await getApplication(db, a.id, a.guildId))?.channelState).toBe('none');
   });
   it('failures back off, then stop at the attempt limit; an administrator can requeue', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
     let t = T0;
     for (let i = 1; i < APPLICATION_RULES.maxChannelAttempts; i++) {
-      expect(await recordChannelFailure(db, a.id, { error: 'missing_permission: ManageChannels', now: t, fence: ADMIN_UNFENCED })).toBe('retry');
-      const row = (await getApplication(db, a.id))!;
+      expect(await recordChannelFailure(db, a, { error: 'missing_permission: ManageChannels', now: t, fence: ADMIN_UNFENCED })).toBe('retry');
+      const row = (await getApplication(db, a.id, a.guildId))!;
       expect(row.channelAttempts).toBe(i); expect(row.channelNextAttemptAt!.getTime()).toBeGreaterThan(t.getTime());
       expect(await listChannelWork(db, t)).toEqual([]);                                    // not before the back-off has passed
       t = row.channelNextAttemptAt!; expect((await listChannelWork(db, t)).map((x) => x.id)).toEqual([a.id]);
     }
-    expect(await recordChannelFailure(db, a.id, { error: 'missing_permission: ManageChannels', now: t, fence: ADMIN_UNFENCED })).toBe('failed');
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'failed', channelError: 'missing_permission: ManageChannels' });
+    expect(await recordChannelFailure(db, a, { error: 'missing_permission: ManageChannels', now: t, fence: ADMIN_UNFENCED })).toBe('failed');
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'failed', channelError: 'missing_permission: ManageChannels' });
     expect(await requeueChannel(db, a.id, B, 'adm')).toBe(false);                         // another server cannot requeue it
     expect(await requeueChannel(db, a.id, A, 'adm')).toBe(true);
-    expect(await getApplication(db, a.id)).toMatchObject({ channelState: 'pending_create', channelAttempts: 0, channelError: null });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'pending_create', channelAttempts: 0, channelError: null });
   });
   it('Discord Retry-After is honoured when longer than the back-off', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
-    await recordChannelFailure(db, a.id, { error: 'rate_limited', now: T0, retryAfterMs: 3_600_000, fence: ADMIN_UNFENCED });
-    expect((await getApplication(db, a.id))!.channelNextAttemptAt).toEqual(at(3_600_000));
+    await recordChannelFailure(db, a, { error: 'rate_limited', now: T0, retryAfterMs: 3_600_000, fence: ADMIN_UNFENCED });
+    expect((await getApplication(db, a.id, a.guildId))!.channelNextAttemptAt).toEqual(at(3_600_000));
   });
   it('a permanent failure stops immediately', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
-    expect(await recordChannelFailure(db, a.id, { error: 'bot removed', now: T0, permanent: true, fence: ADMIN_UNFENCED })).toBe('failed');
+    expect(await recordChannelFailure(db, a, { error: 'bot removed', now: T0, permanent: true, fence: ADMIN_UNFENCED })).toBe('failed');
   });
   it('a channel someone deleted by hand is queued for recreation; the row is untouched', async () => {
     const db = await world();
-    const a = await open(db, 'u1', { wantsChannel: true }); await recordChannelCreated(db, a.id, 'c1');
-    await scheduleChannelCheck(db, a.id, at(-1), ADMIN_UNFENCED); expect((await listChannelHealthChecks(db, T0)).map((x) => x.id)).toEqual([a.id]);
-    await markChannelMissing(db, a.id, ADMIN_UNFENCED);
-    expect(await getApplication(db, a.id)).toMatchObject({ status: 'pending', channelState: 'pending_create', reviewChannelId: null });
+    const a = await open(db, 'u1', { wantsChannel: true }); await recordChannelCreated(db, a, 'c1');
+    await scheduleChannelCheck(db, a, at(-1), ADMIN_UNFENCED); expect((await listChannelHealthChecks(db, T0)).map((x) => x.id)).toEqual([a.id]);
+    await markChannelMissing(db, a, ADMIN_UNFENCED);
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'pending', channelState: 'pending_create', reviewChannelId: null });
     expect((await listApplicationEvents(db, a.id, A)).map((e) => e.action)).toContain('channel_missing');
   });
 });
@@ -292,7 +292,7 @@ describe('review channel bookkeeping', () => {
 describe('applicant notice and completion', () => {
   it('a notice is retried a few times, closed DMs are final, success is final', async () => {
     const db = await world();
-    const mk = async (u: string) => { const a = await open(db, u); await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) }); return a.id; };
+    const mk = async (u: string) => { const a = await open(db, u); await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) }); return a; };
     const s = await mk('u1'), b = await mk('u2'), r = await mk('u3');
     expect(await listNoticesDue(db)).toHaveLength(3);
     expect(await recordNotice(db, s, 'sent', ADMIN_UNFENCED)).toBe('sent');
@@ -305,15 +305,15 @@ describe('applicant notice and completion', () => {
     const db = await world();
     const a = await open(db, 'u1'); await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) });
     expect((await listAwaitingCompletion(db, 25, at(60_000))).map((x) => x.id)).toEqual([a.id]);
-    await recordCompletion(db, a.id, { ok: false, error: 'discord down', now: at(10 * 60_000), fence: ADMIN_UNFENCED });
-    expect(await getApplication(db, a.id)).toMatchObject({ completedAt: null, completionAttempts: 1, completionError: 'discord down' });
+    await recordCompletion(db, a, { ok: false, error: 'discord down', now: at(10 * 60_000), fence: ADMIN_UNFENCED });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ completedAt: null, completionAttempts: 1, completionError: 'discord down' });
     expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 60_000))).toEqual([]);          // spaced out: not again within 2 minutes
     expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 121_000))).toHaveLength(1);
     expect(await requeueCompletion(db, a.id, B, 'adm')).toBe(false);                             // another server cannot touch it
     expect(await requeueCompletion(db, a.id, A, 'adm', at(10 * 60_000 + 500))).toBe(true);
     expect(await listAwaitingCompletion(db, 25, at(10 * 60_000 + 1000))).toHaveLength(1);        // an administrator's retry is immediate
-    await recordCompletion(db, a.id, { ok: true, fence: ADMIN_UNFENCED });
-    expect(await getApplication(db, a.id)).toMatchObject({ completionError: null }); expect((await getApplication(db, a.id))!.completedAt).not.toBeNull();
+    await recordCompletion(db, a, { ok: true, fence: ADMIN_UNFENCED });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ completionError: null }); expect((await getApplication(db, a.id, a.guildId))!.completedAt).not.toBeNull();
     expect(await listAwaitingCompletion(db, 25, at(60_000))).toEqual([]);
   });
   it('rejected and expired applications never wait for completion', async () => {

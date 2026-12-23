@@ -6,9 +6,13 @@
 **Phase 6.2 closure (after an independent audit).** (1) The Application Engine's stored timestamps and time-based decisions now use the database clock (`dbNow`) instead of the application server's clock; tests inject a clock exactly as before. Evidence: real PostgreSQL 16 + fake Discord, with only the application `Date` moved (`sync/test/application-clock.test.ts`, `bot/test/application-clock.test.ts`); skipped on PGlite. (2) Documentation corrected: `docs/CONCURRENCY.md` now separates guaranteed / mitigated / known limitation / unverified, and states that **exactly one instance may answer interactions** (confirmation tokens and cooldowns live in process memory). (3) `docs/DEPLOYMENT.md` added: a checklist and the environment variables; it has **not** been verified against any production service. Unchanged and still open: the Dockerfile has never been built and its packaging problems are a separate task; `ADMIN_UNFENCED` and panel-claim renewal were left as they are; Supabase compatibility, real Discord, the live API and a real browser session are unverified.
 
 **Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (delivered before 6.2; its limitations about the panel guard and startup recovery are superseded by 6.2).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
-Phases 6.3 to 6.5 (Auto-Sync always on with a shared game-API budget, strict per-server isolation audit, Docker and production hardening) are **not started**.
+Phase 6.3 is merged and deployed. Phase 6.4 (strict per-server isolation audit) is **prepared, not merged or deployed**: see below. Phase 6.5 (Docker and production hardening) is **not started**.
 
-> Phase 6.3 is PREPARED, not deployed: 6.3a shared game-API budget (migration 0028) and 6.3b the dashboard notice while scheduled sync is off (the Auto-Sync toggle stays). Not verified against real Discord, the live game API, Supabase or a real browser.
+**Phase 6.4 — per-server isolation (prepared).** No migration. Behaviour rules: `docs/LINKING.md`, "What travels between servers".
+- Closed: unproven links copied between servers; cross-server `/force link replace`; verification tickets usable from another server; other server IDs in a server's audit log; review gateway channel ownership; confirmation buttons not bound to a server.
+- Every by-id repository statement now also constrains `guild_id`. `packages/db/test/guild-scope-audit.test.ts` parses the SQL of db, sync, bot and web and fails on any unscoped statement outside its listed exceptions. It checks that a constraint is written, not where the bound value came from.
+- Tests (PostgreSQL 16): core 198, aon-client 95, db 350, sync 464 (2 skipped), bot 260, web 493. CI does not run core or sync.
+- Not performed: real Discord, live game API, Supabase, a real browser. Production rows already copied across servers were not inspected or changed.
 
 | Item | Evidence level |
 |---|---|

@@ -83,7 +83,7 @@ export async function syncGuild(deps: GuildSyncDeps, a: { guildId: string; kind:
   const leaseMs = deps.leaseMs ?? SYNC_JOB_LEASE_MS;
   const job = await startSyncJob(deps.db, { guildId: a.guildId, kind: a.kind, requestedBy: a.requestedBy, leaseMs, ...(deps.workerId ? { owner: deps.workerId } : {}), ...(dbNow() ? { now: dbNow()! } : {}) });
   if (!job.ok) { if (a.kind === 'scheduled') await scheduleRetry(deps.db, a.guildId, dbNow(), 5 * 60_000); return { ok: false, code: 'ALREADY_RUNNING' }; }
-  const lease: JobLease = { jobId: job.jobId, owner: job.owner, fence: job.fence };
+  const lease: JobLease = { guildId: a.guildId, jobId: job.jobId, owner: job.owner, fence: job.fence };
   const tag = `sync[guild=${a.guildId} job=${job.jobId} kind=${a.kind}]`;
   const started = now().getTime();
 
