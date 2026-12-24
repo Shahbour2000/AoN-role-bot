@@ -5,9 +5,11 @@ import { deliverDueVerificationEvents, type VerificationLogSink } from '@aon/syn
  * In-process timer for the outbox. The queue itself is the database table, so a restart loses nothing: undelivered events are simply picked up again.
  * Never overlaps itself; `kick()` asks for an immediate pass (used right after an event is recorded).
  */
-export function startVerificationLogWorker(deps: { db: Db; sink: VerificationLogSink; log: (m: string) => void }, intervalMs = 15_000): { stop(): void; kick(): void } {
-  let busy = false; let lastPrune = 0; let again = false;
-  const run = async () => {
+export function startVerificationLogWorker(deps: { db: Db; sink: VerificationLogSink; log: (m: string) => void }, intervalMs = 15_000): { stop(): Promise<void>; kick(): void } {
+  let busy = false; let lastPrune = 0; let again = false; let stopped = false;
+  let current: Promise<void> = Promise.resolve();
+  const pass = async () => {
+    if (stopped) return;
     if (busy) { again = true; return; }
     busy = true;
     try {
@@ -17,6 +19,8 @@ export function startVerificationLogWorker(deps: { db: Db; sink: VerificationLog
     } catch (e) { deps.log(`verification log worker error: ${e instanceof Error ? e.message.slice(0, 120) : 'error'}`); }
     finally { busy = false; if (again) { again = false; setTimeout(() => void run(), 250).unref(); } }
   };
+  // `current` is the pass that is really working: a call made while busy returns at once and must not replace it.
+  const run = (): Promise<void> => { const idle = !busy; const p = pass(); if (idle) current = p; return p; };
   const timer = setInterval(() => void run(), intervalMs); timer.unref();
-  return { stop: () => clearInterval(timer), kick: () => void run() };
+  return { stop: () => { stopped = true; clearInterval(timer); return current; }, kick: () => void run() };
 }

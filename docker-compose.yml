@@ -1,0 +1,49 @@
+# Production-like LOCAL run: the bot plus its own PostgreSQL 16. See docs/CONTAINER.md.
+# Use a TEST Discord application here, never the production token: this database is separate from production, so nothing would stop both bots answering.
+# Values come from a `.env` file next to this one (ignored by git and by the image build). No credential belongs in this file.
+services:
+  db:
+    image: ${POSTGRES_IMAGE:-postgres:16-bookworm}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (letters and digits only)}
+      POSTGRES_DB: aon
+    volumes:
+      - aon-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "aon", "-d", "aon"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  bot:
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22.24.0-bookworm-slim}
+    image: aon-role-bot:${AON_IMAGE_TAG:-local}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://aon:${POSTGRES_PASSWORD}@db:5432/aon
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:?set DISCORD_BOT_TOKEN (a TEST bot) in .env}
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:?set DISCORD_CLIENT_ID in .env}
+      # Dashboard: all three or it stays disabled (health endpoint only). APP_BASE_URL for a local run is http://localhost:8080
+      APP_BASE_URL: ${APP_BASE_URL:-}
+      DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      DISCORD_DEV_GUILD_ID: ${DISCORD_DEV_GUILD_ID:-}
+    ports:
+      - "127.0.0.1:${AON_HOST_PORT:-8080}:8080"
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  aon-db:

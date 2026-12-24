@@ -1,7 +1,16 @@
-node_modules
+# Keep secrets, local state and development files out of the image. `**/` matters: a bare name only matches at the root.
 .git
-.env
-.env.*
-!.env.example
+.github
+**/node_modules
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.log
+**/coverage
+**/test
+**/vitest.config.ts
 api-samples
-coverage
+docs
+*.patch
+scripts/container-check*

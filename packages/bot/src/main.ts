@@ -22,17 +22,24 @@ import { startPeriodic } from './periodic.js';
 import { DiscordReviewGateway } from './review-gateway.js';
 import { toButtonInvocation, toInvocation, toModalInvocation } from './interactions.js';
 import { startScheduler } from './scheduler.js';
+import { createLifecycle } from './lifecycle.js';
 import { createDiscordVerificationLogSink } from './verification-log-sink.js';
 import { startVerificationLogWorker } from './verification-log-worker.js';
 
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
-/** Leases acquired by this process: released on a fatal startup error too, so a restart (or a standby) does not have to wait for the lease to expire. */
-const releaseOnFatal: Array<() => Promise<unknown>> = [];
+/**
+ * Everything that must be stopped or released registers here as it starts, so a signal (or a fatal startup error) at ANY moment releases exactly what exists:
+ * leases are freed, and a restart or a standby does not have to wait for them to expire.
+ */
+const life = createLifecycle({ log });
+// Installed before anything else. `node` is PID 1 in the container, and PID 1 ignores a signal it has no handler for.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => { void life.stop(signal).finally(() => process.exit(0)); });
 
 async function main() {
   const cfg = loadConfig(process.env);
   const mode = loadRuntimeMode(process.env);                       // every switch is validated BEFORE any connection is opened
   const db = createPgDb(cfg.databaseUrl, { ssl: cfg.dbSsl, statementTimeoutMs: cfg.dbStatementTimeoutMs });
+  life.onRelease('database', () => db.close());
   log(`database: ${describeConnectionLine(cfg.databaseUrl, cfg.dbSsl)}`);
   // Forward-only, checksummed migrations, serialized across instances by a transaction-level advisory lock (pooler-safe).
   // AON_MIGRATIONS=auto (default) applies them, check only verifies (and waits for a separate `npm run migrate`), off skips the check.
@@ -49,16 +56,18 @@ async function main() {
   const interactionsLease = mode.interactions ? await startRoleLease(db, 'interactions', { owner: instanceId, mode: 'require', log }) : null;
   // 'try': a second instance stays on standby and takes over by itself when the scheduler holder stops or dies.
   const schedulerLease = mode.scheduler ? await startRoleLease(db, 'scheduler', { owner: instanceId, mode: 'try', log }) : null;
-  for (const l of [interactionsLease, schedulerLease]) if (l) releaseOnFatal.push(() => l.stop());
+  if (interactionsLease) life.onRelease('interactions lease', () => interactionsLease.stop());
+  if (schedulerLease) life.onRelease('scheduler lease', () => schedulerLease.stop());
 
   // The game API allows 60 requests/minute per IP. `shared`: while more than one process is alive they take tokens from ONE bucket in the database (batches of up to
   // 10); alone, a process uses only its local window, with no extra round trip. Either way scheduled syncs leave a few slots free for interactive callers.
   const budget = mode.apiBudget === 'shared' ? createDbBudgetPort(db, { instanceId, log }) : null;
   if (budget) await budget.start();
-  if (budget) releaseOnFatal.push(() => budget.stop());
+  if (budget) life.onRelease('api budget', () => budget.stop());
   log(`api budget: ${budget ? `shared (${budget.engaged() ? 'engaged: other processes are using it' : 'idle: only this process'})` : 'local (this process only)'}`);
   const game = new AonClient({ baseUrl: cfg.apiBaseUrl, ...(budget ? { budget, scheduledReserve: SCHEDULED_RESERVE, onBudgetEvent: (m: string) => log(m) } : {}) });
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });   // no privileged intents required
+  life.onRelease('discord', () => client.destroy());
   const discord = new DiscordJsGateway(client);
   const panelPublisher = createDiscordPanelPublisher(client);        // one publisher for the /admin verify-panel command AND the dashboard
   const reviewGateway = new DiscordReviewGateway(client, db);          // review channels + applicant DMs (application engine)
@@ -73,7 +82,8 @@ async function main() {
   // AON_INTERACTIONS=on (default): only the instance holding the cluster-wide `interactions` lease answers (a second one refuses to start, above).
   log(`interactions: ${interactionsLease ? 'handled by this instance' : 'NOT handled by this instance (AON_INTERACTIONS=off)'}`);
   let notHeldLogged = 0;
-  if (interactionsLease) client.on(Events.InteractionCreate, async (i) => {
+  if (interactionsLease) client.on(Events.InteractionCreate, (i) => { void life.track((async () => {
+    if (life.stopping) return;                                     // no new work while shutting down
     if (!interactionsLease.held()) { if (Date.now() - notHeldLogged > 60_000) { notHeldLogged = Date.now(); log('interaction ignored: this instance no longer holds the interactions lease'); } return; }   // fail closed
     try {
       if (i.isChatInputCommand()) await handleCommand(deps, toInvocation(i));
@@ -83,7 +93,7 @@ async function main() {
       log(`interaction error: ${e instanceof Error ? e.message : 'unknown'}`);                 // details stay in logs, not in chat
       if (i.isRepliable()) await (i.deferred || i.replied ? i.editReply({ content: 'Something went wrong. Nothing was changed.' }) : i.reply({ content: 'Something went wrong. Nothing was changed.', ephemeral: true })).catch(() => undefined);
     }
-  });
+  })()); });
 
   await client.login(cfg.discordToken);
   // Commands are registered AFTER the login and only by the interactions instance; a Discord REST failure is retried and never takes the bot down (command-registration.ts).
@@ -92,29 +102,33 @@ async function main() {
     return registerCommandsReliably({ what: `${body.length} commands ${cfg.devGuildId ? '(dev guild)' : '(global)'}`, log,
       put: () => rest.put(cfg.devGuildId ? Routes.applicationGuildCommands(cfg.clientId, cfg.devGuildId) : Routes.applicationCommands(cfg.clientId), { body }) });
   })() : (log('commands: not registered by this instance (AON_INTERACTIONS=off)'), null);
+  if (registration) life.onStop('command registration', () => registration.stop());
   const logSink = createDiscordVerificationLogSink(client);
   // AON_WORKERS=off: no background workers here (an instance that only serves the dashboard / standby). Their work stays queued in the database for an instance that runs them.
-  const NOOP = { kick(): void { /* workers are off */ }, stop(): void { /* workers are off */ } };
+  const NOOP = { kick(): void { /* workers are off */ }, async stop(): Promise<void> { /* workers are off */ } };
   log(`workers: ${mode.workers ? 'running (verification-log outbox, applications, embassy lifecycle, templates)' : 'NOT running here (AON_WORKERS=off)'}`);
   const vlog = mode.workers ? startVerificationLogWorker({ db, sink: logSink, log }) : NOOP;   // durable outbox: events are in the database first, delivered (and retried) from here
   deps.onVerificationEvent = vlog.kick;
+  life.onStop('verification log', () => vlog.stop());
   const applications = mode.workers ? startApplicationWorker({ db, gateway: reviewGateway, completers: { citizenship: citizenshipCompleter(deps), ...(embassyApplicationCompleter(deps) ? { embassy: embassyApplicationCompleter(deps)! } : {}) },
     extra: () => retryPendingGrants({ db, discord, embassyGateway }), log }) : NOOP;   // reconciles review channels, DMs and approvals (crash safe)
   deps.onApplicationChange = applications.kick;
+  life.onStop('applications', () => applications.stop());
   // Embassy lifecycle: periodic eligibility checks, revocation clean-up, resource health, notices (each part only does what is due; see sync/embassy-lifecycle.ts).
   const lifecycle = mode.workers ? startPeriodic({ name: 'embassy lifecycle', intervalMs: 60_000, log, fn: () => runEmbassyLifecycle(lifecycleDeps) }) : NOOP;
+  life.onStop('embassy lifecycle', () => lifecycle.stop());
   // Server templates: executes confirmed runs (and resumes paused / interrupted ones). With no template definitions shipped there is never anything to run.
   const templateDeps = { db, gateway: templateGateway, templates: shippedTemplates, log, workerId: `bot-${process.pid}` };          // runs interrupted by a crash are taken over by whichever worker finds their lease expired
   const templates = mode.workers ? startPeriodic({ name: 'template', intervalMs: 20_000, log, fn: () => runTemplateWorkerPass(templateDeps) }) : NOOP;
+  life.onStop('templates', () => templates.stop());
   // Each SCHEDULED synchronization run of a server is also one eligibility check of its ambassadors (the interval is the schedule the administrators configured).
   const lifecycleDeps = { db, game, discord, embassyGateway, log };
   log(`scheduler: ${schedulerLease ? 'enabled (runs only while this instance holds the cluster-wide scheduler lease)' : 'disabled (AON_SCHEDULER=off)'}`);
   const scheduler = schedulerLease ? startScheduler(db, (guildId) => withBudgetClass('scheduled', async () => { const r = await syncGuild({ db, game, discord, log }, { guildId, kind: 'scheduled', requestedBy: null }); await afterScheduledSync(lifecycleDeps, r.ok ? { ok: true, jobId: r.jobId, status: r.status } : { ok: false }, guildId); return r; }), log, 60_000, () => schedulerLease.held()) : NOOP;
+  life.onStop('scheduler', () => scheduler.stop());
 
   const health = async () => ({ database: await db.ping(), discord: client.isReady(), gameApi: { ...game.http.stats } as Record<string, number | null> });
   const webConfigured = ['APP_BASE_URL', 'DISCORD_CLIENT_SECRET', 'SESSION_SECRET'].every((k) => !!process.env[k]);
-  let closeHttp: () => Promise<void>;
-  let purge: NodeJS.Timeout | undefined;
   if (webConfigured) {
     const web = loadWebConfig(process.env);                       // throws a precise, secret-free message if misconfigured
     const app = await buildApp({
@@ -128,23 +142,22 @@ async function main() {
     });
     await app.listen({ port: cfg.port, host: '0.0.0.0' });
     log(`dashboard + health on :${cfg.port} (${web.appBaseUrl})`);
-    purge = setInterval(() => { purgeExpiredSessions(db, new Date()).catch(() => undefined); }, 3_600_000); purge.unref();
-    closeHttp = () => app.close();
+    const purge = setInterval(() => { purgeExpiredSessions(db, new Date()).catch(() => undefined); }, 3_600_000); purge.unref();
+    life.onStop('dashboard', () => { clearInterval(purge); return app.close(); });      // stops accepting, waits for requests in progress
   } else {
     log('dashboard disabled (APP_BASE_URL / DISCORD_CLIENT_SECRET / SESSION_SECRET not set); health endpoint only');
     const http = createServer(async (req, res) => {
       if (req.url === '/healthz') { const h = await health(); res.writeHead(h.database && h.discord ? 200 : 503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ discord: h.discord, database: h.database })); }
       else { res.writeHead(404).end(); }
     }).listen(cfg.port, '0.0.0.0', () => log(`health endpoint on :${cfg.port}`));
-    closeHttp = () => new Promise<void>((r) => { http.close(() => r()); });
+    life.onStop('health endpoint', () => new Promise<void>((r) => { http.close(() => r()); }));
   }
 
-  const shutdown = async () => { log('shutting down'); scheduler.stop(); vlog.stop(); applications.stop(); lifecycle.stop(); templates.stop(); registration?.stop(); await budget?.stop(); await interactionsLease?.stop(); await schedulerLease?.stop(); if (purge) clearInterval(purge); await closeHttp(); await client.destroy(); await db.close(); process.exit(0); };
-  process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 }
 main().catch(async (e) => {
+  if (life.stopping) return;                                       // a signal is already stopping the process; errors from the closing parts are expected
   console.error(e instanceof Error ? e.message : e);
-  await Promise.race([Promise.allSettled(releaseOnFatal.map((f) => f())), new Promise((r) => setTimeout(r, 3000))]);   // best effort, never blocks the exit for long
+  await life.stop('startup failed');                                // best effort and bounded: never blocks the exit for long
   process.exit(1);
 });
 

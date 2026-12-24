@@ -57,7 +57,7 @@ export function embassyApplicationCompleter(deps: BotDeps): Completer | undefine
   return async (app) => run(app);
 }
 
-export interface ApplicationWorker { kick(): void; stop(): void }
+export interface ApplicationWorker { kick(): void; stop(): Promise<void> }
 /**
  * Runs the application engine's reconciler: at start, every minute, and shortly after `kick()` (a new application or a decision). Passes never overlap.
  * Orphan channels are swept once an hour. Every failure is logged and recorded on the rows; the worker itself never dies.
@@ -65,7 +65,8 @@ export interface ApplicationWorker { kick(): void; stop(): void }
 export function startApplicationWorker(o: { db: Db; gateway: ReviewGateway; completers: ApplicationDeps['completers']; /** Extra pass run after every reconcile (embassy: finish pending ambassador grants). */ extra?: () => Promise<unknown>; log?: (m: string) => void; now?: () => Date; intervalMs?: number; sweepEveryMs?: number }): ApplicationWorker {
   const deps: ApplicationDeps = { db: o.db, gateway: o.gateway, ...(o.now ? { now: o.now } : {}), ...(o.log ? { log: o.log } : {}), ...(o.completers ? { completers: o.completers } : {}) };
   let running = false, again = false, stopped = false, lastSweep = 0; let timer: NodeJS.Timeout | undefined;
-  const run = async (): Promise<void> => {
+  let current: Promise<void> = Promise.resolve();
+  const pass = async (): Promise<void> => {
     if (stopped) return;
     if (running) { again = true; return; }
     running = true;
@@ -78,10 +79,12 @@ export function startApplicationWorker(o: { db: Db; gateway: ReviewGateway; comp
     } catch (e) { o.log?.(`application worker error: ${e instanceof Error ? e.message : 'unknown'}`); }
     finally { running = false; if (again && !stopped) { again = false; setTimeout(() => { run().catch(() => undefined); }, 1000).unref(); } }
   };
+  // `current` is the pass that is really working: a call made while busy returns at once and must not replace it.
+  const run = (): Promise<void> => { const idle = !running; const p = pass(); if (idle) current = p; return p; };
   const interval = setInterval(() => { run().catch(() => undefined); }, o.intervalMs ?? 60_000); interval.unref();
   setTimeout(() => { run().catch(() => undefined); }, 5000).unref();
   return {
     kick: () => { if (timer || stopped) return; timer = setTimeout(() => { timer = undefined; run().catch(() => undefined); }, 500); timer.unref(); },
-    stop: () => { stopped = true; clearInterval(interval); if (timer) clearTimeout(timer); },
+    stop: () => { stopped = true; clearInterval(interval); if (timer) clearTimeout(timer); return current.catch(() => undefined); },
   };
 }

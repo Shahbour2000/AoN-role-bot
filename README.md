@@ -5,7 +5,7 @@ It is general-purpose: country, party, military-unit and alliance communities ea
 (nothing about any country, party, unit or Discord role ID is hard-coded).
 
 > **Status:** feature-complete for the current scope and tested against fakes (Discord, game API) and a real PostgreSQL server.
-> It has **not** been run against real Discord, the live game API, a real Supabase database, a built Docker image or a real browser session by the automated tests. Where (or whether) any instance is deployed is not recorded in this repository. See [`PROJECT_STATUS.md`](PROJECT_STATUS.md) and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+> It has **not** been run against real Discord, the live game API, a real Supabase database, a Docker Engine build on the official base images (see `docs/CONTAINER.md`) or a real browser session by the automated tests. Where (or whether) any instance is deployed is not recorded in this repository. See [`PROJECT_STATUS.md`](PROJECT_STATUS.md) and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 ## What it does
 - **Links** a Discord account (by immutable user ID) to a game player (by stable player ID) with `/link username:<name>`.

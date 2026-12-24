@@ -1,5 +1,16 @@
 # Changelog
 
+## Phase 6.5: container build and graceful shutdown
+No migration.
+**Fixed**
+- Shutdown closed the database without waiting for running work, and a signal during startup was not handled (as PID 1 it would be ignored). The image's `npx` wrapper kept the shutdown from running at all.
+- The image installed `tsx` outside the lockfile, which also pulled the development dependencies back in.
+**Added**
+- `packages/bot/src/lifecycle.ts`: bounded stop, drain and release; workers' `stop()` now resolves when the running pass has finished; a stopping scheduler leaves unstarted servers due.
+- `docker-compose.yml`, `scripts/container-check.sh`, CI job `container`, `docs/CONTAINER.md`, tests.
+**Changed**
+- `Dockerfile`: Node 22.24.0, `scripts/` included, `node` is PID 1. `tsx` is a production dependency of `@aon/bot` (no version changes in the lockfile).
+
 ## Phase 6.2 closure: Application Engine clock, documentation, deployment checklist
 No migration. No change to the Dockerfile or the package files.
 **Fixed**

@@ -9,24 +9,12 @@
 * Migrations are applied by `packages/bot/src/main.ts` at startup according to `AON_MIGRATIONS` (default `auto`), or by `npm run migrate` (`scripts/migrate.ts`).
 * Startup order in `main.ts`: read configuration, connect to the database, prepare the schema (migrations), recover sync jobs whose lease expired, register slash commands with Discord, log in, then start the workers and the HTTP server.
 
-## 2. Is the Dockerfile the production path? Not established
+## 2. The container path, and what production uses
+The container path (Dockerfile, `docker-compose.yml`, checks, rollback) is documented in [`CONTAINER.md`](CONTAINER.md), including what has not been verified (no Docker Engine, no official base images).
 
-The repository cannot tell. What is known:
+It is not established that production uses it. The production bot runs on bot-hosting.net; `packages/web/vercel.json` rewrites to that host, and the configuration prefers `SERVER_PORT` over `PORT`, which suggests a panel that runs the code directly (inference).
 
-| Evidence | What it suggests | What it does not prove |
-|---|---|---|
-| `Dockerfile` line 1 says "UNTESTED"; the image was never built by anyone who reported it | nothing in the project has exercised it | whether a host builds it from GitHub |
-| the repository has no CI, `docker-compose`, Procfile or other deployment file besides `packages/web/vercel.json` | no automated image build lives here | what the host does on its own |
-| `packages/web/vercel.json` rewrites `/api`, `/auth`, `/healthz` to `https://aon-role-bot.apps.bot-hosting.cloud`; configuration prefers `SERVER_PORT` over `PORT` | a panel-style bot host that runs the code directly (inference) | that no Docker image is used |
-| the branch `deploy/vercel-static-proxy` holds only an older copy of `vercel.json` on top of an old code base | it is not a deployment of the current code | which branch any host builds from |
-
-**You must verify manually:** which command your host runs to start the bot (`npm start`? `npx tsx packages/bot/src/main.ts`? a Docker image built from this `Dockerfile`?), and which Git branch and commit it deploys.
-
-### Known problems of the Dockerfile (a separate, future task; not changed)
-* It copies only `package.json`, the lockfile and `packages/`. **`scripts/` is not in the image**, so `npm run migrate`, `npm run verify:gateway` and `recover-link` cannot run inside it. The migrations themselves (`packages/db/migrations`) are in the image, so `AON_MIGRATIONS=auto` works there.
-* `RUN npm ci --omit=dev ... && npm install --no-save tsx`: the second command re-installs the development dependencies (observed in a simulation outside Docker: 81 → 138 packages, ~159 MB, including vitest, jsdom and typescript) and ignores the lockfile for `tsx` (4.23.16 was installed while the lockfile pins 4.23.15).
-* A simulation of the same npm commands outside Docker showed that making `tsx` a production dependency and regenerating the lockfile gives 82 packages (~59 MB) with the lockfile's `tsx`. That is a proposal, **not applied**.
-* The image has never been built.
+**You must verify manually:** which command your host runs to start the bot, and which branch and commit it deploys. If it is `npm start`, whether a stop signal reaches the process through npm was not tested.
 
 Commands that exist only in a **full repository checkout** (`npm ci` with development dependencies): `npm test`, `npm run typecheck`, `npm run migrate`, `npm run verify:gateway`, `scripts/recover-link.ts`, `scripts/preview-builds.mts`, `scripts/probe-api.sh`, `npm run brand`.
 
@@ -79,4 +67,4 @@ Names and defaults come from `packages/bot/src/config.ts`, `packages/web/src/con
 | `AON_API_BASE`, `DISCORD_BOT_TOKEN` | scripts only | used by `scripts/preview-builds.mts` and `npm run verify:gateway` |
 
 ## 6. What this checklist cannot tell you
-Whether your Supabase connection accepts the pooler startup parameter and TLS settings; how long the migrations take on your data; whether Discord duplicates interactions; whether the Docker image builds and starts; how the host starts the process; whether the dashboard works through your proxy in a real browser. Each is listed above as something to confirm.
+Whether your Supabase connection accepts the pooler startup parameter and TLS settings; how long the migrations take on your data; whether Discord duplicates interactions; whether the image builds and starts with Docker on the official base images; how the host starts the process; whether the dashboard works through your proxy in a real browser. Each is listed above as something to confirm.

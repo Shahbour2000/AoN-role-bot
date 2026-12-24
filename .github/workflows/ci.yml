@@ -19,3 +19,17 @@ jobs:
       - run: npm test -w @aon/db
       - run: npm test -w @aon/bot
       - run: npm test -w @aon/web
+
+  container:
+    # Builds the real Dockerfile and runs it against a throwaway PostgreSQL. Discord is faked inside the container: no secret is needed. See docs/CONTAINER.md.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/container-check.sh
+      - name: Validate the compose file
+        run: docker compose config --quiet
+        env:
+          POSTGRES_PASSWORD: ci-placeholder
+          DISCORD_BOT_TOKEN: ci-placeholder
+          DISCORD_CLIENT_ID: ci-placeholder

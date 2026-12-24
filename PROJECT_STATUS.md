@@ -6,9 +6,14 @@
 **Phase 6.2 closure (after an independent audit).** (1) The Application Engine's stored timestamps and time-based decisions now use the database clock (`dbNow`) instead of the application server's clock; tests inject a clock exactly as before. Evidence: real PostgreSQL 16 + fake Discord, with only the application `Date` moved (`sync/test/application-clock.test.ts`, `bot/test/application-clock.test.ts`); skipped on PGlite. (2) Documentation corrected: `docs/CONCURRENCY.md` now separates guaranteed / mitigated / known limitation / unverified, and states that **exactly one instance may answer interactions** (confirmation tokens and cooldowns live in process memory). (3) `docs/DEPLOYMENT.md` added: a checklist and the environment variables; it has **not** been verified against any production service. Unchanged and still open: the Dockerfile has never been built and its packaging problems are a separate task; `ADMIN_UNFENCED` and panel-claim renewal were left as they are; Supabase compatibility, real Discord, the live API and a real browser session are unverified.
 
 **Phase 6.1 — Application Engine claims, fencing, recovery and manual notice retry (delivered before 6.2; its limitations about the panel guard and startup recovery are superseded by 6.2).** Migration 0024 (additive; `docs/MIGRATION_0024.md`).
-Phase 6.3 is merged and deployed. Phase 6.4 (strict per-server isolation audit) is **prepared, not merged or deployed**: see below. Phase 6.5 (Docker and production hardening) is **not started**.
+Phases 6.3 and 6.4 are merged; the production bot runs `619c1cb` (6.4). Phase 6.5 (container build and hardening) is **prepared, not merged or deployed**: see below.
 
-**Phase 6.4 — per-server isolation (prepared).** No migration. Behaviour rules: `docs/LINKING.md`, "What travels between servers".
+**Phase 6.5: container path and graceful shutdown (prepared).** No migration. Details and limits: `docs/CONTAINER.md`.
+- Verified with podman, stand-in base images and a fake Discord: image build, non-root PID 1, healthcheck, 28 migrations on an empty database then none, SIGTERM, Compose run with PostgreSQL, rollback to the `619c1cb` image.
+- Tests (PostgreSQL 16): core 198, aon-client 95, db 350, sync 464 (2 skipped), bot 267, web 493; TypeScript clean.
+- Not performed: Docker Engine, official base images, the CI `container` job, real Discord, live game API, a real host.
+
+**Phase 6.4 — per-server isolation (merged).** No migration. Behaviour rules: `docs/LINKING.md`, "What travels between servers".
 - Closed: unproven links copied between servers; cross-server `/force link replace`; verification tickets usable from another server; other server IDs in a server's audit log; review gateway channel ownership; confirmation buttons not bound to a server.
 - Every by-id repository statement now also constrains `guild_id`. `packages/db/test/guild-scope-audit.test.ts` parses the SQL of db, sync, bot and web and fails on any unscoped statement outside its listed exceptions. It checks that a constraint is written, not where the bound value came from.
 - Tests (PostgreSQL 16): core 198, aon-client 95, db 350, sync 464 (2 skipped), bot 260, web 493. CI does not run core or sync.
@@ -355,7 +360,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 | Arabic + English | PARTIAL | key parity tested for bot and dashboard; wording review by a native reader pending |
 | Responsive RTL | UNVERIFIED | jsdom only, no real browser/screenshots |
 | Multi-server isolation, server-side authorisation, CSRF | COMPLETE (sandbox) | API/auth tests incl. new routes; never pen-tested |
-| Dockerfile / deployment | UNVERIFIED | never built |
+| Dockerfile / deployment | superseded by Phase 6.5, see the top of this file | at this phase: never built |
 
 ## Test results of M2a (this delivery)
 | Suite | Backend | Result |
