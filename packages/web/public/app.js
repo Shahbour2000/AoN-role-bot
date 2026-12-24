@@ -1,18 +1,19 @@
 (() => {
-  const { t, el, icon, paintIcons, getLang, fmtNum, fmtDate, fmtCompact, timeNode, numNode, idChip } = window.AON;
+  const { t, el, icon, paintIcons, getLang, fmtNum, fmtDate, fmtCompact, timeNode, numNode, idChip, latest } = window.AON;
   const motion = () => window.AON.motion || null;           // GSAP enhancement (motion.js): optional, every call site works without it
   const root = document.getElementById('root');
   const state = { csrf: '', user: null, guilds: null };
-  let renderToken = 0;
+  const pageLoad = latest(), switcherLoad = latest();        // see `latest` in common.js
   const API_TIMEOUT_MS = 20000;
 
   // ---------------------------------------------------------------- plumbing
-  async function api(method, path, body) {
+  async function api(method, path, body, { signal } = {}) {
     const opts = { method, credentials: 'same-origin', headers: {} };
     if (method !== 'GET' && method !== 'DELETE') { opts.headers['content-type'] = 'application/json'; opts.body = JSON.stringify(body ?? {}); }
     if (method !== 'GET') opts.headers['x-csrf-token'] = state.csrf;
     const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), API_TIMEOUT_MS); opts.signal = ctl.signal;   // a request can never stay pending forever
-    let res; try { res = await fetch(path, opts); } catch { clearTimeout(timer); return { ok: false, status: 0, data: { error: ctl.signal.aborted ? 'timeout' : 'network' } }; }
+    signal?.addEventListener('abort', () => ctl.abort(), { once: true }); if (signal?.aborted) ctl.abort();          // the caller no longer wants this answer
+    let res; try { res = await fetch(path, opts); } catch { clearTimeout(timer); return { ok: false, status: 0, data: { error: signal?.aborted ? 'aborted' : ctl.signal.aborted ? 'timeout' : 'network' } }; }
     let data = {}; try { data = await res.json(); } catch { if (ctl.signal.aborted) { clearTimeout(timer); return { ok: false, status: 0, data: { error: 'timeout' } }; } /* no body */ }
     clearTimeout(timer);
     if (res.status === 401) { toast(t('session_expired'), true); setTimeout(() => location.assign('/'), 1200); }
@@ -24,6 +25,15 @@
     const rk = r.data?.reason ? `e_${r.data.error}_${r.data.reason}` : null; if (rk) { const rs = t(rk); if (rs !== rk) return rs; }     // a specific reason (rate limit, bot not in the server, ...) when the server knows it
     const k = `e_${r.data?.error}`; const s = t(k); return s === k ? t('error_generic') : s;
   };
+  /**
+   * A list request failed. If what is on screen answers the same query, it stays and the error goes above it; if it answered a replaced query
+   * (another filter, search or page) it must not pass for the answer to this one, so the error takes its place. The next success clears both.
+   */
+  function listError(holder, sameQuery, r) {
+    const msg = el('p', { class: 'err list-err', role: 'alert', text: errText(r) });
+    if (!sameQuery) return holder.replaceChildren(msg);
+    holder.querySelector(':scope > .list-err')?.remove(); holder.prepend(msg);
+  }
   function toast(msg, bad = false) {
     document.querySelectorAll('.toast').forEach((n) => n.remove());
     const n = el('div', { class: `toast${bad ? ' bad' : ''}`, role: 'status' }, icon(bad ? 'alert' : 'check'), el('span', { text: msg })); document.body.append(n); setTimeout(() => n.remove(), bad ? 6000 : 4000);
@@ -79,21 +89,21 @@
   // ---------------------------------------------------------------- routing
   function parseRoute() { const m = location.hash.match(/^#\/g\/(\d{5,25})(?:\/(\w+))?$/); return m ? { guild: m[1], tab: m[2] || 'overview' } : { guild: null }; }
   async function route() {
-    const token = ++renderToken; const r = parseRoute();
+    const req = pageLoad.begin(); const r = parseRoute();   // page requests are not aborted (saves share api()); a late page is simply not drawn
     closeDrawer(); loading();
     if (!r.guild) { renderNav(null); renderSwitcher(null); renderCrumbs(null); renderRail(null); }
     let view;
-    try { view = r.guild ? await guildShell(r.guild, r.tab, token) : await guildList(token); }
+    try { view = r.guild ? await guildShell(r.guild, r.tab, req) : await guildList(req); }
     catch (e) { console.error('dashboard render failed', e); view = [failPanel(t('error_generic'), route)]; }
-    if (token === renderToken && view) { root.replaceChildren(...view.filter(keep)); if (!r.guild) motion()?.pageIn(root, { quiet: false }); }
+    if (req.current() && view) { root.replaceChildren(...view.filter(keep)); if (!r.guild) motion()?.pageIn(root, { quiet: false }); }
   }
 
   // ---------------------------------------------------------------- guild list
-  async function guildList() {
+  async function guildList(req) {
     const res = await api('GET', '/api/guilds');
     if (!res.ok) return [failPanel(errText(res), route)];
     if (!Array.isArray(res.data.guilds)) return [failPanel(t('error_generic'), route)];
-    const gs = res.data.guilds; state.guilds = gs; renderRail(null);
+    const gs = res.data.guilds; state.guilds = gs; if (req.current()) renderRail(null);
     return [el('div', { class: 'page-head' }, el('h2', { text: t('pick_server') }), el('p', { text: t('pd_pick') })),
       gs.length ? el('div', { class: 'grid' }, gs.map((g) => el('div', { class: 'card' },
         el('div', { class: 'srv-card' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, icon('server')), el('h3', {}, el('bdi', { text: g.name }))),
@@ -163,6 +173,7 @@
   }
   async function renderSwitcher(g, tab) {
     const box = document.getElementById('switcher');
+    const req = switcherLoad.begin();                       // the server list may answer after the admin has moved to another server
     if (!g) { box.hidden = true; box.replaceChildren(); return; }
     box.hidden = false;
     const draw = () => {
@@ -177,7 +188,7 @@
       const cb = document.querySelector('#crumbs a bdi'); if (cb) cb.textContent = guildName(g);
     };
     draw();
-    if (!state.guilds) { const r = await api('GET', '/api/guilds'); if (r.ok) { state.guilds = r.data.guilds; draw(); } }
+    if (!state.guilds) { const r = await api('GET', '/api/guilds', undefined, { signal: req.signal }); if (req.current() && r.ok) { state.guilds = r.data.guilds; draw(); } }
   }
 
   // ---- language switching keeps unsaved work: controls are captured by position before the re-render and restored after it.
@@ -215,13 +226,13 @@
   }
   let pendingSnap = null;
 
-  async function guildShell(g, tab, token) {
+  async function guildShell(g, tab, req) {
     if (!PAGES[tab]) tab = 'overview';
     const snap = pendingSnap; pendingSnap = null;
     renderNav(g, tab); renderSwitcher(g, tab); renderCrumbs(g, tab); renderRail(g, tab);
     const content = el('div', { id: 'tab-content', 'data-page': tab });
     const head = el('div', { class: 'page-head' }, el('div', { class: 'eyebrow' }, icon('server'), el('bdi', { text: guildName(g) })), el('h2', {}, icon(tab), el('span', { text: t(`tab_${tab}`) })), el('p', { text: t(`pd_${tab}`) }));
-    queueMicrotask(async () => { if (token !== renderToken) return; let n; try { n = await PAGES[tab](g, content); } catch (e) { console.error('page render failed', e); n = [failPanel(t('error_generic'), route)]; } if (token === renderToken && n) { content.replaceChildren(...n.filter(keep)); paintIcons(content); restoreState(content, snap); motion()?.pageIn(content, { quiet: !!snap }); } });
+    queueMicrotask(async () => { if (!req.current()) return; let n; try { n = await PAGES[tab](g, content); } catch (e) { console.error('page render failed', e); n = [failPanel(t('error_generic'), route)]; } if (req.current() && n) { content.replaceChildren(...n.filter(keep)); paintIcons(content); restoreState(content, snap); motion()?.pageIn(content, { quiet: !!snap }); } });
     content.replaceChildren(el('div', { class: 'skeleton' }), el('div', { class: 'skeleton' }));
     return [head, content];
   }
@@ -245,7 +256,7 @@
       const res = await api('GET', `/api/guilds/${g}/names?${p}`);
       if (!res.ok) continue;                                                            // not cached: the page shows "name unavailable" and the id
       if (nameCache.size > 5000) nameCache.clear();
-      for (const kind of Object.keys(chunks)) { const m = res.data[NAME_CAT[kind]] || {}; for (const [id, v] of Object.entries(m)) nameCache.set(nameKey(g, kind, id), v); }
+      for (const kind of Object.keys(chunks)) { const m = res.data[NAME_CAT[kind]] || {}; for (const [id, v] of Object.entries(m)) { if (v.state === 'unavailable' && nameCache.get(nameKey(g, kind, id))?.state === 'ok') continue; nameCache.set(nameKey(g, kind, id), v); } }          // an older lookup landing late never un-names what a newer one found
     }
   }
   /** `r` = { state, name?, sub? }. ok => the name (the id is only a tooltip); otherwise a localised label plus the id, which is then the administrator's only handle. */
@@ -607,15 +618,16 @@
     const retryNotice = async (a) => { if (!window.confirm(t('ap_dm_retry_warn'))) return; const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/retry-notice`, { acknowledgeDuplicate: true }); if (res.ok) { toast(t('ap_dm_retry_done')); load(); } else toast(errText(res), true); };
   const reopen = async (a) => { const res = await api('POST', `/api/guilds/${g}/applications/${a.id}/reopen`, {}); if (res.ok) { toast(t('ap_reopened')); filter.value = 'pending'; load(); } else toast(errText(res), true); };
 
-    let seq = 0;
+    const queue = latest(); let shown = null;
     async function load() {
-      const my = ++seq;
-      const r = await api('GET', `/api/guilds/${g}/applications?type=${typeSel.value}${filter.value ? `&status=${filter.value}` : ''}`);
-      if (my !== seq) return;
-      if (!r.ok) return holder.replaceChildren(el('p', { class: 'err', text: errText(r) }));
+      const req = queue.begin(); const key = `${typeSel.value}|${filter.value}`;
+      const r = await api('GET', `/api/guilds/${g}/applications?type=${typeSel.value}${filter.value ? `&status=${filter.value}` : ''}`, undefined, { signal: req.signal });
+      if (!req.current()) return;
+      if (!r.ok) return listError(holder, key === shown, r);
       const items = r.data.items;
       await loadNames(g, { user: items.flatMap((i) => [i.applicantDiscordId, i.decidedBy].filter(Boolean)), player: items.filter((i) => !i.playerUsername).map((i) => i.playerId) });
-      if (my !== seq) return;
+      if (!req.current()) return;
+      shown = key;
       holder.replaceChildren(items.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['ap_col_applicant', 'ap_col_player', typeSel.value === 'embassy' ? 'ap_col_represents' : 'ap_col_proof', 'ap_col_when', 'ap_col_state', 'ap_col_actions'].map((k) => el('th', { text: t(k) })))),
         el('tbody', {}, items.map((a) => el('tr', { 'data-application': a.id },
           el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'user', a.applicantDiscordId), idChip(a.applicantDiscordId, { compact: true }))),
@@ -779,10 +791,15 @@
     const stateSel = el('select', { id: 'em-hist-state', 'aria-label': t('status') }, ['all', 'live', 'revoked'].map((k) => el('option', { value: k, text: t(`emb_hist_${k}`) })));
     const holder = el('div', { id: 'em-history' }); let offset = 0; const PAGE = 25;
     const card = el('div', { class: 'card', id: 'em-history-card' }, el('h3', { text: t('emb_hist_t') }), el('p', { class: 'muted hint', text: t('emb_hist_hint') }), el('div', { class: 'form-row' }, field(t('status'), stateSel)), holder);
+    const history = latest(); let shown = null;
     const load = async () => {
-      const r = await api('GET', `/api/guilds/${g}/embassies/authorizations?state=${stateSel.value}&limit=${PAGE}&offset=${offset}`);
-      if (!r.ok) return holder.replaceChildren(el('p', { class: 'err', text: errText(r) }));
+      const req = history.begin(); const key = `${stateSel.value}|${offset}`;
+      const r = await api('GET', `/api/guilds/${g}/embassies/authorizations?state=${stateSel.value}&limit=${PAGE}&offset=${offset}`, undefined, { signal: req.signal });
+      if (!req.current()) return;
+      if (!r.ok) return listError(holder, key === shown, r);
       await loadNames(g, { user: r.data.items.flatMap((x) => [x.discordUserId, x.reviewerDiscordId, x.revoked?.byDiscordId].filter(Boolean)), player: r.data.items.map((x) => x.playerId) });
+      if (!req.current()) return;
+      shown = key;
       const act = async (path, msg, danger) => { if (msg && !(await confirmDialog(t(msg.title), t(msg.text), danger))) return; const res = await api('POST', `/api/guilds/${g}/embassies/authorizations/${path}`, {}); if (res.ok) { toast(t('saved')); load(); } else toast(errText(res), true); };
       const stateBadge = (x) => x.status === 'revoked' ? badge(t('emb_hist_s_revoked'), 'bad') : x.status === 'active' ? badge(t('emb_hist_s_active'), 'ok') : badge(t('emb_hist_s_granting'), 'warn');
       const rows = r.data.items.map((x) => el('tr', { 'data-auth': x.id },
@@ -808,6 +825,7 @@
     const r = await api('GET', `/api/guilds/${g}/templates`);
     if (!r.ok) return [failPanel(errText(r), route)];
     const d = r.data; const canEdit = d.canEdit === true; const previewHolder = el('div', { id: 'tpl-preview' }); const runsHolder = el('div', { id: 'tpl-runs' });
+    const panel = latest();                                  // previews and run details share one panel: the last one asked for is shown
     const kindName = (k) => t(`tpl_kind_${k}`);
     const permLine = (list) => (list.length ? list.join(', ') : '—');
 
@@ -835,7 +853,7 @@
 
     const kindCards = d.kinds.map((k) => {
       const preview = el('button', { class: 'btn primary', type: 'button', 'data-act': 'preview', text: t('tpl_preview'), disabled: !canEdit || !k.applicable || (k.state !== 'ready' && k.state !== 'draft') || !!d.active, onclick: async () => {
-        const rr = await api('POST', `/api/guilds/${g}/templates/${k.kind}/preview`, {}); if (rr.ok) showPlan(k.kind, rr.data); else toast(errText(rr), true);
+        const req = panel.begin(); const rr = await api('POST', `/api/guilds/${g}/templates/${k.kind}/preview`, {}); if (!req.current()) return; if (rr.ok) showPlan(k.kind, rr.data); else toast(errText(rr), true);
       } });
       const body = k.state === 'not_configured' ? el('p', { class: 'muted', text: t('tpl_not_configured') })
         : k.state === 'invalid' ? [el('p', { class: 'err', text: t('tpl_invalid') }), el('ul', {}, k.issues.slice(0, 20).map((i) => el('li', { text: `${i.path || '·'}: ${labelOf('tpl_issue', i.code)}` })))]
@@ -848,7 +866,7 @@
 
     const activeBlock = d.active ? el('div', { class: 'callout', id: 'tpl-active', role: 'status' }, el('p', { text: t('tpl_active', { kind: kindName(d.active.kind), status: t(`tpl_run_${d.active.status}`) }) }), el('button', { class: 'btn', type: 'button', text: t('tpl_progress'), onclick: () => showRun(d.active.id) })) : null;
     async function showRun(id) {
-      const rr = await api('GET', `/api/guilds/${g}/templates/runs/${id}`); if (!rr.ok) { toast(errText(rr), true); return; }
+      const req = panel.begin(); const rr = await api('GET', `/api/guilds/${g}/templates/runs/${id}`, undefined, { signal: req.signal }); if (!req.current()) return; if (!rr.ok) { toast(errText(rr), true); return; }
       const { run, steps, events } = rr.data; const live = ['queued', 'running', 'paused'].includes(run.status);
       const act = async (path, label) => { const res = await api('POST', `/api/guilds/${g}/templates/runs/${id}/${path}`, {}); if (res.ok) { toast(label); route(); } else toast(errText(res), true); };
       previewHolder.replaceChildren(el('div', { class: 'card', id: 'tpl-run' }, el('h3', { text: `${kindName(run.kind)} v${run.version}` }), el('div', { class: 'badges' }, badge(t(`tpl_run_${run.status}`), run.status === 'completed' ? 'ok' : run.status === 'failed' || run.status === 'partial' ? 'bad' : 'warn')),
@@ -869,15 +887,16 @@
     const filter = el('select', { 'aria-label': t('status') }, el('option', { value: '', text: t('filter_all') }), ['pending', 'verified', 'admin_linked', 'rejected', 'unlinked'].map((s) => el('option', { value: s, text: t(`st_${s}`) })));
     const search = el('input', { type: 'search', maxlength: 60, placeholder: t('pl_search'), 'aria-label': t('pl_search'), id: 'pl-search' });
     const holder = el('div'); const queueHolder = el('div', { id: 'review-queue' });
-    let seq = 0;
+    const list = latest(), queue = latest(); let shown = null, timer = null;
     async function load() {
-      const my = ++seq; const q = search.value.trim();
-      const r = await api('GET', `/api/guilds/${g}/links?${[filter.value ? `status=${filter.value}` : '', q ? `q=${encodeURIComponent(q)}` : ''].filter(Boolean).join('&')}`);
-      if (my !== seq) return;                                  // a newer search is already running: drop this answer
-      if (!r.ok) return holder.replaceChildren(el('p', { class: 'err', text: errText(r) }));
+      clearTimeout(timer); const req = list.begin(); const q = search.value.trim(); const key = `${filter.value}|${q}`;
+      const r = await api('GET', `/api/guilds/${g}/links?${[filter.value ? `status=${filter.value}` : '', q ? `q=${encodeURIComponent(q)}` : ''].filter(Boolean).join('&')}`, undefined, { signal: req.signal });
+      if (!req.current()) return;
+      if (!r.ok) return listError(holder, key === shown, r);
       const act = async (path, label) => { const res = await api('POST', `/api/guilds/${g}/links/${path}`, {}); if (res.ok) { toast(label); load(); loadQueue(); } else toast(errText(res), true); };
       await loadNames(g, { user: r.data.links.map((l) => l.discordUserId), player: r.data.links.filter((l) => !l.username).map((l) => l.playerId) });
-      if (my !== seq) return;
+      if (!req.current()) return;
+      shown = key;
       holder.replaceChildren(r.data.links.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('status'), t('pl_damage'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
         el('tbody', {}, r.data.links.map((l) => el('tr', {}, el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'user', l.discordUserId), idChip(l.discordUserId, { compact: true }))), el('td', {}, el('span', { class: 'cell-ids' }, nameNode(g, 'player', l.playerId, l.username), idChip(l.playerId, { compact: true }))),
           el('td', {}, badge(labelOf('st', l.status), l.status === 'pending' ? 'warn' : l.status === 'rejected' || l.status === 'unlinked' ? 'bad' : 'ok'), ' ', badge(labelOf('pm', l.method), l.method === 'self_direct' ? 'warn' : ''), l.conflict ? badge(t('conflict'), 'bad') : null),
@@ -885,14 +904,18 @@
           el('td', {}, l.status === 'pending' ? [el('button', { class: 'btn primary', type: 'button', text: t('approve'), onclick: () => act(`${l.id}/approve`, t('approve')) }), el('button', { class: 'btn danger', type: 'button', text: t('reject'), onclick: () => act(`${l.id}/reject`, t('reject')) })]
             : ['verified', 'admin_linked'].includes(l.status) ? [el('button', { class: 'btn', type: 'button', text: t('pl_details'), onclick: () => memberDialog(g, l, load) }), el('button', { class: 'btn danger', type: 'button', text: t('unlink'), onclick: async () => { if (await confirmDialog(t('unlink'), `${l.username || l.playerId}`, true)) { const res = await api('POST', `/api/guilds/${g}/links/unlink`, { discordUserId: l.discordUserId }); if (res.ok) load(); else toast(errText(res), true); } } })] : null)))))) : el('div', { class: 'empty', text: t('pl_none') }));
     }
-    let timer = null; search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 300); });
+    search.addEventListener('input', () => { list.cancel(); clearTimeout(timer); timer = setTimeout(load, 300); });
     filter.addEventListener('change', load); load();
 
     /** Admin review queue: pending approvals and locked verification attempts. Hidden while there is nothing to review. */
     async function loadQueue() {
-      const r = await api('GET', `/api/guilds/${g}/review-queue`);
-      if (!r.ok || !r.data.items.length) { queueHolder.replaceChildren(); return; }
+      const req = queue.begin();
+      const r = await api('GET', `/api/guilds/${g}/review-queue`, undefined, { signal: req.signal });
+      if (!req.current()) return;
+      if (!r.ok) { if (queueHolder.childElementCount) listError(queueHolder, true, r); return; }   // a failed reload is not "nothing to review"
+      if (!r.data.items.length) { queueHolder.replaceChildren(); return; }
       await loadNames(g, { user: r.data.items.map((i) => i.discordUserId), player: r.data.items.filter((i) => !i.username).map((i) => i.playerId) });
+      if (!req.current()) return;
       const done = async (res, label) => { if (res.ok) { toast(label); loadQueue(); load(); } else toast(errText(res), true); };
       queueHolder.replaceChildren(el('div', { class: 'card needs-review' }, el('h3', {}, icon('alert'), ' ', t('rq_title', { n: fmtNum(r.data.items.length) })), el('p', { class: 'muted', text: t('rq_intro') }),
         el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_user'), t('pl_player'), t('rq_case'), t('pl_sync'), t('pl_actions')].map((h) => el('th', { text: h })))),
@@ -924,12 +947,17 @@
     close = openModal(ov, () => {});
     const roleLine = (id) => el('li', {}, nameNode(g, 'role', id));
     const evidenceText = (e) => (e === 'qualifies' ? t('ev_qualifies') : e === 'not_qualifies' ? t('ev_not_qualifies') : t('ev_unknown'));
+    const view = latest(); let painted = false;
     async function paint() {
-      const r = await api('GET', `/api/guilds/${g}/players/${l.discordUserId}/explain`);
-      if (!r.ok) { body.replaceChildren(el('p', { class: 'err', text: errText(r) })); return; }
+      const req = view.begin();
+      const r = await api('GET', `/api/guilds/${g}/players/${l.discordUserId}/explain`, undefined, { signal: req.signal });
+      if (!req.current()) return;
+      if (!r.ok) { listError(body, painted, r); return; }
       const d = r.data; const pv = d.preview;
       const ids = pv ? [...pv.add, ...pv.remove, ...pv.evaluations.map((e) => e.roleId)] : [];
       await loadNames(g, { role: ids });
+      if (!req.current()) return;
+      painted = true;
       const resync = el('button', { class: 'btn primary', type: 'button', text: t('pl_resync'), onclick: async () => {
         resync.disabled = true; const res = await api('POST', `/api/guilds/${g}/players/${l.discordUserId}/resync`, {}); resync.disabled = false;
         if (!res.ok) { toast(errText(res), true); return; }
@@ -967,9 +995,12 @@
     } });
     const msgHolder = el('div', { id: 'cd-messages' });
     const mp = el('input', { class: 'wide', maxlength: 40, id: 'cd-msg-player', 'aria-label': t('cd_msg_player') }), mt = el('input', { class: 'wide', maxlength: 200, id: 'cd-msg-text', 'aria-label': t('cd_msg_text') });
+    const messages = latest();
     async function loadMessages() {
-      const m = await api('GET', `/api/guilds/${g}/profile-card`);
-      if (!m.ok) return msgHolder.replaceChildren(el('p', { class: 'err', text: errText(m) }));
+      const req = messages.begin();
+      const m = await api('GET', `/api/guilds/${g}/profile-card`, undefined, { signal: req.signal });
+      if (!req.current()) return;
+      if (!m.ok) return listError(msgHolder, true, m);
       const list = m.data.messages;
       msgHolder.replaceChildren(list.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('pl_player'), t('cd_msg_text'), t('pl_sync'), ''].map((h) => el('th', { text: h })))),
         el('tbody', {}, list.map((x) => el('tr', {}, el('td', {}, el('bdi', { text: x.username || x.playerId })), el('td', {}, el('bdi', { text: x.message })), el('td', { text: fmtDate(x.updatedAt) }),
@@ -1019,14 +1050,18 @@
     const startBtn = el('button', { class: 'btn primary', type: 'button', text: t('sy_start') }); const cancelBtn = el('button', { class: 'btn danger', type: 'button', text: t('sy_cancel') });
     const auto = el('input', { type: 'checkbox', id: 'auto-sync' }); const interval = el('select', { id: 'sync-interval', 'aria-label': t('sy_interval') }, [3, 6, 12, 24].map((h) => el('option', { value: String(h), text: t(`sy_every_${h}`) })));
     let timer = null; let formReady = false;
+    const status = latest(); let shown = false, running = false;
     const saveSchedule = el('button', { class: 'btn primary', type: 'button', text: t('save'), onclick: async () => {
       const res = await api('PUT', `/api/guilds/${g}/settings`, { autoSyncEnabled: auto.checked, syncIntervalHours: Number(interval.value) });
       toast(res.ok ? t('sy_schedule_saved') : errText(res), !res.ok); if (res.ok) load();
     } });
     async function load() {
-      const [st, jobs] = await Promise.all([api('GET', `/api/guilds/${g}/sync/status`), api('GET', `/api/guilds/${g}/sync/jobs`)]);
-      if (!st.ok) { holder.replaceChildren(el('p', { class: 'err', text: errText(st) })); return; }
-      const d = st.data; const last = d.lastJob; const ok = d.lastSuccess;
+      clearTimeout(timer); const req = status.begin();
+      const [st, jobs] = await Promise.all([api('GET', `/api/guilds/${g}/sync/status`, undefined, { signal: req.signal }), api('GET', `/api/guilds/${g}/sync/jobs`, undefined, { signal: req.signal })]);
+      if (!req.current()) return;
+      // While a run was last seen active, one failed poll must not end the polling: the kept status would read "running" for ever.
+      if (!st.ok) { listError(holder, shown, st); if (running && container.isConnected) timer = setTimeout(load, 3000); return; }
+      const d = st.data; shown = true; running = d.running; const last = d.lastJob; const ok = d.lastSuccess;
       if (!formReady) { auto.checked = d.enabled; interval.value = String(d.intervalHours); formReady = true; }
       startBtn.disabled = d.running; cancelBtn.disabled = !d.running;
       const c = (last && last.counts) || {}; const det = (last && last.details) || {};
@@ -1042,7 +1077,7 @@
       if (jobs.ok) jobsHolder.replaceChildren(jobs.data.jobs.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('status'), '', ''].map((h) => el('th', { text: h })))),
         el('tbody', {}, jobs.data.jobs.map((j) => el('tr', {}, el('td', {}, timeNode(j.createdAt, { absolute: true })), el('td', {}, badge(j.status === 'running' ? t('sy_running') : jobStatus(j.status), j.status === 'succeeded' ? 'ok' : j.status === 'failed' ? 'bad' : 'warn'), ' ', el('span', { class: 'muted', text: jobKind(j.kind) })),
           el('td', { text: j.counts && j.counts.total !== undefined ? t('sy_counts', { processed: j.counts.processed ?? 0, total: j.counts.total, updated: j.counts.updated ?? 0, failed: j.counts.failed ?? 0 }) : '' }), el('td', { class: 'muted', text: j.error || '' })))))) : el('div', { class: 'empty', text: t('sy_none') }));
-      clearTimeout(timer); if (d.running && container.isConnected) timer = setTimeout(load, 3000);
+      if (d.running && container.isConnected) timer = setTimeout(load, 3000);
     }
     startBtn.addEventListener('click', async () => { const res = await api('POST', `/api/guilds/${g}/sync`, {}); toast(res.ok ? t('sy_started') : res.data.error === 'already_running' ? t('sy_already') : errText(res), !res.ok); setTimeout(load, 500); });
     cancelBtn.addEventListener('click', async () => { const res = await api('POST', `/api/guilds/${g}/sync/cancel`, {}); if (!res.ok) toast(errText(res), true); load(); });
@@ -1070,12 +1105,16 @@
   // ---------------------------------------------------------------- audit
   async function audit(g) {
     const tbody = el('tbody'); const more = el('button', { class: 'btn', type: 'button', text: t('au_more'), hidden: true }); let cursor = null;
+    const pages = latest();                                  // two quick "load more" clicks ask for the same page: it is appended once
     async function load() {
-      const r = await api('GET', `/api/guilds/${g}/audit?limit=50${cursor ? `&before=${cursor}` : ''}`);
+      const req = pages.begin();
+      const r = await api('GET', `/api/guilds/${g}/audit?limit=50${cursor ? `&before=${cursor}` : ''}`, undefined, { signal: req.signal });
+      if (!req.current()) return;
       if (!r.ok) { toast(errText(r), true); return; }
       const want = { user: r.data.events.map((e) => e.actor).filter(Boolean) };
       for (const e of r.data.events) { const k = AUDIT_NAME_KIND[e.targetKind]; if (k && e.target) (want[k] = want[k] || []).push(e.target); }
       await loadNames(g, want);
+      if (!req.current()) return;
       tbody.append(...r.data.events.map((e) => el('tr', {}, el('td', {}, timeNode(e.createdAt)), el('td', {}, e.actor ? nameNode(g, 'user', e.actor) : el('span', { text: t('au_system') })),
         el('td', { title: e.action, text: actionLabel(e.action) }), el('td', {}, AUDIT_NAME_KIND[e.targetKind] && e.target ? nameNode(g, AUDIT_NAME_KIND[e.targetKind], e.target) : e.target ? idChip(e.target) : el('span', { class: 'muted', text: '—' })))));
       cursor = r.data.nextBefore; more.hidden = r.data.events.length < 50;
@@ -1088,7 +1127,8 @@
   // ---------------------------------------------------------------- verification tickets
   // ---------------------------------------------------------------- verification history: search, filters, pagination, detail (M3)
   function historyCard(g) {
-    const f = { q: '', kind: '', from: '', to: '', member: null }; let cursor = null; let seq = 0; let shown = 0;
+    const f = { q: '', kind: '', from: '', to: '', member: null }; let cursor = null; let shown = 0; let shownKey = null;
+    const search = latest(), opened = latest();             // the result list and the detail card are separate questions
     const q = el('input', { type: 'search', id: 'vh-q', maxlength: 100, autocomplete: 'off', placeholder: t('vh_q_ph'), 'aria-label': t('vh_q'), dir: 'auto' });
     const kind = el('select', { id: 'vh-kind', 'aria-label': t('vh_kind') }, el('option', { value: '', text: t('vh_kind_all') }), ['verified', 'activated', 'locked'].map((k) => el('option', { value: k, text: t(`vh_k_${k}`) })));
     const from = el('input', { type: 'date', id: 'vh-from', 'aria-label': t('vh_from') }); const to = el('input', { type: 'date', id: 'vh-to', 'aria-label': t('vh_to') });
@@ -1111,9 +1151,12 @@
     function setMember(id, label) {
       f.member = id; chip.hidden = !id; chip.replaceChildren(...(id ? [badge(t('vh_member_filter', { name: label || id })), el('button', { class: 'btn', type: 'button', id: 'vh-member-x', 'aria-label': t('vh_clear'), text: '✕', onclick: () => { setMember(null); run(); } })] : []));
     }
+    const closeDetail = () => { opened.cancel(); detail.replaceChildren(); };          // a late answer must not reopen what was closed
     async function openDetail(item) {
+      const req = opened.begin();
       detail.replaceChildren(el('p', { class: 'muted', text: t('vh_loading_detail') }));
-      const r = await api('GET', `/api/guilds/${g}/verification/history/${encodeURIComponent(item.id)}`);
+      const r = await api('GET', `/api/guilds/${g}/verification/history/${encodeURIComponent(item.id)}`, undefined, { signal: req.signal });
+      if (!req.current()) return;
       if (!r.ok) { detail.replaceChildren(el('p', { class: 'err', text: r.status === 404 ? t('vh_gone') : errText(r) })); return; }
       const it = r.data.item; const names = r.data.names || {}; const p = it.payload;
       const roleList = (ids) => (ids.length ? el('span', { class: 'chips' }, ids.map((id) => nameNodeOf('role', id, names.roles && names.roles[id]))) : el('span', { class: 'muted', text: t('vh_none') }));
@@ -1128,35 +1171,38 @@
         if (p.unverified && p.unverified.status !== 'disabled') kv.push([t('vh_unv'), el('span', {}, p.unverified.roleId ? nameNodeOf('role', p.unverified.roleId, names.roles && names.roles[p.unverified.roleId]) : null, ' ', badge(t(`vh_unv_${p.unverified.status}`), p.unverified.status === 'failed' ? 'bad' : p.unverified.status === 'removed' ? 'ok' : ''))]);
       } else if (p.checks !== undefined) kv.push([t('vh_checks'), el('span', { text: fmtNum(p.checks) })]);
       kv.push([t('vh_col_delivery'), el('span', {}, delivery(it.delivery), it.delivery.error ? el('span', { class: 'muted', text: ` ${it.delivery.error}` }) : null, el('span', { class: 'muted', text: ` · ${t('vh_d_attempts')}: ${fmtNum(it.delivery.attempts)}` }))]);
-      detail.replaceChildren(el('div', { class: 'card kv', id: 'vh-detail-card' }, kv.map(([k, v]) => [el('span', { text: k }), v])), el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', id: 'vh-detail-close', text: t('vh_close'), onclick: () => detail.replaceChildren() })));
+      detail.replaceChildren(el('div', { class: 'card kv', id: 'vh-detail-card' }, kv.map(([k, v]) => [el('span', { text: k }), v])), el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', id: 'vh-detail-close', text: t('vh_close'), onclick: closeDetail })));
     }
     async function run(append = false) {
-      const my = ++seq;                                                       // a slower, older response can never overwrite a newer search
-      if (!append) { cursor = null; shown = 0; }
+      const req = search.begin();
+      if (!append) more.hidden = true;                                        // the old cursor belongs to the search being replaced
       if (f.from && f.to && f.from > f.to) { status.className = 'err'; status.textContent = t('vh_bad_range'); return; }
       const p = new URLSearchParams({ limit: '25' });
-      if (f.q.trim()) p.set('q', f.q.trim()); if (f.kind) p.set('kind', f.kind); if (f.from) p.set('from', f.from); if (f.to) p.set('to', f.to); if (f.member) p.set('member', f.member); if (append && cursor) p.set('cursor', cursor);
-      const r = await api('GET', `/api/guilds/${g}/verification/history?${p}`);
-      if (my !== seq) return;
-      if (!r.ok) { status.className = 'err'; status.textContent = r.data && r.data.error === 'validation' ? t('vh_bad_filter') : errText(r); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }
-      if (!Array.isArray(r.data.items)) { status.className = 'err'; status.textContent = t('error_generic'); if (!append) { tbody.replaceChildren(); more.hidden = true; } return; }       // a malformed 200 must not end in an unhandled rejection
+      if (f.q.trim()) p.set('q', f.q.trim()); if (f.kind) p.set('kind', f.kind); if (f.from) p.set('from', f.from); if (f.to) p.set('to', f.to); if (f.member) p.set('member', f.member);
+      const key = p.toString(); if (append && cursor) p.set('cursor', cursor);
+      const r = await api('GET', `/api/guilds/${g}/verification/history?${p}`, undefined, { signal: req.signal });
+      if (!req.current()) return;
+      // A failure keeps the rows (and their "load more") only if they answer this same search.
+      const fail = (msg) => { status.className = 'err'; status.textContent = msg; if (!append && key !== shownKey) { tbody.replaceChildren(); shown = 0; cursor = null; shownKey = null; } more.hidden = !cursor; };
+      if (!r.ok) return fail(r.data && r.data.error === 'validation' ? t('vh_bad_filter') : errText(r));
+      if (!Array.isArray(r.data.items)) return fail(t('error_generic'));       // a malformed 200 must not end in an unhandled rejection
       const names = r.data.names || {}; for (const [id, v] of Object.entries(names.users || {})) nameCache.set(nameKey(g, 'user', id), v);
       const rows = r.data.items.map((it) => el('tr', {}, el('td', {}, timeNode(it.createdAt)), el('td', {}, badge(labelOf('vh_k', it.kind), it.kind === 'locked' ? 'bad' : it.kind === 'verified' ? 'ok' : '')),
         el('td', {}, userNode(it, names)), el('td', {}, playerNode(it)), el('td', {}, result(it)), el('td', {}, delivery(it.delivery)),
         el('td', {}, el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', text: t('vh_details'), onclick: () => openDetail(it) }),
           it.discordUserId ? el('button', { class: 'btn', type: 'button', text: t('vh_member_history'), onclick: () => { const nm = it.discordDisplayName || it.discordUsername || (names.users && names.users[it.discordUserId] && names.users[it.discordUserId].name); setMember(it.discordUserId, nm); run(); } }) : null))));
       if (append) tbody.append(...rows); else tbody.replaceChildren(...rows);
-      shown += rows.length; cursor = r.data.nextCursor; more.hidden = !cursor;
+      shownKey = key; shown = (append ? shown : 0) + rows.length; cursor = r.data.nextCursor; more.hidden = !cursor;
       const filtered = !!(f.q.trim() || f.kind || f.from || f.to || f.member);
       status.className = 'muted'; status.textContent = shown ? t('vh_shown', { n: fmtNum(shown) }) : t(filtered ? 'vh_empty_filtered' : 'vh_empty');
       table.hidden = !shown;
     }
     let timer = null;
-    q.addEventListener('input', () => { f.q = q.value; clearTimeout(timer); timer = setTimeout(() => run(), 300); });
+    q.addEventListener('input', () => { f.q = q.value; search.cancel(); more.hidden = true; clearTimeout(timer); timer = setTimeout(() => run(), 300); });
     q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); f.q = q.value; run(); } });
     kind.addEventListener('change', () => { f.kind = kind.value; run(); });
     from.addEventListener('change', () => { f.from = from.value; run(); }); to.addEventListener('change', () => { f.to = to.value; run(); });
-    clear.addEventListener('click', () => { q.value = ''; kind.value = ''; from.value = ''; to.value = ''; Object.assign(f, { q: '', kind: '', from: '', to: '' }); setMember(null); detail.replaceChildren(); run(); });
+    clear.addEventListener('click', () => { q.value = ''; kind.value = ''; from.value = ''; to.value = ''; Object.assign(f, { q: '', kind: '', from: '', to: '' }); setMember(null); closeDetail(); run(); });
     more.addEventListener('click', () => run(true));
     run();
     return el('div', { class: 'card', id: 'vh-card' }, el('h3', { text: t('vh_title') }), el('p', { class: 'muted', text: t('vh_hint') }),

@@ -5,7 +5,7 @@
  * Raw game IDs are never shown in the list; the only place an ID can be typed is the "enter manually" fallback.
  */
 (() => {
-  const { t, el, icon } = window.AON;
+  const { t, el, icon, latest } = window.AON;
   const DEBOUNCE_MS = 250, PAGE = 20, ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
   let uid = 0;
 
@@ -24,8 +24,10 @@
    */
   function entityPicker(opts) {
     const id = `pk${++uid}`;
-    const st = { value: opts.value || null, name: null, image: null, items: [], total: 0, offset: 0, loading: false, error: null, verified: true, loaded: false, needsQuery: false, open: false, active: -1, seq: 0, q: '' };
+    const st = { value: opts.value || null, name: null, image: null, items: [], total: 0, loading: false, error: null, verified: true, loaded: false, needsQuery: false, open: false, active: -1, failedReset: true, q: '' };
     const allowClear = opts.allowClear !== false;
+    const search = latest(), naming = latest();                       // the list and the selected entity's name are separate questions
+    let timer = null;
 
     const hidden = el('input', { type: 'hidden', class: 'picker-value', value: st.value || '' });
     const input = el('input', { type: 'text', id: `${id}-in`, role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': `${id}-list`, autocomplete: 'off', maxlength: 40, placeholder: t('pk_search'), class: 'picker-input' });
@@ -74,16 +76,27 @@
       say(`${t('pk_results', { n: st.total })}${st.verified ? '' : ` · ${t('pk_unverified')}`}`);
     }
 
+    /**
+     * The rows, the total and any error all answer ONE query. When that query changes (typing, clearing, another country) they go at once, together
+     * with the request still in flight and the one still waiting on the debounce. So whatever the list shows belongs to what was asked.
+     */
+    function forget() {
+      search.cancel(); clearTimeout(timer);
+      st.loading = false; st.items = []; st.total = 0; st.active = -1; st.error = null; st.needsQuery = false; st.loaded = false;
+    }
+    function changeQuery(q) { if (q === st.q) return false; st.q = q; forget(); return true; }
+
     async function load(reset) {
-      const mySeq = ++st.seq; st.loading = true; st.error = null; if (reset) { st.offset = 0; st.items = []; st.active = -1; } describe(); drawList();
+      clearTimeout(timer); const req = search.begin();
+      st.loading = true; st.error = null; st.failedReset = reset; if (reset) st.active = -1; describe(); drawList();
       const qs = new URLSearchParams({ q: st.q, limit: String(PAGE), offset: String(reset ? 0 : st.items.length) });
       // `scoped`: the server lists ONLY the parties / units of this server's own country (no country is sent or accepted from the browser).
       const cid = !opts.scoped && opts.getCountryId ? opts.getCountryId() : null; if (cid) qs.set('countryId', cid);
-      if (opts.type === 'party' && !cid && !opts.scoped) { st.loading = false; st.error = 'country_required'; describe(); drawList(); return; }
-      const res = await opts.api('GET', `/api/guilds/${opts.guildId}/${opts.scoped ? 'country-entities' : 'entities'}/${opts.type}?${qs}`);
-      if (mySeq !== st.seq) return;                                   // a newer search superseded this one
+      if (opts.type === 'party' && !cid && !opts.scoped) { st.loading = false; st.items = []; st.error = 'country_required'; describe(); drawList(); return; }
+      const res = await opts.api('GET', `/api/guilds/${opts.guildId}/${opts.scoped ? 'country-entities' : 'entities'}/${opts.type}?${qs}`, undefined, { signal: req.signal });
+      if (!req.current()) return;                                     // superseded: this answer is for a question nobody is asking any more
       st.loading = false; st.loaded = true;
-      if (!res.ok) {
+      if (!res.ok) {                                                  // rows already shown are for this same query, so a failure keeps them
         const code = String(res.data?.error || '');
         st.error = code === 'game_incomplete' ? 'incomplete' : code === 'game_rate_limited' || code === 'rate_limited' ? 'rate_limited' : code === 'country_required' ? 'country_required' : 'error';
         if (st.error === 'incomplete') manual.open = true;           // list unusable: expose the manual fallback
@@ -96,20 +109,24 @@
 
     function setValue(v, name, notify, image) {
       st.value = v || null; st.name = v ? name || null : null; st.image = v ? image || null : null; hidden.value = st.value || '';
-      st.open = false; input.value = ''; st.q = ''; drawChip(); drawList();
+      naming.cancel(); st.open = false; input.value = ''; if (changeQuery('')) describe(); drawChip(); drawList();
       if (notify) { root.dispatchEvent(new CustomEvent('picker:change', { bubbles: true, detail: { id: st.value, name: st.name } })); }
       if (st.value && !st.name) resolveName(st.value);
     }
     async function resolveName(v) {
       if (opts.scoped) return;                                          // the scoped list already carries the name; there is no per-id lookup
-      const res = await opts.api('GET', `/api/guilds/${opts.guildId}/entities/${opts.type}/${encodeURIComponent(v)}`);
-      if (res.ok && st.value === v && res.data.name) { st.name = res.data.name; drawChip(); }
+      const req = naming.begin();
+      const res = await opts.api('GET', `/api/guilds/${opts.guildId}/entities/${opts.type}/${encodeURIComponent(v)}`, undefined, { signal: req.signal });
+      if (req.current() && res.ok && st.value === v && res.data.name) { st.name = res.data.name; drawChip(); }
     }
     function choose(i) { const o = st.items[i]; if (o) { setValue(o.id, o.name, true, o.imageUrl); say(t('pk_chosen', { name: o.name })); } }
     function openList() { if (!st.open) { st.open = true; if (!st.items.length && !st.loading) load(true); else drawList(); } }
 
-    let timer = null;
-    input.addEventListener('input', () => { st.open = true; st.q = input.value.trim(); clearTimeout(timer); timer = setTimeout(() => load(true), DEBOUNCE_MS); });
+    input.addEventListener('input', () => {
+      st.open = true;
+      if (!changeQuery(input.value.trim())) { if (!st.items.length && !st.loading) load(true); else drawList(); return; }   // only spaces changed
+      st.loading = true; describe(); drawList(); timer = setTimeout(() => load(true), DEBOUNCE_MS);
+    });
     input.addEventListener('focus', openList);
     input.addEventListener('click', openList);
     input.addEventListener('blur', () => { st.open = false; drawList(); });
@@ -120,16 +137,16 @@
       else if (e.key === 'Home' && st.open && n) { e.preventDefault(); st.active = 0; drawList(); }
       else if (e.key === 'End' && st.open && n) { e.preventDefault(); st.active = n - 1; drawList(); }
       else if (e.key === 'Enter') { if (st.open && st.active >= 0) { e.preventDefault(); choose(st.active); } }
-      else if (e.key === 'Escape') { if (st.open) { e.preventDefault(); e.stopPropagation(); st.open = false; drawList(); } else if (input.value) { input.value = ''; st.q = ''; } }
+      else if (e.key === 'Escape') { if (st.open) { e.preventDefault(); e.stopPropagation(); st.open = false; drawList(); } else if (input.value) { input.value = ''; if (changeQuery('')) { describe(); drawList(); } } }
     });
     more.addEventListener('click', () => load(false));
-    retry.addEventListener('click', () => load(true));
+    retry.addEventListener('click', () => load(st.failedReset));          // a failed "show more" asks for that page again, not for a new list
     manualBtn.addEventListener('click', () => { const v = manualId.value.trim(); if (!ID_RE.test(v)) { manualErr.hidden = false; return; } manualErr.hidden = true; manualId.value = ''; setValue(v, null, true); });
     // The language-switch restore writes the hidden field: follow it.
-    hidden.addEventListener('input', () => { if (hidden.value !== (st.value || '')) { st.value = hidden.value || null; st.name = null; drawChip(); if (st.value) resolveName(st.value); } });
+    hidden.addEventListener('input', () => { if (hidden.value !== (st.value || '')) { naming.cancel(); st.value = hidden.value || null; st.name = null; drawChip(); if (st.value) resolveName(st.value); } });
 
     drawChip(); if (st.value) resolveName(st.value); describe();
-    return { el: root, value: () => st.value, refresh: () => { st.seq++; clearTimeout(timer); st.loading = false; root.removeAttribute('aria-busy'); st.items = []; st.total = 0; st.error = null; st.needsQuery = false; st.loaded = false; if (st.open) load(true); else { describe(); drawList(); } }, setValue: (v, n) => setValue(v, n, false) };
+    return { el: root, value: () => st.value, refresh: () => { forget(); if (st.open) load(true); else { describe(); drawList(); } }, setValue: (v, n) => setValue(v, n, false) };
   }
   window.AON.entityPicker = entityPicker;
 

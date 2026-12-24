@@ -137,6 +137,7 @@ time { white-space: nowrap; }
 .callout.info { border-color: rgb(92 200 245 / .35); background: var(--info-soft); color: #a6e3fa; }
 .callout.warn { border-color: rgb(242 184 75 / .35); background: var(--warn-soft); color: #f6d98c; }
 .err { color: var(--danger); font-size: .88rem; margin: .2rem 0; }
+.list-err { margin-block-end: .6rem; }                       /* a failed reload, sitting above the rows it kept */
 .errs { color: var(--danger); font-size: .85rem; }
 .empty { text-align: center; padding: var(--sp-6) var(--sp-4); color: var(--muted); border: 1px dashed var(--line-2); border-radius: var(--r-lg); background: rgb(255 255 255 / .015); }
 

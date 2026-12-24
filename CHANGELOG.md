@@ -1,5 +1,12 @@
 # Changelog
 
+## Dashboard: a late answer no longer replaces a newer one
+No migration. Dashboard scripts only.
+**Fixed**
+- Pickers, player search and verification history showed the previous query's answer if it arrived during the debounce of the next one.
+- Lists without any guard (sync status, review queue, embassy history, template panel, profile-card messages, member details, history detail, audit "load more", server switcher and rail) could be overwritten by an older answer.
+- A failed reload no longer clears results already shown for the same query. A picker's Retry after a failed "Show more" asks for that page again.
+
 ## Role-mapping writers: one lock, one winner
 No migration.
 **Fixed**

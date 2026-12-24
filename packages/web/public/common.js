@@ -135,7 +135,19 @@
     labelTables(target);
   };
 
-  window.AON = { t, el, icon, paintIcons, applyLang, setLang, getLang: () => lang, fmtNum, fmtCompact, fmtDate, fmtDay, fmtRel, timeNode, numNode, idChip, copyText, labelTables, watchTables };
+  /**
+   * The ONE rule for anything that fetches and then renders: the newest request wins. `begin()` starts a request and abandons the one before it
+   * (its signal is aborted); after every `await`, `current()` says whether this answer may still touch the screen. `cancel()` is for the moment the
+   * input changes while the next request is only scheduled (a debounce), so the old answer cannot land in that gap.
+   * Both halves are needed: an abort cannot stop an answer that already arrived, or work that follows it (a second request, a name lookup).
+   */
+  const latest = () => {
+    let ctl = null;
+    const cancel = () => { ctl?.abort(); ctl = null; };
+    return { cancel, begin() { cancel(); const mine = (ctl = new AbortController()); return { signal: mine.signal, current: () => ctl === mine }; } };
+  };
+
+  window.AON = { latest, t, el, icon, paintIcons, applyLang, setLang, getLang: () => lang, fmtNum, fmtCompact, fmtDate, fmtDay, fmtRel, timeNode, numNode, idChip, copyText, labelTables, watchTables };
   document.addEventListener('DOMContentLoaded', () => {
     applyLang(); paintIcons();
     // 'aon:lang-before' lets a page capture unsaved input first; a switch itself never saves anything.
