@@ -122,11 +122,23 @@ describe('job ownership during a run', () => {
     expect(await audits(h)).toContain('sync.all.ownership_lost'); expect(await audits(h)).not.toContain('sync.all.succeeded');
     if (r.ok) expect(r.counts.processed).toBeLessThan(4);                                                       // it stopped instead of finishing the whole guild
   });
-  it('REGRESSION: losing the job during the LAST batch (no further check happens) still cannot turn the recovered job into "succeeded"', async () => {
+  // QUARANTINED (ordering-dependent, not a product defect; see docs/CI.md). `onProgress` below starts `recoverAsDead` without awaiting it, and
+  // that is TWO statements (expire the lease, then recover). The run's `finishSyncJob` can be applied between them, while the job is still
+  // `running` and still owned, so "succeeded" is then correct. On PGlite (one FIFO queue) that happens when the test runs alone; on a
+  // PostgreSQL pool it depends on which connection is free first. The body is unchanged; the next test makes the same checks in a fixed order.
+  it.skip('REGRESSION: losing the job during the LAST batch (no further check happens) still cannot turn the recovered job into "succeeded"', async () => {
     const h = await world(2);
     const r = await syncGuild({ db: h.db, game: h.game, discord: h.discord, batchSize: 5 }, { guildId: 'A', kind: 'all', requestedBy: 'adm', onProgress: (c) => { if (c.processed === 2) void recoverAsDead(h); } });
     await sleep(100);
     expect(r).toMatchObject({ ok: true }); expect((await jobRow(h)).status).not.toBe('succeeded');
+  });
+  it('REGRESSION: a job recovered during the LAST batch, BEFORE the worker finishes, is not turned into "succeeded"', async () => {
+    const h = await world(2); let recovery: Promise<unknown> = Promise.resolve();
+    // Holds the worker's finishing UPDATE until recovery is complete: the order this test is about, instead of whichever statement wins.
+    const db = { ...h.db, query: (async (sql: string, p?: unknown[]) => { if (sql.startsWith('UPDATE sync_jobs SET status=$5')) await recovery; return h.db.query(sql, p); }) as typeof h.db.query };
+    const r = await syncGuild({ db, game: h.game, discord: h.discord, batchSize: 5 }, { guildId: 'A', kind: 'all', requestedBy: 'adm', onProgress: (c) => { if (c.processed === 2) recovery = recoverAsDead(h); } });
+    expect(r).toMatchObject({ ok: true, ownershipLost: true }); expect((await jobRow(h)).status).toBe('failed');
+    expect(await audits(h)).toContain('sync.all.ownership_lost'); expect(await audits(h)).not.toContain('sync.all.succeeded');
   });
   it('REGRESSION: an administrator\'s cancel in the last batch is final (the old worker used to overwrite it with "succeeded")', async () => {
     const h = await world(2);

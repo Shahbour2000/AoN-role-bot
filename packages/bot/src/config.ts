@@ -6,7 +6,8 @@ export interface BotConfig { /** AON_MIGRATIONS_WAIT_MS (validated; default 1200
 export function loadConfig(env: Record<string, string | undefined>): BotConfig {
   const missing = ['DATABASE_URL', 'DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_ID'].filter((k) => !env[k]);
   const problems = missing.map((k) => `${k} is required`);
-  const api = env['AON_API_BASE_URL'] ?? 'https://app.ageofnations.world/api/v1';
+  // `||`, not `??`: a blank line in .env is an empty string, and must mean "use the default".
+  const api = env['AON_API_BASE_URL'] || 'https://app.ageofnations.world/api/v1';
   try { if (new URL(api).protocol !== 'https:') problems.push('AON_API_BASE_URL must be https'); } catch { problems.push('AON_API_BASE_URL is not a valid URL'); }
   const media = env['AON_MEDIA_BASE_URL']; if (media) { try { if (new URL(media).protocol !== 'https:') problems.push('AON_MEDIA_BASE_URL must be https'); } catch { problems.push('AON_MEDIA_BASE_URL is not a valid URL'); } }
   // The hosting provider's SERVER_PORT wins; PORT is only a fallback (then 8080). A BLANK variable counts as unset (the Dockerfile healthcheck's `||` does the same);

@@ -15,10 +15,43 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
+      # PGlite pass over every package. PostgreSQL-only tests skip here; `verify-postgres` runs them.
+      - run: npm test -w @aon/core
       - run: npm test -w @aon/client
       - run: npm test -w @aon/db
+      # One file at a time: several sync tests use leases of a few hundred milliseconds, and this is how the suite was verified.
+      - run: npm test -w @aon/sync -- --no-file-parallelism
       - run: npm test -w @aon/bot
       - run: npm test -w @aon/web
+
+  verify-postgres:
+    # The same suites against a real PostgreSQL 16, which also runs the tests that need several OS processes. See docs/CI.md.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-placeholder
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:ci-placeholder@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      # Without faketime the two skewed-clock tests skip silently.
+      - run: sudo apt-get update && sudo apt-get install -y faketime
+      - run: npm ci --no-audit --no-fund
+      # One file at a time: every test creates its own database on one shared server.
+      - run: npm test -w @aon/db -- --no-file-parallelism
+      - run: npm test -w @aon/sync -- --no-file-parallelism
+      - run: npm test -w @aon/bot -- --no-file-parallelism
 
   container:
     # Builds the real Dockerfile and runs it against a throwaway PostgreSQL. Discord is faked inside the container: no secret is needed. See docs/CONTAINER.md.
