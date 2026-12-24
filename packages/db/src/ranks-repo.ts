@@ -1,6 +1,7 @@
 import { DEFAULT_RANKS, validateLadder, type LadderIssue, type RankDefinition } from '@aon/core';
 import { audit } from './audit.js';
 import type { Db } from './db.js';
+import { lockGuild } from './guild-repo.js';
 
 export async function getLadder(db: Db, guildId: string): Promise<RankDefinition[]> {
   const { rows } = await db.query<{ key: string; rank_order: number; name_en: string; name_ar: string; min_damage: string; discord_role_id: string | null; enabled: boolean }>(
@@ -21,20 +22,22 @@ export async function saveLadder(db: Db, guildId: string, ranks: readonly RankDe
     await audit(db, { guildId, actor, action: 'ranks.update_rejected', details: { issues: v.issues.map((i) => i.code) } });
     return v;
   }
-  const before = await getLadder(db, guildId);
-  const removed = before.filter((b) => !ranks.some((r) => r.key === b.key));
-  // Deleting ranks while a synchronization is running could leave a member half-processed: refuse until it finishes.
-  if (removed.length && (await db.query(`SELECT 1 FROM sync_jobs WHERE guild_id=$1 AND status IN ('queued','running')`, [guildId])).rows.length) {
-    await audit(db, { guildId, actor, action: 'ranks.update_rejected', details: { reason: 'sync_running' } });
-    return { ok: false, issues: [], code: 'SYNC_RUNNING' };
-  }
-  // A Discord role cannot be a rank role and a mapped office/membership role at the same time.
-  const wanted = ranks.map((r) => r.discordRoleId).filter((x): x is string => x !== null);
-  if (wanted.length) {
-    const clash = (await db.query<{ discord_role_id: string }>('SELECT discord_role_id FROM role_mappings WHERE guild_id=$1 AND discord_role_id = ANY($2::text[]) UNION SELECT unverified_role_id FROM guilds WHERE guild_id=$1 AND unverified_role_enabled AND unverified_role_id = ANY($2::text[])', [guildId, wanted])).rows.map((x) => x.discord_role_id);
-    if (clash.length) { await audit(db, { guildId, actor, action: 'ranks.update_rejected', details: { reason: 'role_conflict', roleIds: clash } }); return { ok: false, issues: [], code: 'ROLE_CONFLICT', roleIds: clash }; }
-  }
-  await db.tx(async (t) => {
+  return db.tx<SaveLadderResult>(async (t) => {
+    // Under the guild lock: "is this role free?" and "is a sync running?" are answered where the ladder is written, not before.
+    await lockGuild(t, guildId);
+    const before = await getLadder(t, guildId);
+    const removed = before.filter((b) => !ranks.some((r) => r.key === b.key));
+    // Deleting ranks while a synchronization is running could leave a member half-processed: refuse until it finishes.
+    if (removed.length && (await t.query(`SELECT 1 FROM sync_jobs WHERE guild_id=$1 AND status IN ('queued','running')`, [guildId])).rows.length) {
+      await audit(t, { guildId, actor, action: 'ranks.update_rejected', details: { reason: 'sync_running' } });
+      return { ok: false, issues: [], code: 'SYNC_RUNNING' };
+    }
+    // A Discord role cannot be a rank role and a mapped office/membership role at the same time.
+    const wanted = ranks.map((r) => r.discordRoleId).filter((x): x is string => x !== null);
+    if (wanted.length) {
+      const clash = (await t.query<{ discord_role_id: string }>('SELECT discord_role_id FROM role_mappings WHERE guild_id=$1 AND discord_role_id = ANY($2::text[]) UNION SELECT unverified_role_id FROM guilds WHERE guild_id=$1 AND unverified_role_enabled AND unverified_role_id = ANY($2::text[])', [guildId, wanted])).rows.map((x) => x.discord_role_id);
+      if (clash.length) { await audit(t, { guildId, actor, action: 'ranks.update_rejected', details: { reason: 'role_conflict', roleIds: clash } }); return { ok: false, issues: [], code: 'ROLE_CONFLICT', roleIds: clash }; }
+    }
     await t.query('DELETE FROM military_ranks WHERE guild_id = $1', [guildId]);
     for (const r of ranks) {
       await t.query('INSERT INTO military_ranks (guild_id, key, rank_order, name_en, name_ar, min_damage, discord_role_id, enabled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
@@ -51,8 +54,8 @@ export async function saveLadder(db: Db, guildId: string, ranks: readonly RankDe
     }
     if (wanted.length) await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id = ANY($2::text[])', [guildId, wanted]);
     await audit(t, { guildId, actor, action: 'ranks.update', details: { before: before.map((b) => [b.key, b.minDamage, b.enabled]), after: ranks.map((a) => [a.key, a.minDamage, a.enabled]), removed: removed.map((x) => x.key) } });
+    return { ok: true };
   });
-  return { ok: true };
 }
 
 export async function seedDefaultLadder(db: Db, guildId: string) {

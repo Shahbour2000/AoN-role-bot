@@ -1,5 +1,13 @@
 # Changelog
 
+## Role-mapping writers: one lock, one winner
+No migration.
+**Fixed**
+- `setBuildRoles` and `saveLadder` read and checked before their transaction and without the guild lock. Two saves could take one Discord role for two purposes, and concurrent build-role saves could forget a role that still had to be taken off members.
+- A build role could be given to another mapping afterwards (only `setBuildRoles` and the ladder refused the overlap). `addRoleMapping` now returns `ROLE_CONFLICT`, the proxy, identity and entity writers `ROLE_IN_USE`.
+- Adding a second role for a build through the role-mappings endpoint answered "saved" and saved nothing. It is now `ROLE_CONFLICT`.
+**Behaviour to know**: an overlap that is already stored is not changed, but saving it again is refused.
+
 ## Phase 6.5: container build and graceful shutdown
 No migration.
 **Fixed**

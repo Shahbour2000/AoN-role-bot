@@ -1164,7 +1164,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const roles: Partial<Record<(typeof BUILD_ROLE_KEYS)[number], string | null>> = {};
     for (const k of BUILD_ROLE_KEYS) { const v = p.data[k]; if (v !== undefined) roles[k] = v; }          // only the builds that were sent
     const res = await setBuildRoles(db, { guildId: a.guildId, roles, actor: a.session.discordUserId });
-    if (!res.ok) return fail(reply, res.code === 'ROLE_CONFLICT' ? 409 : 422, res.code === 'ROLE_CONFLICT' ? 'role_conflict' : res.code === 'DUPLICATE_ROLE' ? 'duplicate_role' : 'role_invalid', { roleIds: res.roleIds });
+    if (!res.ok) return fail(reply, res.code === 'ROLE_CONFLICT' ? 409 : 422, res.code === 'ROLE_CONFLICT' ? 'role_conflict' : res.code === 'DUPLICATE_ROLE' ? 'duplicate_role' : res.code === 'GUILD_NOT_FOUND' ? 'guild_not_found' : 'role_invalid', { roleIds: res.roleIds });
     return { ok: true };
   });
 

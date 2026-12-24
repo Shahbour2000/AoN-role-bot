@@ -73,13 +73,17 @@ export const KINDS_NEEDING_GAME_VALUE: readonly string[] = ['government_role', '
 const ROLE_ID = /^\d{5,25}$/;
 
 /**
- * THE guild-level lock. Every writer that depends on, or changes, a server's type or its mappings takes this row lock FIRST
- * (`updateGuildSettings`, mapping add/remove, proxy countries, identity roles), so a mapping can never be created for a kind the server
- * type no longer allows while a type change is committing, and a type change always sees every mapping that exists.
+ * THE guild-level lock. Every writer that depends on, or changes, a server's type, its mappings or its rank roles takes this row lock FIRST
+ * (`updateGuildSettings`, mapping add/remove, proxy countries, identity and entity roles, build roles, the rank ladder), so a mapping can never
+ * be created for a kind the server type no longer allows while a type change is committing, a type change always sees every mapping that
+ * exists, and two writers can never both find the same Discord role free. The database triggers alone cannot: they do not see uncommitted rows.
  */
-async function lockGuild(t: Db, guildId: string): Promise<{ community_type: string; country_id: string | null } | null> {
+export async function lockGuild(t: Db, guildId: string): Promise<{ community_type: string; country_id: string | null } | null> {
   return (await t.query<{ community_type: string; country_id: string | null }>('SELECT community_type, country_id FROM guilds WHERE guild_id=$1 FOR UPDATE', [guildId])).rows[0] ?? null;
 }
+/** A permanent build role is exclusive: it may not double as any other mapping. Call under the guild lock. */
+const buildRoleTaken = async (t: Db, guildId: string, roleId: string) =>
+  (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind LIKE 'build\\_%'`, [guildId, roleId])).rows.length > 0;
 /** A role the bot must not manage as a mapping: a military-rank role, or the configured (enabled) "Unverified" role that verification REMOVES. */
 const roleIsRank = async (t: Db, guildId: string, roleId: string) => (await t.query(
   `SELECT 1 FROM military_ranks WHERE guild_id=$1 AND discord_role_id=$2 UNION ALL SELECT 1 FROM guilds WHERE guild_id=$1 AND unverified_role_enabled AND unverified_role_id=$2`, [guildId, roleId])).rows.length > 0;
@@ -148,6 +152,11 @@ export async function addRoleMapping(db: Db, a: { guildId: string; kind: string;
     if (!isBuildKind(a.kind) && !isKindAllowed(g.community_type, a.kind)) return { ok: false, code: 'KIND_NOT_ALLOWED' };   // decided under the lock, never from an earlier read
     // A Discord role is either a military-rank role or a mapped office/membership role, never both.
     if (await roleIsRank(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
+    // Build roles, checked from both sides. For a build added here the unique indexes would not do: with ON CONFLICT DO NOTHING a second role for
+    // the same build (or one role for two builds) is dropped silently and reported as saved.
+    if (isBuildKind(a.kind)) {
+      if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND (kind=$2 OR discord_role_id=$3) AND NOT (kind=$2 AND discord_role_id=$3 AND game_ref=$4)`, [a.guildId, a.kind, a.discordRoleId, ref])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
+    } else if (await buildRoleTaken(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
     // The OWN-country citizen role (no game reference) MAY be shared with proxy-country roles: that is the one intentional exception to role
     // exclusivity (proxy nationals get the same citizen role). A citizen role for some OTHER specific country still may not double as a proxy role.
     if (a.kind === 'citizen' && ref !== '' && (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind='proxy_citizen'`, [a.guildId, a.discordRoleId])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
@@ -195,7 +204,7 @@ export async function setProxyCountry(db: Db, a: { guildId: string; countryId: s
     // Shared citizen role: a proxy country MAY use the very same Discord role as the own-country citizen role, and several proxy countries may all use
     // it. Refused: the citizen role of another specific country, and any country identity role (party / unit roles).
     if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind='citizen' AND game_ref<>''`, [a.guildId, a.discordRoleId])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
-    if (await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: 'proxy_citizen', ref })) return { ok: false, code: 'ROLE_IN_USE' };
+    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: 'proxy_citizen', ref })) return { ok: false, code: 'ROLE_IN_USE' };
     await t.query(`DELETE FROM role_mappings WHERE guild_id=$1 AND kind='proxy_citizen' AND game_ref=$2`, [a.guildId, ref]);
     await t.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,'proxy_citizen',$2,$3)`, [a.guildId, ref, a.discordRoleId]);
     await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id=$2', [a.guildId, a.discordRoleId]);
@@ -226,7 +235,7 @@ export async function setIdentityRole(db: Db, a: { guildId: string; kind: string
       return { ok: true };
     }
     if (await roleIsRank(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
-    if (await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: a.kind, ref: '' }) || await proxyRoleTaken(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_IN_USE' };
+    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: a.kind, ref: '' }) || await proxyRoleTaken(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_IN_USE' };
     await t.query(`DELETE FROM role_mappings WHERE guild_id=$1 AND kind=$2`, [a.guildId, a.kind]);
     await t.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,$2,'',$3)`, [a.guildId, a.kind, a.discordRoleId]);
     await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id=$2', [a.guildId, a.discordRoleId]);
@@ -251,7 +260,7 @@ export async function setEntityMemberRole(db: Db, a: { guildId: string; kind: st
     if (g.community_type !== 'country' || !g.country_id) return { ok: false, code: 'NOT_COUNTRY_SERVER' };
     if (!isKindAllowed(g.community_type, a.kind)) return { ok: false, code: 'KIND_NOT_ALLOWED' };
     if (await roleIsRank(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
-    if (await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: a.kind, ref }) || await proxyRoleTaken(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_IN_USE' };
+    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: a.kind, ref }) || await proxyRoleTaken(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_IN_USE' };
     // the same party / unit may not also carry a generic per-party / per-unit membership mapping (one membership role per entity)
     if (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND kind = ANY($2::text[]) AND kind<>$3 AND game_ref=$4`, [a.guildId, [...MEMBERSHIP_FAMILIES[membershipFamilyOf(a.kind)!]], a.kind, ref]).then((r) => r.rows.length > 0)) return { ok: false, code: 'ROLE_ENTITY_DUPLICATE' };
     await t.query(`DELETE FROM role_mappings WHERE guild_id=$1 AND kind=$2 AND game_ref=$3`, [a.guildId, a.kind, ref]);
@@ -582,27 +591,31 @@ export async function getBuildRoles(db: Db, guildId: string): Promise<Record<Bui
   return { war: by.get('build_war') ?? null, eco: by.get('build_eco') ?? null, hybrid: by.get('build_hybrid') ?? null };
 }
 
-export type SetBuildResult = { ok: true } | { ok: false; code: 'ROLE_INVALID' | 'DUPLICATE_ROLE' | 'ROLE_CONFLICT'; roleIds?: string[] };
+export type SetBuildResult = { ok: true } | { ok: false; code: 'ROLE_INVALID' | 'DUPLICATE_ROLE' | 'ROLE_CONFLICT' | 'GUILD_NOT_FOUND'; roleIds?: string[] };
 /**
- * Sets (string) or clears (null) the Discord role of each given build; builds not mentioned are unchanged. One transaction.
+ * Sets (string) or clears (null) the Discord role of each given build; builds not mentioned are unchanged. One transaction, under the guild lock:
+ * the current roles are read, checked and replaced there, so no other writer can change them in between.
  * Refuses: malformed ids, the same role for two builds, and a role already used as a military-rank role or by another role mapping.
  * A role that stops being a build role is remembered so the next complete sync takes it off members (no contradictory build roles linger).
  */
 export async function setBuildRoles(db: Db, a: { guildId: string; roles: Partial<Record<BuildRoleKey, string | null>>; actor: string | null }): Promise<SetBuildResult> {
-  const current = await getBuildRoles(db, a.guildId);
-  const next = { ...current }; const touched = BUILD_ROLE_KEYS.filter((k) => k in a.roles);
-  for (const k of touched) { const v = a.roles[k] ?? null; if (v !== null && !/^\d{5,25}$/.test(v)) return { ok: false, code: 'ROLE_INVALID', roleIds: [v] }; next[k] = v; }
-  const ids = BUILD_ROLE_KEYS.map((k) => next[k]).filter((x): x is string => x !== null);
-  if (new Set(ids).size !== ids.length) return { ok: false, code: 'DUPLICATE_ROLE' };
-  const fresh = touched.map((k) => next[k]).filter((x): x is string => x !== null);
-  if (fresh.length) {
-    const clash = (await db.query<{ r: string }>(
-      `SELECT discord_role_id AS r FROM military_ranks WHERE guild_id=$1 AND discord_role_id = ANY($2::text[])
-       UNION SELECT discord_role_id FROM role_mappings WHERE guild_id=$1 AND discord_role_id = ANY($2::text[]) AND kind NOT IN ('build_war','build_eco','build_hybrid')
-       UNION SELECT unverified_role_id FROM guilds WHERE guild_id=$1 AND unverified_role_enabled AND unverified_role_id = ANY($2::text[])`, [a.guildId, fresh])).rows.map((r) => r.r);
-    if (clash.length) return { ok: false, code: 'ROLE_CONFLICT', roleIds: clash };
-  }
-  await db.tx(async (t) => {
+  const touched = BUILD_ROLE_KEYS.filter((k) => k in a.roles);
+  for (const k of touched) { const v = a.roles[k] ?? null; if (v !== null && !ROLE_ID.test(v)) return { ok: false, code: 'ROLE_INVALID', roleIds: [v] }; }
+  return db.tx<SetBuildResult>(async (t) => {
+    if (!await lockGuild(t, a.guildId)) return { ok: false, code: 'GUILD_NOT_FOUND' };
+    const current = await getBuildRoles(t, a.guildId);
+    const next = { ...current };
+    for (const k of touched) next[k] = a.roles[k] ?? null;
+    const ids = BUILD_ROLE_KEYS.map((k) => next[k]).filter((x): x is string => x !== null);
+    if (new Set(ids).size !== ids.length) return { ok: false, code: 'DUPLICATE_ROLE' };
+    const fresh = touched.map((k) => next[k]).filter((x): x is string => x !== null);
+    if (fresh.length) {
+      const clash = (await t.query<{ r: string }>(
+        `SELECT discord_role_id AS r FROM military_ranks WHERE guild_id=$1 AND discord_role_id = ANY($2::text[])
+         UNION SELECT discord_role_id FROM role_mappings WHERE guild_id=$1 AND discord_role_id = ANY($2::text[]) AND kind NOT IN ('build_war','build_eco','build_hybrid')
+         UNION SELECT unverified_role_id FROM guilds WHERE guild_id=$1 AND unverified_role_enabled AND unverified_role_id = ANY($2::text[])`, [a.guildId, fresh])).rows.map((r) => r.r);
+      if (clash.length) return { ok: false, code: 'ROLE_CONFLICT', roleIds: clash };
+    }
     for (const k of touched) {
       await t.query('DELETE FROM role_mappings WHERE guild_id=$1 AND kind=$2', [a.guildId, BUILD_KIND[k]]);
       if (next[k] !== null) await t.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,$2,'',$3)`, [a.guildId, BUILD_KIND[k], next[k]]);
@@ -611,6 +624,6 @@ export async function setBuildRoles(db: Db, a: { guildId: string; roles: Partial
     }
     if (ids.length) await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id = ANY($2::text[])', [a.guildId, ids]);
     await audit(t, { guildId: a.guildId, actor: a.actor, action: 'builds.updated', details: { builds: touched, cleared: touched.filter((k) => next[k] === null) } });
+    return { ok: true };
   });
-  return { ok: true };
 }
