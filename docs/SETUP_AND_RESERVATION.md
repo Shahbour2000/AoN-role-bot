@@ -9,13 +9,14 @@ mappings untouched (shown only as a disabled, localized "Closed" option); nothin
 | country | president, vice_president, minister_defense/foreign/economy, ministers, congress, government_role, citizen, proxy_citizen, party_member, party_leader, unit_member, unit_leader, country_party_member/president, country_unit_member/leader/owner | government, party, unit, ranks |
 | party | party_leader, party_member, party_role (game-defined roles such as treasurer/council, taken from the game's own role value) | party, ranks |
 | military_unit | unit_leader, unit_member | unit, ranks |
-| general | everything except alliance | all four; country optional (not reserved) |
+| general | every kind except `alliance_*`, `proxy_citizen` and the `country_*` kinds (those three need a server that stands for one country) | all four; country optional (not reserved) |
 
 Source of truth: `packages/core/src/community.ts` (used by the API, the database layer and, via the settings response, the dashboard).
 A new server starts as `general` with only the government module on. Build roles (War / Eco / Hybrid) and ranks are not tied to a type.
 
-**Open owner decision:** the `general` row says "everything except alliance", but the code does not offer `proxy_citizen` or the `country_*` kinds on a general
-server (both need a server that stands for one country). The tests pin what the code does; the wording or the table has to change once decided.
+**Decision (owner, 25 Dec):** a general server does not offer `proxy_citizen` or the `country_*` kinds, and the code is right. Those kinds mean "belongs to a
+party / unit of the server's own country" (`country_*`) and "represents another country's citizens here" (`proxy_citizen`); a server that is not tied to one
+country has nothing for them to point at. The table above was corrected; no code changed.
 
 ### Changing the type
 The API refuses a change that would leave mappings the new type cannot use (`409 incompatible_mappings`, with the list) and saves nothing. The dashboard shows
