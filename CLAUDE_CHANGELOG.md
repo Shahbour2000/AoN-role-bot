@@ -16,6 +16,14 @@ How to use this file:
 
 ---
 
+## 2026-12-25 — build roles can be swapped in one save
+
+- **What:** `setBuildRoles` deletes all touched build rows first, then inserts. It used to delete and insert one build at a time, so a swap hit `role_mappings_build_role_unique` (23505).
+- **Why not deferral:** that index is partial, and PostgreSQL cannot defer a partial unique index.
+- **Files:** `packages/db/src/guild-repo.ts`, `packages/db/test/builds.test.ts`, `PROJECT_STATUS.md`, `CHANGELOG.md`.
+- **Checked, unchanged:** `saveLadder` already clears the whole ladder first; rotating rank roles works.
+- **Open (owner decision):** whether ordinary office / membership mappings may share one Discord role.
+
 ## 2026-12-24: web config, a blank variable must mean "use the default" (by the reviewer, not by Claude)
 
 Base: `main` at `9d6500b`. Small fix applied during review of the CI-coverage delivery, on its own branch, because

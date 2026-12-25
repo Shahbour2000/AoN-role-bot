@@ -1,5 +1,10 @@
 # Changelog
 
+## Build roles: swapping them in one save works
+No migration.
+**Fixed**
+- A save that swapped or rotated War / Eco / Hybrid roles failed on `role_mappings_build_role_unique`. `setBuildRoles` now clears every build it was sent before writing any, in the same transaction and under the guild lock.
+
 ## Dashboard: a late answer no longer replaces a newer one
 No migration. Dashboard scripts only.
 **Fixed**

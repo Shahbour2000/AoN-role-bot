@@ -616,8 +616,10 @@ export async function setBuildRoles(db: Db, a: { guildId: string; roles: Partial
          UNION SELECT unverified_role_id FROM guilds WHERE guild_id=$1 AND unverified_role_enabled AND unverified_role_id = ANY($2::text[])`, [a.guildId, fresh])).rows.map((r) => r.r);
       if (clash.length) return { ok: false, code: 'ROLE_CONFLICT', roleIds: clash };
     }
+    // Clear EVERY touched build before writing any: the unique indexes are checked per statement, so in a swap or rotation the first new row would
+    // collide with the old row of a build that has not been rewritten yet. (Partial unique indexes cannot be deferred.) Still one transaction.
+    await t.query('DELETE FROM role_mappings WHERE guild_id=$1 AND kind = ANY($2::text[])', [a.guildId, touched.map((k) => BUILD_KIND[k])]);
     for (const k of touched) {
-      await t.query('DELETE FROM role_mappings WHERE guild_id=$1 AND kind=$2', [a.guildId, BUILD_KIND[k]]);
       if (next[k] !== null) await t.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,$2,'',$3)`, [a.guildId, BUILD_KIND[k], next[k]]);
       const old = current[k];
       if (old && old !== next[k] && !ids.includes(old)) await t.query('INSERT INTO retired_rank_roles (guild_id, discord_role_id) VALUES ($1,$2) ON CONFLICT (guild_id, discord_role_id) DO UPDATE SET retired_at = now()', [a.guildId, old]);

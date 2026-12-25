@@ -54,4 +54,57 @@ describe('permanent build roles (War / Eco / Hybrid)', () => {
     expect(ev.map((e) => e.details)).toEqual([{ builds: ['war'], cleared: [] }, { builds: ['war'], cleared: ['war'] }]);
     await set('A', { hybrid: '800001' }); expect((await listRoleMappings(db, 'A')).map((m) => [m.kind, m.discordRoleId])).toEqual([['build_hybrid', '800001']]);
   });
+
+  // One save is one decision about the final state. The rows it replaces must not collide with each other on the way there.
+  const R = ['900001', '900002', '900003', '900004'] as const;
+  const [r1, r2, r3, r4] = R;
+  const auditCount = async () => (await db.query(`SELECT 1 FROM audit_events WHERE guild_id='A' AND action='builds.updated'`)).rows.length;
+
+  it('swaps war and eco in one save', async () => {
+    await set('A', { war: r1, eco: r2, hybrid: r3 });
+    expect(await set('A', { war: r2, eco: r1 })).toEqual({ ok: true });
+    expect(await getBuildRoles(db, 'A')).toEqual({ war: r2, eco: r1, hybrid: r3 });
+    expect(await getRetiredRankRoles(db, 'A')).toEqual([]);   // every role is still a build role
+    expect(await auditCount()).toBe(2);
+  });
+  it('rotates all three builds in one save, in both directions', async () => {
+    await set('A', { war: r1, eco: r2, hybrid: r3 });
+    expect(await set('A', { war: r2, eco: r3, hybrid: r1 })).toEqual({ ok: true });
+    expect(await getBuildRoles(db, 'A')).toEqual({ war: r2, eco: r3, hybrid: r1 });
+    expect(await set('A', { war: r1, eco: r2, hybrid: r3 })).toEqual({ ok: true });
+    expect(await getBuildRoles(db, 'A')).toEqual({ war: r1, eco: r2, hybrid: r3 });
+    expect(await getRetiredRankRoles(db, 'A')).toEqual([]);
+  });
+  it('a role that moves between builds is kept; only the role that leaves every build is retired', async () => {
+    await set('A', { war: r1, eco: r2 });
+    expect(await set('A', { war: r2, eco: r4 })).toEqual({ ok: true });
+    expect(await getRetiredRankRoles(db, 'A')).toEqual([r1]);
+    expect(await set('A', { war: null, eco: r2 })).toEqual({ ok: true });   // moves back while war is cleared
+    expect(await getBuildRoles(db, 'A')).toEqual({ war: null, eco: r2, hybrid: null });
+    expect(await getRetiredRankRoles(db, 'A')).toEqual([r1, r4]);
+  });
+  it('a swap does not weaken any refusal, and a refused save changes nothing', async () => {
+    await set('A', { war: r1, eco: r2 });
+    await saveLadder(db, 'A', DEFAULT_RANKS.map((r) => (r.key === 'captain' ? { ...r, discordRoleId: '200001' } : { ...r })), null);
+    await addRoleMapping(db, { guildId: 'A', kind: 'president', discordRoleId: '200002', actor: null });
+    const unchanged = { war: r1, eco: r2, hybrid: null };
+    expect(await set('A', { war: r2, eco: r2 })).toEqual({ ok: false, code: 'DUPLICATE_ROLE' });
+    expect(await set('A', { war: r2 })).toEqual({ ok: false, code: 'DUPLICATE_ROLE' });   // half a swap: eco still holds it
+    expect(await set('A', { war: r2, eco: r1, hybrid: '200001' })).toEqual({ ok: false, code: 'ROLE_CONFLICT', roleIds: ['200001'] });
+    expect(await set('A', { war: r2, eco: r1, hybrid: '200002' })).toEqual({ ok: false, code: 'ROLE_CONFLICT', roleIds: ['200002'] });
+    expect(await set('A', { war: r2, eco: r1, hybrid: 'nope' })).toEqual({ ok: false, code: 'ROLE_INVALID', roleIds: ['nope'] });
+    expect(await set('ZZ', { war: r2, eco: r1 })).toEqual({ ok: false, code: 'GUILD_NOT_FOUND' });
+    expect(await getBuildRoles(db, 'A')).toEqual(unchanged);
+    expect(await getRetiredRankRoles(db, 'A')).toEqual([]);
+    expect(await auditCount()).toBe(1);
+  });
+  it('a write that fails part-way through a swap restores the rows already cleared', async () => {
+    await set('A', { war: r1, eco: r2 });
+    // Test-only trigger: the second insert of the swap fails after both old rows were deleted.
+    await db.query(`CREATE FUNCTION fail_eco() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind = 'build_eco' THEN RAISE EXCEPTION 'injected failure'; END IF; RETURN NEW; END $$`);
+    await db.query('CREATE TRIGGER fail_eco BEFORE INSERT ON role_mappings FOR EACH ROW EXECUTE FUNCTION fail_eco()');
+    await rejects(set('A', { war: r2, eco: r1 }), /injected failure/);
+    expect(await getBuildRoles(db, 'A')).toEqual({ war: r1, eco: r2, hybrid: null });
+    expect(await auditCount()).toBe(1);
+  });
 });

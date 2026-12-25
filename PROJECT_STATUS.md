@@ -332,7 +332,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 | Country reservation (migration 0008) | COMPLETE | DB-enforced, PG16 tests re-run this session |
 | Role-mapping concurrency (every writer under the guild lock) | COMPLETE | known issue A, closed. `db/test/mapping-concurrency.test.ts` (PG16 and PGlite). Outside the lock by design: the web API's checks against Discord and the game API (network calls) |
 | Entity-picker stale-response protection | PARTIAL | known issue B: fixed in jsdom. `web/test/stale-response.test.ts` ("entity picker: the newest request wins", "dashboard lists: the newest request wins"). No real browser, so not COMPLETE |
-| Mapping validation / conflict prevention | PARTIAL | kind/type rules and role exclusivity exist; build roles are now exclusive from both sides (`db/test/mapping-concurrency.test.ts`: "a build role is refused by every other mapping writer"). Ordinary office / membership mappings may still share a role. Open: swapping two build roles in one save fails on a unique index |
+| Mapping validation / conflict prevention | PARTIAL | kind/type rules and role exclusivity exist; build roles are now exclusive from both sides (`db/test/mapping-concurrency.test.ts`: "a build role is refused by every other mapping writer"). Ordinary office / membership mappings may still share a role. Swapping or rotating build roles in one save works (`db/test/builds.test.ts`, PGlite and PG16). Open: the owner has not decided whether ordinary mappings may share a role |
 
 ## Phase 4 — bot administrators and synchronisation
 | Item | Status | Notes |
