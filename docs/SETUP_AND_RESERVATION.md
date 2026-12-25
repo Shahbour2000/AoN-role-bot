@@ -24,6 +24,7 @@ also be removed, the API answers `409` again with the new list and saves nothing
 whatever is incompatible at that moment. On confirmation the database removes them **in the same transaction** as the type change (rows locked, audited as
 `mapping.removed_by_type_change`). Build-role mappings and legacy alliance mappings are never removed. Discord roles are never touched, only the mappings.
 Modules the new type does not offer are switched off (whether or not the request mentions them) and reported in the response (`notices.coercedModules`). Stored entity ids (party, unit, country) are kept.
+A type change never switches a module **on**: the response also lists the modules the new type offers that are still off (`notices.offeredModulesOff`), and switching them on is a dashboard action.
 
 ## Entity selectors
 `GET /api/guilds/:id/entities/{country|party|unit}?q=&limit=&offset=&countryId=` (manager only, 120 requests/min/user), and

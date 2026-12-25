@@ -374,7 +374,13 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     }
     // Enabling the optional military-rank system on a server that has no ladder yet creates the 17 starter ranks (no Discord roles mapped).
     if (b.modules?.ranks && (await getLadder(db, a.guildId)).length === 0) await saveLadder(db, a.guildId, DEFAULT_LADDER_SEED, a.session.discordUserId);
-    return { settings: await settingsView(a.guildId), notices: { coercedModules, removedMappings } };
+    // Owner decision (25 Dec): a type change never switches a module ON by itself. Instead the answer names the modules the new type offers that are
+    // still off, so whoever changed the type from the API knows a tick in the dashboard is what makes those mappings sync.
+    const settings = await settingsView(a.guildId);
+    const offeredModulesOff = b.communityType !== undefined && b.communityType !== cur.communityType
+      ? MODULES_BY_TYPE[settings!.communityType as keyof typeof MODULES_BY_TYPE].filter((m) => settings!.modules[m] !== true)
+      : [];
+    return { settings, notices: { coercedModules, removedMappings, offeredModulesOff } };
   });
 
   // The explicit, audited "unlink": the only way a country server gives its country (and therefore the reservation) up.

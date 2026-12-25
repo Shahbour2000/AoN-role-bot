@@ -48,6 +48,20 @@ describe('modules the new type does not offer', () => {
   });
 });
 
+describe('modules the new type offers but that are still off (owner decision: a type change never switches one on)', () => {
+  it('names them, so whoever changed the type from the API knows the dashboard is where they are switched on', async () => {
+    const { c, put } = await ctx(); await updateGuildSettings(c.db, G1, { modules: ALL_ON }, 'u');
+    const r = await put({ communityType: 'party', modules: { government: false, party: true, unit: false, alliance: false, ranks: false } });
+    expect(r.statusCode).toBe(200); expect(r.json().notices.offeredModulesOff).toEqual(['ranks']);
+    expect((await getGuildConfig(c.db, G1))!.modules).toEqual({ government: false, party: true, unit: false, alliance: false, ranks: false });   // nothing switched on by the change
+  });
+  it('names nothing when the save does not change the type', async () => {
+    const { c, put } = await ctx(); await updateGuildSettings(c.db, G1, { modules: { government: true, party: false, unit: false, alliance: false, ranks: false } }, 'u');
+    const r = await put({ communityType: 'general', language: 'en' });
+    expect(r.json().notices.offeredModulesOff).toEqual([]);
+  });
+});
+
 describe('confirmation covers what was shown', () => {
   it('a mapping added after the list was shown is not removed unseen: 409 again, with the new list, nothing saved', async () => {
     const { c, put } = await ctx(); await updateGuildSettings(c.db, G1, { community_type: 'country', country_id: 'eg' }, 'u');
