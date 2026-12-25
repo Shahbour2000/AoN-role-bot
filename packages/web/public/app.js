@@ -352,9 +352,9 @@
     type.addEventListener('change', () => { const p = TYPE_PRESETS[type.value]; if (p) { for (const [k, v] of Object.entries(p)) mods[k].checked = v; presetNote.hidden = false; } conflict.hidden = true; renderArea(); });
     renderArea();
 
-    async function save(confirmRemoval) {
+    async function save(confirmedIds) {
       const ty = type.value; const body = { language: lang.value, demotionMode: dem.value, demotionGraceDays: Number(grace.value), linkMode: linkMode.value, unitLeaderReplacesMember: unitLeader.checked };
-      if (!legacy) {
+      if (ty !== 'alliance') {                       // the disabled legacy option stays selected until another type is picked; then that type is saved
         body.communityType = ty;
         const allowed = (rules[ty] || { modules: [] }).modules;
         body.modules = { ...Object.fromEntries(['government', 'party', 'unit', 'ranks'].map((m) => [m, allowed.includes(m) ? mods[m].checked : false])), alliance: false };
@@ -362,24 +362,25 @@
         if (ty === 'party') body.partyId = pParty.value();
         if (ty === 'military_unit') body.unitId = pUnit.value();
       }
-      if (confirmRemoval) body.confirmRemoveIncompatible = true;
+      if (confirmedIds) { body.confirmRemoveIncompatible = true; body.confirmedMappingIds = confirmedIds; }
       const res = await api('PUT', `/api/guilds/${g}/settings`, body);
       if (res.ok) {
         const n = res.data.notices || { coercedModules: [], removedMappings: 0 };
-        toast(t('saved')); if (n.removedMappings) toast(t('ty_removed', { n: n.removedMappings }));
-        if (n.coercedModules.length) toast(t('ty_modules_off', { names: n.coercedModules.map((m) => t(`mod_${m}`)).join('، ') }));
+        // One toast: a new one replaces the one on screen, so separate calls would leave only the last thing said.
+        const said = [n.removedMappings ? t('ty_removed', { n: n.removedMappings }) : null, n.coercedModules.length ? t('ty_modules_off', { names: n.coercedModules.map((m) => t(`mod_${m}`)).join('، ') }) : null].filter(Boolean);
+        toast([t('saved'), ...said].join(' · '));
         return route();
       }
       if (res.data?.error === 'incompatible_mappings') {
         const rl = await api('GET', `/api/guilds/${g}/roles`); const names = new Map(rl.ok ? rl.data.roles.map((x) => [x.id, x.name]) : []);
         const items = res.data.mappings.map((m) => ({ kind: kindLabel(m.kind), role: names.get(m.discordRoleId) || t('ty_role_missing') }));
-        if (await removalDialog(t('ty_confirm_title', { type: t(`type_${ty}`) }), t('ty_confirm_intro', { n: items.length }), items, t('ty_confirm_btn'))) return save(true);
+        if (await removalDialog(t('ty_confirm_title', { type: t(`type_${ty}`) }), t('ty_confirm_intro', { n: items.length }), items, t('ty_confirm_btn'))) return save(res.data.mappings.map((m) => m.id));
         return;
       }
       if (res.data?.error === 'country_reserved') { conflict.textContent = t('e_country_reserved'); conflict.hidden = false; conflict.scrollIntoView?.({ block: 'nearest' }); return; }
       toast(errText(res), true);
     }
-    const saveBtn = el('button', { class: 'btn primary', type: 'button', id: 'save-settings', text: t('save'), onclick: () => save(false) });
+    const saveBtn = el('button', { class: 'btn primary', type: 'button', id: 'save-settings', text: t('save'), onclick: () => save() });
     return [el('div', { class: 'card' },
       el('div', { class: 'row' }, field(t('set_language'), lang), field(t('set_type'), type)), typeDesc, area),
       el('div', { class: 'card' }, el('details', { id: 'advanced' }, el('summary', { text: t('set_advanced') }),

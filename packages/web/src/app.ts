@@ -3,7 +3,7 @@ import { extname, join, normalize } from 'node:path';
 import fastifyCookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, disallowedEnabledModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
+import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
@@ -318,6 +318,8 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     demotionMode: z.enum(['never', 'immediate', 'grace']), demotionGraceDays: z.number().int().min(1).max(365),
     /** Must be true to apply a server-type change that makes existing role mappings inapplicable (they are then removed). */
     confirmRemoveIncompatible: z.boolean(),
+    /** The ids listed by the `incompatible_mappings` answer being confirmed: a mapping outside this list is not removed, the list is sent again. */
+    confirmedMappingIds: z.array(z.string().uuid()).max(5000),
     /** Discord channel id where the verification panel is posted; must be a text channel of THIS server (checked against Discord). */
     verificationChannelId: z.string().regex(SNOWFLAKE).nullable(),
     nicknameSyncEnabled: z.boolean(),
@@ -331,14 +333,11 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (!p.success) return fail(reply, 422, 'validation', { issues: p.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) });
     const b = p.data;
     // What the server IS (type / country / party / unit) is owner-level: a trusted bot administrator manages everything else.
-    if (a.level !== 'admin' && (b.communityType !== undefined || b.countryId !== undefined || b.partyId !== undefined || b.unitId !== undefined || b.allianceId !== undefined || b.confirmRemoveIncompatible !== undefined)) return fail(reply, 403, 'owner_only');
+    if (a.level !== 'admin' && (b.communityType !== undefined || b.countryId !== undefined || b.partyId !== undefined || b.unitId !== undefined || b.allianceId !== undefined || b.confirmRemoveIncompatible !== undefined || b.confirmedMappingIds !== undefined)) return fail(reply, 403, 'owner_only');
     const cur = await getGuildConfig(db, a.guildId); if (!cur) return fail(reply, 404, 'bot_not_installed');
     const newType = b.communityType ?? cur.communityType;
     // A country server gives its country up ONLY through the explicit release action (DELETE .../country), never by saving an empty field.
     if (b.countryId === null && newType === 'country' && cur.communityType === 'country' && cur.countryId) return fail(reply, 422, 'use_release_endpoint');
-    // Modules the chosen type does not offer are switched off, and the response says which ones (never dropped silently).
-    const coercedModules = b.modules ? disallowedEnabledModules(newType, b.modules) : [];
-    if (b.modules && coercedModules.length) b.modules = { ...b.modules, ...Object.fromEntries(coercedModules.map((k) => [k, false])) } as typeof b.modules;
     const patch: Parameters<typeof updateGuildSettings>[2] = {};
     if (b.language !== undefined) patch.language = b.language;
     if (b.communityType !== undefined) patch.community_type = b.communityType;
@@ -362,8 +361,11 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
       }
       patch.verification_channel_id = b.verificationChannelId;
     }
-    let removedMappings = 0;
-    try { removedMappings = (await updateGuildSettings(db, a.guildId, patch, a.session.discordUserId, clock(), { confirmRemoveIncompatible: b.confirmRemoveIncompatible === true })).removedMappings.length; }   // re-anchors the durable schedule atomically
+    let removedMappings = 0; let coercedModules: string[] = [];
+    try {
+      const done = await updateGuildSettings(db, a.guildId, patch, a.session.discordUserId, clock(), { confirmRemoveIncompatible: b.confirmRemoveIncompatible === true, ...(b.confirmedMappingIds ? { confirmedMappingIds: b.confirmedMappingIds } : {}) });   // re-anchors the durable schedule atomically
+      removedMappings = done.removedMappings.length; coercedModules = done.coercedModules;                      // modules the type does not offer: reported, never dropped silently
+    }
     catch (e) {
       if (e instanceof PanelChannelIsLogChannelError) return fail(reply, 409, 'channel_is_log_channel');         // the ticket panel and the staff log must be different channels; nothing was saved
       if (e instanceof CountryReservedError) return fail(reply, 409, 'country_reserved');                          // nothing was saved

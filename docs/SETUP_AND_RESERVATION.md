@@ -6,19 +6,24 @@ mappings untouched (shown only as a disabled, localized "Closed" option); nothin
 
 | Type | Role kinds a mapping may use | Modules offered |
 |---|---|---|
-| country | president, vice_president, minister_defense/foreign/economy, congress, government_role, citizen, party_member, party_leader, unit_member, unit_leader | government, party, unit, ranks |
+| country | president, vice_president, minister_defense/foreign/economy, ministers, congress, government_role, citizen, proxy_citizen, party_member, party_leader, unit_member, unit_leader, country_party_member/president, country_unit_member/leader/owner | government, party, unit, ranks |
 | party | party_leader, party_member, party_role (game-defined roles such as treasurer/council, taken from the game's own role value) | party, ranks |
 | military_unit | unit_leader, unit_member | unit, ranks |
 | general | everything except alliance | all four; country optional (not reserved) |
 
 Source of truth: `packages/core/src/community.ts` (used by the API, the database layer and, via the settings response, the dashboard).
-Not in this phase: `unit_owner`, a dedicated council/treasurer kind, proxy citizens (they need sync-engine support and verified data).
+A new server starts as `general` with only the government module on. Build roles (War / Eco / Hybrid) and ranks are not tied to a type.
+
+**Open owner decision:** the `general` row says "everything except alliance", but the code does not offer `proxy_citizen` or the `country_*` kinds on a general
+server (both need a server that stands for one country). The tests pin what the code does; the wording or the table has to change once decided.
 
 ### Changing the type
 The API refuses a change that would leave mappings the new type cannot use (`409 incompatible_mappings`, with the list) and saves nothing. The dashboard shows
-exactly those mappings and requires an explicit tick. On confirmation the database removes them **in the same transaction** as the type change (rows locked, audited as
+exactly those mappings and requires an explicit tick. Its confirmation names them (`confirmedMappingIds`): if a mapping created since the list was shown would
+also be removed, the API answers `409` again with the new list and saves nothing. A caller that sends `confirmRemoveIncompatible` without the ids confirms
+whatever is incompatible at that moment. On confirmation the database removes them **in the same transaction** as the type change (rows locked, audited as
 `mapping.removed_by_type_change`). Build-role mappings and legacy alliance mappings are never removed. Discord roles are never touched, only the mappings.
-Modules the new type does not offer are switched off and reported in the response (`notices.coercedModules`). Stored entity ids (party, unit, country) are kept.
+Modules the new type does not offer are switched off (whether or not the request mentions them) and reported in the response (`notices.coercedModules`). Stored entity ids (party, unit, country) are kept.
 
 ## Entity selectors
 `GET /api/guilds/:id/entities/{country|party|unit}?q=&limit=&offset=&countryId=` (manager only, 120 requests/min/user), and

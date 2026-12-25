@@ -327,7 +327,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 ## Phase 3 — setup and configuration
 | Item | Status | Notes |
 |---|---|---|
-| Server-type-driven setup | UNVERIFIED | works; the type-change race is closed (`db/test/mapping-concurrency.test.ts`: "a mapping add vs a server-type change"), the setup flow itself was not re-verified here |
+| Server-type-driven setup | PARTIAL | re-verified against `docs/SETUP_AND_RESERVATION.md`; three defects fixed (see CHANGELOG). Evidence: PGlite + PostgreSQL 16 (`db/test/server-type-setup.test.ts`, `sync/test/server-type-change.test.ts`), web API and jsdom (`web/test/server-type-setup.test.ts`, `ui.test.ts`), and a one-off local headless Chromium 138 run with fake Discord and game. Open: owner decision on what `general` offers; not tried on a deployed server with real Discord |
 | Searchable country/party/unit selectors | PARTIAL | exist; country list shape unsampled (manual-id fallback) |
 | Country reservation (migration 0008) | COMPLETE | DB-enforced, PG16 tests re-run this session |
 | Role-mapping concurrency (every writer under the guild lock) | COMPLETE | known issue A, closed. `db/test/mapping-concurrency.test.ts` (PG16 and PGlite). Outside the lock by design: the web API's checks against Discord and the game API (network calls) |

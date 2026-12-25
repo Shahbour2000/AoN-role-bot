@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ENTITY_MEMBER_KINDS, MEMBERSHIP_FAMILIES, membershipFamilyOf, incompatibleMappings, isEntityMemberKind, isIdentityKind, isKindAllowed, isProxyKind, isSharedIdentityKind, type DemotionPolicy } from '@aon/core';
+import { ENTITY_MEMBER_KINDS, MEMBERSHIP_FAMILIES, MODULE_KEYS, disallowedEnabledModules, membershipFamilyOf, incompatibleMappings, isEntityMemberKind, isIdentityKind, isKindAllowed, isProxyKind, isSharedIdentityKind, type DemotionPolicy, type ModuleKey } from '@aon/core';
 import { audit } from './audit.js';
 import type { Db } from './db.js';
 
@@ -325,31 +325,44 @@ const MIN_RESCHEDULE_DELAY_MS = 5 * 60_000;
  *    max(last scheduled run + interval, now + 5 min)  (never a burst of immediate runs, never a lost schedule);
  *  - any other change leaves next_sync_at untouched.
  */
-export async function updateGuildSettings(db: Db, guildId: string, patch: Partial<Pick<GuildRow, 'country_id' | 'party_id' | 'unit_id' | 'alliance_id' | 'language' | 'community_type' | 'demotion_mode' | 'demotion_grace_days' | 'auto_sync_enabled' | 'sync_interval_minutes' | 'require_staff_approval' | 'unit_leader_replaces_member' | 'verification_channel_id' | 'nickname_sync_enabled'>> & { modules?: GuildConfig['modules'] }, actor: string | null, now: Date = new Date(), opts: { confirmRemoveIncompatible?: boolean } = {}): Promise<{ removedMappings: IncompatibleMapping[] }> {
+export async function updateGuildSettings(db: Db, guildId: string, patch: Partial<Pick<GuildRow, 'country_id' | 'party_id' | 'unit_id' | 'alliance_id' | 'language' | 'community_type' | 'demotion_mode' | 'demotion_grace_days' | 'auto_sync_enabled' | 'sync_interval_minutes' | 'require_staff_approval' | 'unit_leader_replaces_member' | 'verification_channel_id' | 'nickname_sync_enabled'>> & { modules?: GuildConfig['modules'] }, actor: string | null, now: Date = new Date(), opts: { confirmRemoveIncompatible?: boolean; /** The mappings the person was shown. When given, nothing outside this list is removed. */ confirmedMappingIds?: readonly string[] } = {}): Promise<{ removedMappings: IncompatibleMapping[]; coercedModules: ModuleKey[] }> {
   const allowed = ['country_id', 'party_id', 'unit_id', 'alliance_id', 'language', 'community_type', 'demotion_mode', 'demotion_grace_days', 'auto_sync_enabled', 'sync_interval_minutes', 'require_staff_approval', 'unit_leader_replaces_member', 'verification_channel_id', 'nickname_sync_enabled', 'modules'] as const; // whitelist: never interpolate caller keys
-  const sets: string[] = []; const vals: unknown[] = [guildId];
-  for (const k of allowed) if (k in patch) { vals.push(k === 'modules' ? JSON.stringify(patch[k]) : patch[k]); sets.push(`${k}=$${vals.length}${k === 'modules' ? '::jsonb' : ''}`); }
-  if (!sets.length) return { removedMappings: [] };
+  if (!allowed.some((k) => k in patch)) return { removedMappings: [], coercedModules: [] };
   let removed: IncompatibleMapping[] = [];
+  let coerced: ModuleKey[] = [];
   try {
   await db.tx(async (t) => {
     // Lock the row first: the type-change check, the mapping removal and the update then see one consistent state.
-    const before = (await t.query<{ community_type: string; country_id: string | null }>('SELECT community_type, country_id FROM guilds WHERE guild_id=$1 FOR UPDATE', [guildId])).rows[0];
+    const before = (await t.query<{ community_type: string; country_id: string | null; modules: GuildConfig['modules'] }>('SELECT community_type, country_id, modules FROM guilds WHERE guild_id=$1 FOR UPDATE', [guildId])).rows[0];
+    const typeChanged = !!before && patch.community_type !== undefined && patch.community_type !== before.community_type;
     if (typeof patch.verification_channel_id === 'string') {
       const lg = (await t.query<{ verification_log_channel_id: string | null }>('SELECT verification_log_channel_id FROM guilds WHERE guild_id=$1', [guildId])).rows[0];
       if (lg?.verification_log_channel_id === patch.verification_channel_id) throw new PanelChannelIsLogChannelError();
     }
-    if (patch.community_type !== undefined && before && patch.community_type !== before.community_type) {
+    if (typeChanged && patch.community_type !== undefined) {
       const ms = (await t.query<{ id: string; kind: string; discord_role_id: string; game_ref: string }>('SELECT id, kind, discord_role_id, game_ref FROM role_mappings WHERE guild_id=$1 FOR UPDATE', [guildId])).rows
         .filter((m) => !isBuildKind(m.kind)).map((m) => ({ id: m.id, kind: m.kind, discordRoleId: m.discord_role_id, gameRef: m.game_ref }));
       const bad = incompatibleMappings(patch.community_type, ms);
-      if (bad.length && !opts.confirmRemoveIncompatible) throw new IncompatibleMappingsError(bad);   // nothing is changed
+      // A confirmation covers what was shown: a mapping created since then goes back to the person with the new list instead of being removed unseen.
+      const unseen = !!opts.confirmedMappingIds && bad.some((m) => !opts.confirmedMappingIds!.includes(m.id));
+      if (bad.length && (!opts.confirmRemoveIncompatible || unseen)) throw new IncompatibleMappingsError(bad);   // nothing is changed
       if (bad.length) {
         await t.query('DELETE FROM role_mappings WHERE guild_id=$1 AND id = ANY($2::uuid[])', [guildId, bad.map((m) => m.id)]);
         await audit(t, { guildId, actor, action: 'mapping.removed_by_type_change', target: patch.community_type, details: { kinds: bad.map((m) => m.kind), count: bad.length } });
         removed = bad;
       }
     }
+    // Modules the resulting type does not offer are switched off and REPORTED. Decided here, under the lock, because a type change has to
+    // look at the STORED switches: the request may not mention modules at all, or (the dashboard) may already send them as off.
+    let modules = patch.modules;
+    if (before && (typeChanged || patch.modules)) {
+      const wanted = Object.fromEntries(MODULE_KEYS.map((k) => [k, (typeChanged && before.modules[k] === true) || patch.modules?.[k] === true]));
+      coerced = disallowedEnabledModules(patch.community_type ?? before.community_type, wanted);
+      if (coerced.length) modules = { ...before.modules, ...patch.modules, ...Object.fromEntries(coerced.map((k) => [k, false])) };
+    }
+    const sets: string[] = []; const vals: unknown[] = [guildId];
+    const values = { ...patch, ...(modules ? { modules } : {}) };
+    for (const k of allowed) if (k in values) { vals.push(k === 'modules' ? JSON.stringify(values[k]) : values[k]); sets.push(`${k}=$${vals.length}${k === 'modules' ? '::jsonb' : ''}`); }
     if ('auto_sync_enabled' in patch || 'sync_interval_minutes' in patch) {
       const cur = (await t.query<{ auto_sync_enabled: boolean; sync_interval_minutes: number }>('SELECT auto_sync_enabled, sync_interval_minutes FROM guilds WHERE guild_id=$1 FOR UPDATE', [guildId])).rows[0];
       if (cur) {
@@ -365,13 +378,13 @@ export async function updateGuildSettings(db: Db, guildId: string, patch: Partia
       }
     }
     await t.query(`UPDATE guilds SET ${sets.join(', ')}, updated_at=now() WHERE guild_id=$1`, vals);
-    await audit(t, { guildId, actor, action: 'settings.updated', details: { keys: Object.keys(patch) } });
+    await audit(t, { guildId, actor, action: 'settings.updated', details: { keys: Object.keys(patch), ...(coerced.length ? { modulesSwitchedOff: coerced } : {}) } });
     const after = (await t.query<{ community_type: string; country_id: string | null }>('SELECT community_type, country_id FROM guilds WHERE guild_id=$1', [guildId])).rows[0];
     const eff = (r?: { community_type: string; country_id: string | null }) => (r?.community_type === 'country' && r.country_id ? r.country_id : null);
     if (eff(before) !== eff(after)) await audit(t, { guildId, actor, action: eff(after) ? 'country.reserved' : 'country.released', details: { from: eff(before), to: eff(after) } });
   });
   } catch (e) { if (isCountryConflict(e)) throw new CountryReservedError(); throw e; }
-  return { removedMappings: removed };
+  return { removedMappings: removed, coercedModules: coerced };
 }
 
 // ---- links used by sync -------------------------------------------------------------------------

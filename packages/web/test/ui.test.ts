@@ -805,3 +805,68 @@ describe('Phase 6.3b: scheduled sync off is stated plainly, with since when', ()
     await waitFor(() => p.$('#sync-off-notice'), 'notice after switching off');
   });
 });
+
+describe('server-type setup flow, end to end through the page', () => {
+  const openSetup = async (c: Ctx, l: Login) => { const p = await openApp(c, l, `#/g/${G1}/setup`); await waitFor(() => p.$('#type-desc')?.textContent, 'setup form'); return p; };
+  const typeSelect = (p: Page) => p.$$('#tab-content .card select')[1] as HTMLSelectElement;
+  const setType = (p: Page, v: string) => { const s = typeSelect(p); s.value = v; s.dispatchEvent(new p.win.Event('change', { bubbles: true })); };
+  const tick = (p: Page, on = true) => { const a = p.$('#removal-ack') as HTMLInputElement; a.checked = on; a.dispatchEvent(new p.win.Event('change', { bubbles: true })); };
+  const go = (p: Page) => [...p.$$('.dialog.wide button')].find((b) => b.className.includes('danger')) as HTMLButtonElement;
+  const puts = (p: Page) => p.calls.filter((x) => x.method === 'PUT').map((x) => ({ status: x.status, body: JSON.parse(x.body!) as Record<string, unknown> }));
+  const inCountry = async (c: Ctx, kinds: readonly string[]) => {
+    await updateGuildSettings(c.db, G1, { community_type: 'country', country_id: 'eg' }, 'u');
+    for (const [i, kind] of kinds.entries()) await addRoleMapping(c.db, { guildId: G1, kind, discordRoleId: `90000${i + 1}`, actor: 'u' });
+  };
+
+  it('the confirmation is sent only after the tick, and names the mappings that were shown', async () => {
+    const { c, l } = await setup(); await inCountry(c, ['president', 'party_member']);
+    const president = (await listRoleMappings(c.db, G1)).find((m) => m.kind === 'president')!;
+    const p = await openSetup(c, l); setType(p, 'party'); click(p, p.$('#save-settings')!); await waitFor(() => p.$('.dialog.wide'), 'dialog');
+    expect(puts(p)).toHaveLength(1); expect(puts(p)[0]!.status).toBe(409); expect(puts(p)[0]!.body).not.toHaveProperty('confirmRemoveIncompatible');
+    tick(p); tick(p, false); expect(go(p).disabled).toBe(true);
+    tick(p); click(p, go(p)); await waitFor(() => puts(p).length === 2, 'second request');
+    expect(puts(p)[1]).toMatchObject({ status: 200, body: { communityType: 'party', confirmRemoveIncompatible: true, confirmedMappingIds: [president.id] } });
+  });
+  it('a mapping added while the dialog is open is shown in a new dialog before anything is removed', async () => {
+    const { c, l } = await setup(); await inCountry(c, ['president']);
+    const p = await openSetup(c, l); setType(p, 'party'); click(p, p.$('#save-settings')!); await waitFor(() => p.$('.dialog.wide'), 'dialog');
+    await addRoleMapping(c.db, { guildId: G1, kind: 'citizen', discordRoleId: '900002', actor: 'u' });
+    tick(p); click(p, go(p)); await waitFor(() => p.$$('.dialog.wide li').length === 2, 'the new list');
+    expect((await getGuildConfig(c.db, G1))!.communityType).toBe('country'); expect(await listRoleMappings(c.db, G1)).toHaveLength(2);
+    expect(go(p).disabled).toBe(true);                                        // the new list needs its own tick
+  });
+  it('tells the administrator which modules the type change switched off', async () => {
+    const { c, l } = await setup(); await updateGuildSettings(c.db, G1, { modules: { government: true, party: false, unit: true, alliance: false, ranks: false } }, 'u');
+    const p = await openSetup(c, l); setType(p, 'party'); click(p, p.$('#save-settings')!); await waitFor(() => p.$('.toast:not(.bad)'), 'saved');
+    const said = () => p.$$('.toast').map((x) => x.textContent).join(' | ');
+    await waitFor(() => said().includes('أُوقفت'), `the notice, got: ${said()}`, 1500);
+  });
+  it('one notice says both what was removed and what was switched off: the page shows a single toast, so a second one would erase the first', async () => {
+    const { c, l } = await setup(); await inCountry(c, ['president']);
+    const p = await openSetup(c, l); setType(p, 'party'); click(p, p.$('#save-settings')!); await waitFor(() => p.$('.dialog.wide'), 'dialog');
+    tick(p); click(p, go(p)); await waitFor(() => p.$('.toast:not(.bad)'), 'saved');
+    const said = () => p.$$('.toast').map((x) => x.textContent).join(' | ');
+    await waitFor(() => said().includes('أُزيل 1') && said().includes('أُوقفت'), `both notices, got: ${said()}`, 1500);
+  });
+  for (const [ty, expected] of [['country', { government: true, party: false, unit: false }], ['party', { government: false, party: true, unit: false }], ['military_unit', { government: false, party: false, unit: true }]] as const) {
+    it(`choosing ${ty} on a new server saves the modules that type implies`, async () => {
+      const { c, l } = await setup(); const p = await openSetup(c, l); setType(p, ty); click(p, p.$('#save-settings')!); await waitFor(() => p.$('.toast:not(.bad)'), 'saved');
+      expect(await getGuildConfig(c.db, G1)).toMatchObject({ communityType: ty, modules: { ...expected, alliance: false, ranks: false } });
+    });
+  }
+  const legacy = async (c: Ctx) => {
+    await c.db.query(`UPDATE guilds SET community_type='alliance', alliance_id='al1' WHERE guild_id=$1`, [G1]);
+    await c.db.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,'alliance_member','','900001')`, [G1]);
+  };
+  it('a legacy alliance server keeps type, id and mappings when other settings are saved', async () => {
+    const { c, l } = await setup(); await legacy(c); const p = await openSetup(c, l);
+    click(p, p.$('#save-settings')!); await waitFor(() => p.$('.toast:not(.bad)'), 'saved');
+    expect(puts(p)[0]!.body).not.toHaveProperty('communityType');
+    expect(await getGuildConfig(c.db, G1)).toMatchObject({ communityType: 'alliance', allianceId: 'al1' }); expect((await listRoleMappings(c.db, G1)).map((m) => m.kind)).toEqual(['alliance_member']);
+  });
+  it('a legacy alliance server that picks another type gets that type saved, and keeps its alliance data', async () => {
+    const { c, l } = await setup(); await legacy(c); const p = await openSetup(c, l);
+    setType(p, 'general'); click(p, p.$('#save-settings')!); await waitFor(() => p.$('.toast:not(.bad)'), 'saved');
+    expect(await getGuildConfig(c.db, G1)).toMatchObject({ communityType: 'general', allianceId: 'al1' }); expect((await listRoleMappings(c.db, G1)).map((m) => m.kind)).toEqual(['alliance_member']);
+  });
+});

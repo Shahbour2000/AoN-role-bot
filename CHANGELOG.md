@@ -1,5 +1,13 @@
 # Changelog
 
+## Server-type setup: three gaps between the documentation and the behaviour
+No migration.
+**Fixed**
+- Modules the new type does not offer were not reported when the dashboard changed the type, and stayed stored as on when an API request changed the type without sending `modules`.
+- Confirming the removal list also removed incompatible mappings created after the list was shown. The dashboard now sends the ids it showed; anything new returns the new list.
+- A legacy `alliance` server that picked another type in the dashboard was told "saved" while the type did not change.
+**Behaviour to know**: the dashboard now says what was removed and what was switched off in one notice. A dashboard page opened before the update sends no ids and behaves as before until reloaded.
+
 ## Build roles: swapping them in one save works
 No migration.
 **Fixed**
