@@ -223,7 +223,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 ## M1 (previous delivery, role-system corrections)
 | Requirement | What exists now | Status | Evidence |
 |---|---|---|---|
-| Shared citizen role for proxy countries | exception limited to own-country `citizen` (no game ref) ⇄ `proxy_citizen`; all other duplicate-role protection kept | COMPLETE (code) | db 20 + sync 29 + web API; **PG16 and PGlite** |
+| Shared citizen role for proxy countries | exception limited to own-country `citizen` (no game ref) with `proxy_citizen`; it is the only exception to the one-role rule (`docs/DECISIONS.md`) | COMPLETE (code) | db 20 + sync 29 + web API; **PG16 and PGlite** |
 | Sync of the shared role: grant, removal, nationality change, no removal while uncertain, no churn | union rule of `planRoleChanges`; proxy→proxy change makes no Discord call | COMPLETE (code) | sync tests (mock Discord / mock game) |
 | Party membership: one role per party | `country_party_member`, `game_ref` = party id; unique per (server, party); NOT VALID check for new rows | COMPLETE (code) | db, sync, API, jsdom |
 | Party President: one shared role | `country_party_president` unchanged | COMPLETE (code) | sync |
@@ -332,7 +332,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 | Country reservation (migration 0008) | COMPLETE | DB-enforced, PG16 tests re-run this session |
 | Role-mapping concurrency (every writer under the guild lock) | COMPLETE | known issue A, closed. `db/test/mapping-concurrency.test.ts` (PG16 and PGlite). Outside the lock by design: the web API's checks against Discord and the game API (network calls) |
 | Entity-picker stale-response protection | PARTIAL | known issue B: fixed in jsdom. `web/test/stale-response.test.ts` ("entity picker: the newest request wins", "dashboard lists: the newest request wins"). No real browser, so not COMPLETE |
-| Mapping validation / conflict prevention | PARTIAL | kind/type rules and role exclusivity exist; build roles are now exclusive from both sides (`db/test/mapping-concurrency.test.ts`: "a build role is refused by every other mapping writer"). Ordinary office / membership mappings may still share a role. Swapping or rotating build roles in one save works (`db/test/builds.test.ts`, PGlite and PG16). Open: the owner has not decided whether ordinary mappings may share a role |
+| Mapping validation / conflict prevention | PARTIAL | kind/type rules and role exclusivity exist; build roles are now exclusive from both sides (`db/test/mapping-concurrency.test.ts`: "a build role is refused by every other mapping writer"). Office / membership mappings are exclusive too, except the Citizen role with proxy countries (`db/test/role-exclusive.test.ts`, `web/test/role-exclusive-web.test.ts`; `docs/DECISIONS.md`). Swapping or rotating build roles in one save works (`db/test/builds.test.ts`, PGlite and PG16). Open: embassy roles are outside this rule; removing the Citizen mapping can leave proxy countries sharing its role; not run on real Discord |
 
 ## Phase 4 — bot administrators and synchronisation
 | Item | Status | Notes |

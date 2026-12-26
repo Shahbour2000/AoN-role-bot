@@ -16,6 +16,14 @@ How to use this file:
 
 ---
 
+## 2026-12-25 — one Discord role serves one office or membership
+
+- **What:** `linkForbidding` in `guild-repo.ts` is called by every office / membership writer. Only the Citizen role (`citizen`, empty game reference) may also serve `proxy_citizen`. Refusals carry `linkedTo`; the dashboard names the role and the office. Decision record: `docs/DECISIONS.md`.
+- **Closes:** the open decision in the build-role entry below.
+- **Tests changed on purpose:** two assertions in `sync/test/ministers.test.ts` now include `linkedTo`.
+- **Verified:** typecheck; PostgreSQL 16: db 399, sync 465 (3 skipped), bot 268, web 540; core 198 and aon-client 95; the new db and web tests also on PGlite. Not run: real Discord, live game API, a real browser, CI.
+- **Open (owner decision):** embassy roles; removing the Citizen mapping while proxies share it; several own-country citizen roles.
+
 ## 2026-12-25 — build roles can be swapped in one save
 
 - **What:** `setBuildRoles` deletes all touched build rows first, then inserts. It used to delete and insert one build at a time, so a swap hit `role_mappings_build_role_unique` (23505).

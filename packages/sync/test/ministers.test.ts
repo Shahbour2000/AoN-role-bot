@@ -89,8 +89,8 @@ describe('general Ministers role', () => {
   });
   it('the Ministers role and the specific roles are separate: removing one mapping never touches the other, and the two never share a Discord role', async () => {
     const h = await world(); h.game.roster = rosterOf('eg', [{ userId: 'p1', role: 'ministerEconomy' }, { userId: 'p2', role: 'president' }]);
-    expect(await map(h.db, 'A', 'minister_defense', MIN)).toEqual({ ok: false, code: 'ROLE_CONFLICT' });        // one Discord role cannot be both Ministers and a specific ministry...
-    expect(await map(h.db, 'A', 'ministers', DEF)).toEqual({ ok: false, code: 'ROLE_CONFLICT' });             // ...in either direction
+    expect(await map(h.db, 'A', 'minister_defense', MIN)).toEqual({ ok: false, code: 'ROLE_CONFLICT', linkedTo: { kind: 'ministers', gameRef: '' } });        // one Discord role cannot be both Ministers and a specific ministry...
+    expect(await map(h.db, 'A', 'ministers', DEF)).toEqual({ ok: false, code: 'ROLE_CONFLICT', linkedTo: { kind: 'minister_defense', gameRef: '' } });             // ...in either direction
     expect(await map(h.db, 'A', 'ministers', '100077')).toEqual({ ok: false, code: 'MINISTERS_ALREADY_SET' });   // and a server has exactly one Ministers role
     expect(held(h)).toEqual([ROLE.other]);
   });

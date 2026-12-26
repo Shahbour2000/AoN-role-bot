@@ -1,5 +1,12 @@
 # Changelog
 
+## One Discord role serves one office or membership
+No migration.
+**Changed**
+- Linking a role that already holds another office or membership is refused (`role_in_use` or the earlier conflict code, HTTP 409). The answer adds `roleName` and `linkedTo`, and the dashboard says which office holds the role. Only the Citizen role may also serve proxy countries.
+- Two proxy countries can no longer share a role unless it is the Citizen role.
+**Behaviour to know**: links stored before this change are kept and keep synchronising. Embassy roles are not covered. See `docs/DECISIONS.md`.
+
 ## Server-type setup: three gaps between the documentation and the behaviour
 No migration.
 **Fixed**

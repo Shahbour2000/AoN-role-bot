@@ -9,7 +9,7 @@ import { createNameResolver, type NamesRequest } from './names.js';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
-  ROLE_KINDS, BUILD_ROLE_KEYS, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
+  ROLE_KINDS, BUILD_ROLE_KEYS, type RoleLink, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
   getLastSuccessfulSyncAt, getSyncStatus, listAudit, listLinksDetailed, listRoleMappings, listSyncJobs, removeRoleMapping, reviewLink, saveLadder, updateGuildSettings, DEFAULT_LADDER_SEED, type Db,
   verificationStats, getPanel, savePanelSettings,
   closeLockedAttempt, getOpenLockedAttempt, listReviewQueue, getProfileCardSettings, setProfileCardSettings, listProfileMessages, setProfileMessage, deleteProfileMessage,
@@ -638,7 +638,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const role = roles.find((r) => r.id === p.data.discordRoleId);
     if (!role || unusableRoles(roles, [p.data.discordRoleId]).length) return fail(reply, 422, 'role_invalid');
     const res = await addRoleMapping(db, { guildId: a.guildId, kind: p.data.kind, ...(p.data.gameRef ? { gameRef: p.data.gameRef } : {}), discordRoleId: p.data.discordRoleId, actor: a.session.discordUserId });
-    return res.ok ? { mappings: (await listRoleMappings(db, a.guildId)).filter((m) => !isBuildKind(m.kind) && !isProxyKind(m.kind) && !isIdentityKind(m.kind)), warning: role.manageable ? null : role.reason } : fail(reply, res.code === 'ROLE_CONFLICT' || res.code === 'ROLE_ENTITY_DUPLICATE' ? 409 : 422, res.code === 'KIND_NOT_ALLOWED' ? 'kind_not_allowed_for_type' : res.code.toLowerCase());
+    return res.ok ? { mappings: (await listRoleMappings(db, a.guildId)).filter((m) => !isBuildKind(m.kind) && !isProxyKind(m.kind) && !isIdentityKind(m.kind)), warning: role.manageable ? null : role.reason } : mappingFail(reply, a.guildId, p.data.discordRoleId, res);
   });
   app.delete('/api/guilds/:guildId/mappings/:mappingId', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;
@@ -653,11 +653,25 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const roles = await rolesFor(guildId); if (!roles) return 'unavailable';
     return unusableRoles(roles, [roleId]).length ? 'invalid' : 'ok';
   };
-  const mappingFail = (reply: FastifyReply, code: string) =>
-    fail(reply, code === 'ROLE_CONFLICT' || code === 'ROLE_IN_USE' || code === 'ROLE_ENTITY_DUPLICATE' || code === 'MINISTERS_ALREADY_SET' ? 409 : 422, code === 'KIND_NOT_ALLOWED' ? 'kind_not_allowed_for_type' : code.toLowerCase());
+  /** A refused mapping write. When something already holds the role, the answer names the role and that office, so the message can say what to do. */
+  const mappingFail = async (reply: FastifyReply, guildId: string, roleId: string | null, res: { code: string; linkedTo?: RoleLink }) => {
+    const { code, linkedTo } = res;
+    const extra = linkedTo && roleId ? { roleName: (await rolesFor(guildId))?.find((r) => r.id === roleId)?.name ?? null, linkedTo: { ...linkedTo, name: await linkName(guildId, linkedTo) } } : {};
+    return fail(reply, code === 'ROLE_CONFLICT' || code === 'ROLE_IN_USE' || code === 'ROLE_ENTITY_DUPLICATE' || code === 'MINISTERS_ALREADY_SET' ? 409 : 422, code === 'KIND_NOT_ALLOWED' ? 'kind_not_allowed_for_type' : code.toLowerCase(), extra);
+  };
   const countryName = async (id: string): Promise<string | null> => {
     const g = deps.game; if (!g.countryOptions) return null;
     const r = await cachedOptions('countries', () => g.countryOptions!()); return r.status === 'ok' ? (r.data.find((o) => o.id === id)?.name ?? null) : null;
+  };
+
+  /** The country / party / unit a link refers to, by name. `null` when it has none or the game list cannot be read (never a raw id on screen). */
+  const linkName = async (guildId: string, link: RoleLink): Promise<string | null> => {
+    if (!link.gameRef) return null;
+    if (link.kind === 'citizen' || link.kind === 'proxy_citizen') return countryName(link.gameRef);
+    const type = /(^|_)party_(member|leader)$/.test(link.kind) ? 'party' : /(^|_)unit_(member|leader)$/.test(link.kind) ? 'unit' : null;
+    const country = type ? await ownCountryOf(guildId) : null; if (!type || !country) return null;
+    const list = await ownEntities(type, country);
+    return list.status === 'ok' ? (list.data.find((o) => o.id === link.gameRef)?.name ?? null) : null;
   };
 
   app.get('/api/guilds/:guildId/proxy-countries', async (req, reply) => {
@@ -681,7 +695,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (!country) return fail(reply, 422, 'unknown_country');
     const ru = await usableRole(a.guildId, body.data.discordRoleId); if (ru === 'unavailable') return unavailable(reply); if (ru === 'invalid') return fail(reply, 422, 'role_invalid');
     const res = await setProxyCountry(db, { guildId: a.guildId, countryId: country.id, discordRoleId: body.data.discordRoleId, actor: a.session.discordUserId });
-    return res.ok ? { ok: true, countryId: country.id, countryName: country.name } : res.code === 'SAME_AS_OWN_COUNTRY' ? fail(reply, 422, 'same_country') : mappingFail(reply, res.code);
+    return res.ok ? { ok: true, countryId: country.id, countryName: country.name } : res.code === 'SAME_AS_OWN_COUNTRY' ? fail(reply, 422, 'same_country') : mappingFail(reply, a.guildId, body.data.discordRoleId, res);
   });
   app.delete('/api/guilds/:guildId/proxy-countries/:countryId', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;
@@ -700,7 +714,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const body = z.object({ kind: z.enum(SHARED_IDENTITY_KINDS), roleId: z.string().regex(SNOWFLAKE).nullable() }).strict().safeParse(req.body); if (!body.success) return fail(reply, 422, 'validation');
     if (body.data.roleId !== null) { const ru = await usableRole(a.guildId, body.data.roleId); if (ru === 'unavailable') return unavailable(reply); if (ru === 'invalid') return fail(reply, 422, 'role_invalid'); }
     const res = await setIdentityRole(db, { guildId: a.guildId, kind: body.data.kind, discordRoleId: body.data.roleId, actor: a.session.discordUserId });
-    return res.ok ? { ok: true } : mappingFail(reply, res.code);
+    return res.ok ? { ok: true } : mappingFail(reply, a.guildId, body.data.roleId, res);
   });
 
   /** The trusted-administrator roles. Anyone who may open the dashboard can SEE them; only an owner-level administrator can change them. */
@@ -1288,7 +1302,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (!entity) return fail(reply, 422, 'entity_not_in_country');
     const ru = await usableRole(a.guildId, body.data.discordRoleId); if (ru === 'unavailable') return unavailable(reply); if (ru === 'invalid') return fail(reply, 422, 'role_invalid');
     const res = await setEntityMemberRole(db, { guildId: a.guildId, kind: memberKindOf(type.data), entityId: entity.id, discordRoleId: body.data.discordRoleId, actor: a.session.discordUserId });
-    return res.ok ? { ok: true, entityId: entity.id, name: entity.name } : mappingFail(reply, res.code);
+    return res.ok ? { ok: true, entityId: entity.id, name: entity.name } : mappingFail(reply, a.guildId, body.data.discordRoleId, res);
   });
   app.delete('/api/guilds/:guildId/entity-roles/:type/:entityId', async (req, reply) => {
     const a = await guard(req, reply, { write: true }); if (!a) return;

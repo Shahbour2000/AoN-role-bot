@@ -2,7 +2,8 @@
 
 Every server configures itself in the dashboard (community type, the game entity — country / party / unit — and which modules are on).
 The community type only *suggests* modules; roles are always independent of each other. A player may hold several roles at once whenever the
-game data says they qualify; the bot adds **no** exclusivity except the military-rank group (below).
+game data says they qualify; the bot adds **no** exclusivity between a member's roles except the military-rank group (below).
+In configuration, one Discord role serves one office or membership; the only exception is the Citizen role with proxy countries ([DECISIONS.md](DECISIONS.md)).
 
 Evidence rule for every role: `qualifies` / `not_qualifies` / `unknown`. Only a trustworthy `not_qualifies` removes a role; failures,
 rate limits and incomplete data are `unknown` and never remove anything.

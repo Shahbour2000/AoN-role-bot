@@ -67,7 +67,9 @@ export async function listRoleMappings(db: Db, guildId: string): Promise<RoleMap
 }
 
 export type MappingFailure = 'INVALID_KIND' | 'GAME_REF_REQUIRED' | 'DISCORD_ROLE_INVALID' | 'ROLE_CONFLICT' | 'MINISTERS_ALREADY_SET' | 'KIND_NOT_ALLOWED' | 'GUILD_NOT_FOUND' | 'USE_DEDICATED' | 'ROLE_IN_USE' | 'SAME_AS_OWN_COUNTRY' | 'NOT_COUNTRY_SERVER' | 'ROLE_ENTITY_DUPLICATE';
-export type SetMappingResult = { ok: true } | { ok: false; code: MappingFailure };
+/** An existing link of a Discord role: the office / membership a refusal has to name. */
+export interface RoleLink { kind: string; gameRef: string }
+export type SetMappingResult = { ok: true } | { ok: false; code: MappingFailure; linkedTo?: RoleLink };
 /** Mapping kinds whose game value (raw role string) is mandatory: the game decides what the value is. */
 export const KINDS_NEEDING_GAME_VALUE: readonly string[] = ['government_role', 'party_role'];
 const ROLE_ID = /^\d{5,25}$/;
@@ -140,6 +142,30 @@ const entityHasOtherMembershipRole = async (t: Db, guildId: string, kind: string
 };
 
 const MINISTRY_KINDS: string[] = ['minister_defense', 'minister_economy', 'minister_foreign'];
+/**
+ * THE one-role rule (owner decision 2026-12-25, docs/DECISIONS.md): a Discord role serves ONE office or membership per server. Returns the existing
+ * link that forbids `next`, or undefined when `next` may be saved. Call under the guild lock, from every writer of an office / membership link.
+ *
+ * The single exception is the CITIZEN role: the role stored as `citizen` with no game reference (the server country's own nationality). It may also
+ * serve proxy countries. It is recognised by that stored row only, never by a role name or by "is a nationality kind": a specific-country `citizen`
+ * row is not it, and two proxy countries may not share a role that no such row names.
+ *
+ * Re-saving a link exactly as stored creates nothing, so it is never refused (a share saved before this rule must not turn a no-op into an error).
+ * The retired Treasurer / Council rows are skipped: they are no office any more and the dashboard cannot show or remove them.
+ */
+const linkForbidding = async (t: Db, guildId: string, roleId: string, next: RoleLink): Promise<RoleLink | undefined> => {
+  const held = (await t.query<{ kind: string; game_ref: string }>(
+    `SELECT kind, game_ref FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind NOT IN ('country_party_treasurer','country_party_council') ORDER BY (kind='citizen') DESC, kind, game_ref`,
+    [guildId, roleId])).rows.map((r) => ({ kind: r.kind, gameRef: r.game_ref }));
+  if (held.some((h) => h.kind === next.kind && h.gameRef === next.gameRef)) return undefined;
+  const isCitizen = (l: RoleLink) => l.kind === 'citizen' && l.gameRef === '';
+  const citizenRole = isCitizen(next) || held.some(isCitizen);
+  const mayShare = (h: RoleLink) => citizenRole && (isCitizen(next) || isProxyKind(next.kind)) && (isCitizen(h) || isProxyKind(h.kind));
+  return held.find((h) => !mayShare(h));
+};
+/** A refusal that also names what holds the role, when something does. */
+const refused = (code: MappingFailure, linkedTo: RoleLink | undefined): SetMappingResult => ({ ok: false, code, ...(linkedTo ? { linkedTo } : {}) });
+
 export async function addRoleMapping(db: Db, a: { guildId: string; kind: string; gameRef?: string; discordRoleId: string; actor: string | null }): Promise<SetMappingResult> {
   if (!(ROLE_KINDS as readonly string[]).includes(a.kind)) return { ok: false, code: 'INVALID_KIND' };
   if (isProxyKind(a.kind) || isIdentityKind(a.kind)) return { ok: false, code: 'USE_DEDICATED' };       // these have replace-semantics and their own validation
@@ -152,21 +178,22 @@ export async function addRoleMapping(db: Db, a: { guildId: string; kind: string;
     if (!isBuildKind(a.kind) && !isKindAllowed(g.community_type, a.kind)) return { ok: false, code: 'KIND_NOT_ALLOWED' };   // decided under the lock, never from an earlier read
     // A Discord role is either a military-rank role or a mapped office/membership role, never both.
     if (await roleIsRank(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
+    const held = await linkForbidding(t, a.guildId, a.discordRoleId, { kind: a.kind, gameRef: ref });
     // Build roles, checked from both sides. For a build added here the unique indexes would not do: with ON CONFLICT DO NOTHING a second role for
     // the same build (or one role for two builds) is dropped silently and reported as saved.
     if (isBuildKind(a.kind)) {
-      if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND (kind=$2 OR discord_role_id=$3) AND NOT (kind=$2 AND discord_role_id=$3 AND game_ref=$4)`, [a.guildId, a.kind, a.discordRoleId, ref])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
-    } else if (await buildRoleTaken(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
-    // The OWN-country citizen role (no game reference) MAY be shared with proxy-country roles: that is the one intentional exception to role
-    // exclusivity (proxy nationals get the same citizen role). A citizen role for some OTHER specific country still may not double as a proxy role.
-    if (a.kind === 'citizen' && ref !== '' && (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind='proxy_citizen'`, [a.guildId, a.discordRoleId])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
+      if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND (kind=$2 OR discord_role_id=$3) AND NOT (kind=$2 AND discord_role_id=$3 AND game_ref=$4)`, [a.guildId, a.kind, a.discordRoleId, ref])).rows.length) return refused('ROLE_CONFLICT', held);
+    } else if (await buildRoleTaken(t, a.guildId, a.discordRoleId)) return refused('ROLE_CONFLICT', held);
+    // A citizen role for one SPECIFIC country is not the Citizen role: on a proxy role it is a conflict (kept as its own code).
+    if (a.kind === 'citizen' && ref !== '' && (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind='proxy_citizen'`, [a.guildId, a.discordRoleId])).rows.length) return refused('ROLE_CONFLICT', held);
     if (ref && await entityHasOtherMembershipRole(t, a.guildId, a.kind, ref, a.discordRoleId)) return { ok: false, code: 'ROLE_ENTITY_DUPLICATE' };
     // The general Ministers role and the ministry-specific roles are separate roles: one Discord role can never be both, and a server has exactly one Ministers role.
     if (a.kind === 'ministers' || MINISTRY_KINDS.includes(a.kind)) {
       const other = a.kind === 'ministers' ? MINISTRY_KINDS : ['ministers'];
-      if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind = ANY($3::text[])`, [a.guildId, a.discordRoleId, other])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
+      if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind = ANY($3::text[])`, [a.guildId, a.discordRoleId, other])).rows.length) return refused('ROLE_CONFLICT', held);
       if (a.kind === 'ministers' && (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND kind='ministers' AND discord_role_id<>$2`, [a.guildId, a.discordRoleId])).rows.length) return { ok: false, code: 'MINISTERS_ALREADY_SET' };
     }
+    if (held) return refused('ROLE_IN_USE', held);
     await t.query('INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [a.guildId, a.kind, ref, a.discordRoleId]);
     await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id=$2', [a.guildId, a.discordRoleId]);     // re-used: no longer a leftover
     await audit(t, { guildId: a.guildId, actor: a.actor, action: 'mapping.added', target: a.kind, details: { gameRef: ref, discordRoleId: a.discordRoleId } });
@@ -201,10 +228,11 @@ export async function setProxyCountry(db: Db, a: { guildId: string; countryId: s
     if (g.community_type !== 'country' || !g.country_id) return { ok: false, code: 'NOT_COUNTRY_SERVER' };
     if (g.country_id.toLowerCase() === ref.toLowerCase()) return { ok: false, code: 'SAME_AS_OWN_COUNTRY' };
     if (await roleIsRank(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
-    // Shared citizen role: a proxy country MAY use the very same Discord role as the own-country citizen role, and several proxy countries may all use
-    // it. Refused: the citizen role of another specific country, and any country identity role (party / unit roles).
-    if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind='citizen' AND game_ref<>''`, [a.guildId, a.discordRoleId])).rows.length) return { ok: false, code: 'ROLE_CONFLICT' };
-    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: 'proxy_citizen', ref })) return { ok: false, code: 'ROLE_IN_USE' };
+    const held = await linkForbidding(t, a.guildId, a.discordRoleId, { kind: 'proxy_citizen', gameRef: ref });
+    // Refused here with their older codes; everything else that holds the role is refused by the one-role rule below.
+    if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind='citizen' AND game_ref<>''`, [a.guildId, a.discordRoleId])).rows.length) return refused('ROLE_CONFLICT', held);
+    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: 'proxy_citizen', ref })) return refused('ROLE_IN_USE', held);
+    if (held) return refused('ROLE_IN_USE', held);
     await t.query(`DELETE FROM role_mappings WHERE guild_id=$1 AND kind='proxy_citizen' AND game_ref=$2`, [a.guildId, ref]);
     await t.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,'proxy_citizen',$2,$3)`, [a.guildId, ref, a.discordRoleId]);
     await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id=$2', [a.guildId, a.discordRoleId]);
@@ -235,7 +263,9 @@ export async function setIdentityRole(db: Db, a: { guildId: string; kind: string
       return { ok: true };
     }
     if (await roleIsRank(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
-    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: a.kind, ref: '' }) || await proxyRoleTaken(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_IN_USE' };
+    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: a.kind, ref: '' }) || await proxyRoleTaken(t, a.guildId, a.discordRoleId)) return refused('ROLE_IN_USE', await linkForbidding(t, a.guildId, a.discordRoleId, { kind: a.kind, gameRef: '' }));
+    const held = await linkForbidding(t, a.guildId, a.discordRoleId, { kind: a.kind, gameRef: '' });
+    if (held) return refused('ROLE_IN_USE', held);
     await t.query(`DELETE FROM role_mappings WHERE guild_id=$1 AND kind=$2`, [a.guildId, a.kind]);
     await t.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,$2,'',$3)`, [a.guildId, a.kind, a.discordRoleId]);
     await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id=$2', [a.guildId, a.discordRoleId]);
@@ -260,9 +290,11 @@ export async function setEntityMemberRole(db: Db, a: { guildId: string; kind: st
     if (g.community_type !== 'country' || !g.country_id) return { ok: false, code: 'NOT_COUNTRY_SERVER' };
     if (!isKindAllowed(g.community_type, a.kind)) return { ok: false, code: 'KIND_NOT_ALLOWED' };
     if (await roleIsRank(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_CONFLICT' };
-    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: a.kind, ref }) || await proxyRoleTaken(t, a.guildId, a.discordRoleId)) return { ok: false, code: 'ROLE_IN_USE' };
+    if (await buildRoleTaken(t, a.guildId, a.discordRoleId) || await identityRoleTaken(t, a.guildId, a.discordRoleId, { kind: a.kind, ref }) || await proxyRoleTaken(t, a.guildId, a.discordRoleId)) return refused('ROLE_IN_USE', await linkForbidding(t, a.guildId, a.discordRoleId, { kind: a.kind, gameRef: ref }));
     // the same party / unit may not also carry a generic per-party / per-unit membership mapping (one membership role per entity)
     if (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND kind = ANY($2::text[]) AND kind<>$3 AND game_ref=$4`, [a.guildId, [...MEMBERSHIP_FAMILIES[membershipFamilyOf(a.kind)!]], a.kind, ref]).then((r) => r.rows.length > 0)) return { ok: false, code: 'ROLE_ENTITY_DUPLICATE' };
+    const held = await linkForbidding(t, a.guildId, a.discordRoleId, { kind: a.kind, gameRef: ref });
+    if (held) return refused('ROLE_IN_USE', held);
     await t.query(`DELETE FROM role_mappings WHERE guild_id=$1 AND kind=$2 AND game_ref=$3`, [a.guildId, a.kind, ref]);
     await t.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,$2,$3,$4)`, [a.guildId, a.kind, ref, a.discordRoleId]);
     await t.query('DELETE FROM retired_rank_roles WHERE guild_id=$1 AND discord_role_id=$2', [a.guildId, a.discordRoleId]);

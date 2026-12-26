@@ -21,7 +21,15 @@
   }
   // Never leave the skeleton on screen: every failure ends in a localized message with a Retry button.
   const failPanel = (msg, retry) => el('div', { class: 'callout warn', role: 'alert' }, el('p', { text: msg }), el('div', { class: 'row' }, el('button', { class: 'btn primary', type: 'button', id: 'retry', text: t('retry'), onclick: retry })));
+  // A role that already serves another office: say which role, which office, and what to do (not only that it is "in use").
+  const linkedText = (d) => {
+    const l = d.linkedTo; const key = `rl_${l.kind}`; const label = t(key) !== key ? t(key) : t(`k_${l.kind}`);
+    const detail = l.name || (l.kind === 'party_role' && l.gameRef ? t(`pr_${l.gameRef}`) : l.kind === 'government_role' ? l.gameRef : '');
+    const citizen = l.kind === 'proxy_citizen' || (l.kind === 'citizen' && !l.gameRef);
+    return t(citizen ? 'e_role_linked_citizen' : 'e_role_linked', { role: d.roleName || '—', office: detail ? `${label} (${detail})` : label });
+  };
   const errText = (r) => {
+    if (r.data?.linkedTo) return linkedText(r.data);
     const rk = r.data?.reason ? `e_${r.data.error}_${r.data.reason}` : null; if (rk) { const rs = t(rk); if (rs !== rk) return rs; }     // a specific reason (rate limit, bot not in the server, ...) when the server knows it
     const k = `e_${r.data?.error}`; const s = t(k); return s === k ? t('error_generic') : s;
   };
@@ -1411,7 +1419,7 @@
     const roles = rl.ok ? rl.data.roles : []; const proxies = Array.isArray(px.data.proxies) ? px.data.proxies : [];
     const idRoles = idr.ok ? idr.data.roles : {};
     const entRows = er.ok ? [...(er.data.parties?.items || []), ...(er.data.units?.items || [])] : [];
-    // Proxy roles may share ONE Discord role with the ordinary citizen role (and with each other), so only identity / membership roles are blocked for them.
+    // Proxy roles may share ONE Discord role: the Citizen role. The server enforces the one-role rule; the lists only pre-disable the obvious cases.
     const takenIdentity = (except) => new Set([...Object.values(idRoles), ...entRows.map((r) => r.discordRoleId)].filter((x) => x && x !== except));
     const taken = (except) => new Set([...proxies.map((p) => p.discordRoleId), ...Object.values(idRoles), ...entRows.map((r) => r.discordRoleId)].filter((x) => x && x !== except));
     const fail = (r) => toast(r.data?.error === 'validation' ? t('e_validation') : errText(r), true);
