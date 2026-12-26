@@ -345,6 +345,12 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 .timeline .dot { inline-size: .5rem; block-size: .5rem; border-radius: 50%; background: var(--brand); align-self: center; }
 .timeline time { color: var(--faint); font-size: .84rem; }
 .srv-card { display: flex; align-items: center; gap: var(--sp-3); }
+/* Name and status stack in their own column beside the server icon, so neither can overlap the other or the icon. */
+.srv-txt { min-inline-size: 0; display: grid; gap: var(--sp-1); align-content: center; }
+.srv-txt h3 { margin: 0; }
+#u-avatar { position: relative; overflow: hidden; display: grid; place-items: center; }
+#u-avatar img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; border-radius: inherit; }
+#u-avatar .u-ini { line-height: 1; }
 .srv-card h3 { margin: 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srv-card .avatar { inline-size: 40px; block-size: 40px; border-radius: var(--r-sm); }
 .srv-card .avatar .icon { inline-size: 1.25rem; block-size: 1.25rem; }

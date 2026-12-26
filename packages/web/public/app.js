@@ -119,8 +119,8 @@
     const gs = res.data.guilds; state.guilds = gs; if (req.current()) renderRail(null);
     return [el('div', { class: 'page-head' }, el('h2', { text: t('pick_server') }), el('p', { text: t('pd_pick') })),
       gs.length ? el('div', { class: 'grid' }, gs.map((g) => el('div', { class: 'card' },
-        el('div', { class: 'srv-card' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, icon('server')), el('h3', {}, el('bdi', { text: g.name }))),
-        el('div', { class: 'srv-meta' }, g.installed ? badge(t('manage'), 'ok') : badge(t('not_installed'), 'warn'), g.access === 'trusted' ? badge(t('ad_level_trusted')) : null),
+        el('div', { class: 'srv-card' }, guildAvatar(g, 'lg'), el('div', { class: 'srv-txt' }, el('h3', {}, el('bdi', { text: g.name })),
+          el('div', { class: 'srv-meta' }, g.installed ? badge(t('manage'), 'ok') : badge(t('not_installed'), 'warn'), g.access === 'trusted' ? badge(t('ad_level_trusted')) : null))),
         el('div', { class: 'row' }, g.installed ? el('a', { class: 'btn primary', href: `#/g/${g.id}/overview`, text: t('manage') }) : el('a', { class: 'btn', href: g.inviteUrl, text: t('install') }))))) : el('div', { class: 'empty', text: t('no_servers') })];
   }
 
@@ -156,6 +156,8 @@
   }
   /** Discord icon URL (CSP allows cdn.discordapp.com) or null; the hash is validated before it is put into a URL. */
   const guildIcon = (x) => (x && x.icon && /^[a-z0-9_]{5,64}$/i.test(x.icon) && /^\d{5,25}$/.test(String(x.id)) ? `https://cdn.discordapp.com/icons/${x.id}/${x.icon}.png?size=96` : null);
+  /** The account's own Discord avatar, from the hash the session already carries; null when it has none. */
+  const userAvatarUrl = (u) => (u && u.avatar && /^[a-z0-9_]{5,64}$/i.test(u.avatar) && /^\d{5,25}$/.test(String(u.id)) ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=64` : null);
   const initials = (name) => Array.from(String(name || '?').trim().replace(/\s+/g, ' ')).slice(0, 1).join('').toUpperCase() || '?';
   /**
    * Server avatar: the real Discord icon over an initials fallback. A single failed request (CDN hiccup, a burst of requests) used to remove the image for good, so the
@@ -1590,7 +1592,9 @@
     if (me.status === 401) { location.assign('/auth/login'); return; }
     if (!me.ok || !j || !j.user) { root.replaceChildren(failPanel(t(me.status >= 500 ? 'e_server' : 'error_generic'), () => location.reload())); return; }
     state.user = j.user; state.csrf = j.csrfToken;
-    const who = document.getElementById('who'); who.textContent = j.user.username; who.title = j.user.username; const ua = document.getElementById('u-avatar'); if (ua) ua.textContent = initials(j.user.username);
+    const who = document.getElementById('who'); who.textContent = j.user.username; who.title = j.user.username;
+    const ua = document.getElementById('u-avatar');
+    if (ua) { ua.replaceChildren(el('span', { class: 'u-ini', text: initials(j.user.username) })); const url = userAvatarUrl(j.user); if (url) { const im = el('img', { src: url, alt: '', decoding: 'async', referrerpolicy: 'no-referrer' }); im.addEventListener('error', function () { im.remove(); }); ua.append(im); } }
     window.AON.watchTables(root);
     const lo = document.getElementById('logout'); lo.hidden = false;
     lo.addEventListener('click', async () => { await api('POST', '/auth/logout', {}); location.assign('/'); });
