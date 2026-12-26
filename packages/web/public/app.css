@@ -351,7 +351,8 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 #u-avatar { position: relative; overflow: hidden; display: grid; place-items: center; }
 #u-avatar img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; border-radius: inherit; }
 #u-avatar .u-ini { line-height: 1; }
-.srv-card h3 { margin: 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv-card h3 { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; }
+/* A server name is the one thing on this card a person has to read in full, so it wraps instead of being cut with an ellipsis. */
 .srv-card .avatar { inline-size: 40px; block-size: 40px; border-radius: var(--r-sm); }
 .srv-card .avatar .icon { inline-size: 1.25rem; block-size: 1.25rem; }
 .srv-meta { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
