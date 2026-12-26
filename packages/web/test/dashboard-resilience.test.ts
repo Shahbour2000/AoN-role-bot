@@ -172,21 +172,27 @@ describe('a Discord failure says why', () => {
   };
   it('trusted-administrator roles page: a rate-limited Discord read names the rate limit, not a generic outage', async () => {
     const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/roles') ? badReason('rate_limited') : x.endsWith('/admin-roles') ? ok({ roles: [], canManage: true, max: 5 }) : ok({}));
-    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/admins` });
+    const { w, root, settle } = await openApp(f, { hash: `#/g/${GID}/admins` });
     await settle(() => !!root.querySelector('.notice'));
     expect(root.textContent).toContain(RATE_AR); expect(root.textContent).not.toContain(GENERIC_AR);
+    await wait(300);                                     // let every in-flight request of this page settle while its window is still alive
+    w.close();
   });
   it('proxy roles page: the same failure shows the same specific sentence', async () => {
     const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/roles') ? badReason('rate_limited') : x.endsWith('/proxy-countries') ? ok({ enabled: true, proxies: [] }) : x.endsWith('/identity-roles') ? ok({ roles: {} }) : x.includes('/entity-roles') ? ok({ roles: [], legacy: [], canEdit: true }) : ok({}));
-    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/proxy` });
+    const { w, root, settle } = await openApp(f, { hash: `#/g/${GID}/proxy` });
     await settle(() => !!root.querySelector('.notice'));
     expect(root.textContent).toContain(RATE_AR); expect(root.textContent).not.toContain(GENERIC_AR);
+    await wait(300);                                     // let every in-flight request of this page settle while its window is still alive
+    w.close();
   });
   it('an unknown reason still falls back to the generic sentence (never a raw key or a blank)', async () => {
     const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/roles') ? badReason('something_new') : x.endsWith('/admin-roles') ? ok({ roles: [], canManage: true, max: 5 }) : ok({}));
-    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/admins` });
+    const { w, root, settle } = await openApp(f, { hash: `#/g/${GID}/admins` });
     await settle(() => !!root.querySelector('.notice'));
     expect(root.textContent).toContain(GENERIC_AR); expect(root.textContent).not.toMatch(/e_discord_unavailable/);
+    await wait(300);                                     // let every in-flight request of this page settle while its window is still alive
+    w.close();
   });
 });
 
@@ -201,22 +207,28 @@ describe('a Discord failure inside a 200 payload says why', () => {
   it('builds card: discordReason from the payload replaces the generic sentence', async () => {
     const builds = { builds: ['war', 'eco', 'hybrid'].map((key) => ({ key, roleId: null, roleName: null, roleColor: null, status: 'unset', reason: null })), discordAvailable: false, discordReason: 'rate_limited' };
     const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/builds') ? ok(builds) : x.endsWith('/roles') ? ok({ roles: [] }) : x.endsWith('/ranks') ? ok({ ranks: [] }) : x.endsWith('/mappings') ? ok({ mappings: [] }) : ok({}));
-    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/builds` });
+    const { w, root, settle } = await openApp(f, { hash: `#/g/${GID}/builds` });
     await settle(() => !!root.querySelector('.notice'));
     expect(root.textContent).toContain(RATE_AR);
+    await wait(300);                                     // let every in-flight request of this page settle while its window is still alive
+    w.close();
   });
   it('builds card: no reason in the payload keeps the generic sentence', async () => {
     const builds = { builds: ['war', 'eco', 'hybrid'].map((key) => ({ key, roleId: null, roleName: null, roleColor: null, status: 'unset', reason: null })), discordAvailable: false, discordReason: null };
     const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/builds') ? ok(builds) : x.endsWith('/roles') ? ok({ roles: [] }) : x.endsWith('/ranks') ? ok({ ranks: [] }) : x.endsWith('/mappings') ? ok({ mappings: [] }) : ok({}));
-    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/builds` });
+    const { w, root, settle } = await openApp(f, { hash: `#/g/${GID}/builds` });
     await settle(() => !!root.querySelector('.notice'));
     expect(root.textContent).not.toContain(RATE_AR);
+    await wait(300);                                     // let every in-flight request of this page settle while its window is still alive
+    w.close();
   });
   it('embassies card: keeps its own sentence and adds the classified reason under it', async () => {
     const emb = { enabled: true, ownCountryId: '1', canEdit: true, canConfigure: true, settings: {}, configProblems: [], needsAttention: 0, embassies: [], pendingGrants: [], discordAvailable: false, discordReason: 'rate_limited' };
-    const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/embassies') ? ok(emb) : x.endsWith('/roles') ? ok({ roles: [] }) : x.endsWith('/channels') ? ok({ channels: [] }) : x.endsWith('/categories') ? ok({ categories: [] }) : ok({}));
-    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/embassies` });
+    const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/embassies') ? ok(emb) : x.includes('/embassies/') ? badReason('discord_error') : x.endsWith('/roles') ? ok({ roles: [] }) : x.endsWith('/channels') ? ok({ channels: [] }) : x.endsWith('/categories') ? ok({ categories: [] }) : ok({}));
+    const { w, root, settle } = await openApp(f, { hash: `#/g/${GID}/embassies` });
     await settle(() => root.textContent!.includes(RATE_AR));
     expect(root.textContent).toContain(RATE_AR);
+    await wait(300);                                     // let every in-flight request of this page settle while its window is still alive
+    w.close();                                           // then stop every timer this page started, so nothing fires into a later test
   });
 });
