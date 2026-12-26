@@ -1,5 +1,25 @@
 # Changelog
 
+## Site: a contact card, a three-item footer, translated audit rows, and the owner's design review
+
+No migration. Static site only (`packages/web/public/`); no bot or API change.
+
+**Added**
+- The contact button opens a small card instead of leaving the site: the handle `@abudujana15` in a clear left-to-right line, a Copy button that becomes "Copied" for a second, an Open Discord button to the profile, and one line offering to help. It closes on Escape, on an outside click and on resize, and stays inside the viewport on a phone. Same shape as the WarEra site, in this site's own colours.
+- 35 Arabic and English labels for audit actions (`embassy.*`, `template.*`, `profile_card.*`, `applications.settings.set`, `players.resync`, `review.attempt_dismissed`, `sync.nickname_changed` and the `sync.<kind>.<status>` family), plus a fallback that translates an action segment by segment, so an action that arrives before its label can never show as a raw dotted key.
+
+**Changed**
+- The footer is three things: the developer credit (AbuDujana, linked to the player profile), the privacy policy and the terms. The read-only note and the duplicate contact link are gone, and the two links sit in a nav so a support link is one more line. On a phone the footer is centred.
+- The dashboard credit in the sidebar is gone; the footer already carries it.
+- The server name in the switcher wraps to two lines instead of being cut to "Egypt (Age Of Na...", and the button carries the full name as its title.
+- `--faint` is `#8a8aa3`: the event times were 4.2:1 on the panel at 12px, under the 4.5 floor; they are 5.68:1 now.
+- On a phone the drawer takes the whole width instead of 320 of 390, the scrim is darker so page text no longer shows through it, the drawer carries its own X at the top, and the top bar is tighter so the language button is not cut.
+
+**Tests**
+- `contact-card` pins the button/card markup on both pages, the five strings in both languages, and the three footer items with room for a fourth link.
+- `audit-labels` walks every `action:` string the server writes and fails on an action with no label and no mapped segments.
+
+
 ## Site: legal pages, the developer credit as a profile link, one header bar with a contact button, the account after sign-in, a rewritten FAQ
 
 No migration. Static site only (`packages/web/public/`); no bot or API change.
