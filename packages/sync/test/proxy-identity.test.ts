@@ -60,6 +60,15 @@ describe('proxy countries', () => {
     const r = await syncGuild({ db: h.db, game: h.game, discord: h.discord }, { guildId: 'A', kind: 'all', requestedBy: 'u' }); expect(r.ok).toBe(true);
     expect(roles(h, 'd1')).toEqual([R.proxySd]); expect(roles(h, 'd2')).toEqual([R.citizen]); expect(roles(h, 'd3')).toEqual([R.proxySd]); expect(roles(h, 'stranger')).toEqual([R.proxySd]);
   });
+  it('two own-country citizen roles stored before the one-role rule are both still synced', async () => {
+    const h = await world(); await link(h.db, 'A', 'd1', 'egy1');
+    await map(h.db, 'A', 'citizen', R.citizen);
+    await h.db.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ('A','citizen','',$1)`, [R.pA]);
+    h.discord.give('A', 'd1'); h.game.profiles.set('egy1', profileOf('egy1', { countryId: 'eg' }));
+    await run(h); expect(roles(h)).toEqual([R.citizen, R.pA].sort());
+    h.game.citizens = citizensOf('eg', []); h.game.profiles.set('egy1', profileOf('egy1', { countryId: 'fr' }));
+    await run(h); expect(roles(h)).toEqual([]);
+  });
   describe('SHARED citizen role: the own-country citizen role and every proxy country use the SAME Discord role', () => {
     const shared = async () => {
       const h = await world(); await map(h.db, 'A', 'citizen', R.citizen);

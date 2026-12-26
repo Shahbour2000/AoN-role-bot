@@ -654,10 +654,11 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     return unusableRoles(roles, [roleId]).length ? 'invalid' : 'ok';
   };
   /** A refused mapping write. When something already holds the role, the answer names the role and that office, so the message can say what to do. */
-  const mappingFail = async (reply: FastifyReply, guildId: string, roleId: string | null, res: { code: string; linkedTo?: RoleLink }) => {
+  const mappingFail = async (reply: FastifyReply, guildId: string, roleId: string | null, res: { code: string; linkedTo?: RoleLink; heldByRoleId?: string }) => {
     const { code, linkedTo } = res;
-    const extra = linkedTo && roleId ? { roleName: (await rolesFor(guildId))?.find((r) => r.id === roleId)?.name ?? null, linkedTo: { ...linkedTo, name: await linkName(guildId, linkedTo) } } : {};
-    return fail(reply, code === 'ROLE_CONFLICT' || code === 'ROLE_IN_USE' || code === 'ROLE_ENTITY_DUPLICATE' || code === 'MINISTERS_ALREADY_SET' ? 409 : 422, code === 'KIND_NOT_ALLOWED' ? 'kind_not_allowed_for_type' : code.toLowerCase(), extra);
+    const named = res.heldByRoleId ?? roleId;
+    const extra = linkedTo && named ? { roleName: (await rolesFor(guildId))?.find((r) => r.id === named)?.name ?? null, linkedTo: { ...linkedTo, name: await linkName(guildId, linkedTo) } } : {};
+    return fail(reply, code === 'ROLE_CONFLICT' || code === 'ROLE_IN_USE' || code === 'ROLE_ENTITY_DUPLICATE' || code === 'MINISTERS_ALREADY_SET' || code === 'CITIZEN_ALREADY_SET' ? 409 : 422, code === 'KIND_NOT_ALLOWED' ? 'kind_not_allowed_for_type' : code.toLowerCase(), extra);
   };
   const countryName = async (id: string): Promise<string | null> => {
     const g = deps.game; if (!g.countryOptions) return null;

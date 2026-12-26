@@ -41,6 +41,14 @@ describe('API refusal', () => {
     expect((await x.map('president', A)).json()).toEqual({ error: 'role_in_use', roleName: 'Defence', linkedTo: { kind: 'proxy_citizen', gameRef: 'sd', name: 'Sudan' } });
     expect((await x.map('president', B)).json()).toEqual({ error: 'role_in_use', roleName: 'Citizens', linkedTo: { kind: 'country_party_member', gameRef: 'pa', name: 'Alpha Party' } });
   });
+  it('a second Citizen role answers 409 and names the role that already is the Citizen role', async () => {
+    const x = await ctx();
+    expect((await x.map('citizen', B)).statusCode).toBe(200);
+    const r = await x.map('citizen', A);
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toEqual({ error: 'citizen_already_set', roleName: 'Citizens', linkedTo: { kind: 'citizen', gameRef: '', name: null } });
+    expect((await listRoleMappings(x.c.db, G1)).map((m) => m.discordRoleId)).toEqual([B]);
+  });
   it('the Citizen role serves the own country and two proxy countries', async () => {
     const x = await ctx();
     for (const r of [await x.map('citizen', B), await x.proxy('sd', B), await x.proxy('ly', B)]) expect(r.statusCode).toBe(200);
@@ -48,9 +56,8 @@ describe('API refusal', () => {
 });
 
 describe('what the page shows (real shipped scripts)', () => {
-  it('adding a second office for a taken role shows which role, which office and what to do', async () => {
-    const x = await ctx();
-    await x.map('minister_defense', A);
+  /** Opens the real role-mappings page, adds one mapping through its form and waits for the role name it must quote. */
+  const addOnPage = async (x: Awaited<ReturnType<typeof ctx>>, kind: string, roleId: string, quoted: string) => {
     const PUB = join(__dirname, '..', 'public');
     const read = (f: string) => readFileSync(join(PUB, f), 'utf8');
     const dom = new JSDOM(read('app.html'), { url: `${BASE}/app#/g/${G1}/roles`, runScripts: 'outside-only', pretendToBeVisual: true });
@@ -68,11 +75,21 @@ describe('what the page shows (real shipped scripts)', () => {
     const until = async (fn: () => unknown) => { for (let i = 0; i < 300 && !fn(); i++) await new Promise((r) => setTimeout(r, 25)); expect(fn()).toBeTruthy(); };
     const $ = (s: string) => win.document.querySelector(s);
     await until(() => $('#map-add'));
-    ($('#map-kind') as HTMLSelectElement).value = 'president';
-    ($('#map-role') as HTMLSelectElement).value = A;
+    ($('#map-kind') as HTMLSelectElement).value = kind;
+    ($('#map-role') as HTMLSelectElement).value = roleId;
     ($('#map-add') as HTMLElement).click();
     const text = () => win.document.body.textContent ?? '';
-    await until(() => text().includes('«Defence»'));                     // the dashboard starts in Arabic
-    expect(text()).toContain('وزير الدفاع');
+    await until(() => text().includes(quoted));                          // the dashboard starts in Arabic
+    return text();
+  };
+  it('adding a second office for a taken role shows which role, which office and what to do', async () => {
+    const x = await ctx();
+    await x.map('minister_defense', A);
+    expect(await addOnPage(x, 'president', A, '«Defence»')).toContain('وزير الدفاع');
+  });
+  it('adding a second Citizen role names the current one and says to remove it first', async () => {
+    const x = await ctx();
+    await x.map('citizen', B);
+    expect(await addOnPage(x, 'citizen', A, '«Citizens»')).toContain('لكل سيرفر رتبة مواطن واحدة فقط');
   });
 });

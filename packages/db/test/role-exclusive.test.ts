@@ -71,6 +71,45 @@ describe('one Discord role serves one office or membership', () => {
     expect(await proxy('ly', R)).toEqual({ ok: true });
   });
 
+  it('there is one Citizen role: adding a second is refused and names the role that holds it', async () => {
+    expect(await add('citizen', R)).toEqual({ ok: true });
+    expect(await add('citizen', OTHER)).toEqual({ ok: false, code: 'CITIZEN_ALREADY_SET', linkedTo: { kind: 'citizen', gameRef: '' }, heldByRoleId: R });
+    expect(await add('citizen', R)).toEqual({ ok: true });                                   // the same link again is not a second one
+    expect(await add('citizen', OTHER, 'sa')).toEqual({ ok: true });                         // a specific country's citizen role is not the Citizen role
+    expect(await rows()).toEqual([`citizen::${R}`, `citizen:sa:${OTHER}`]);
+  });
+
+  it('a second Citizen role is refused on a role that proxy countries already share', async () => {
+    await add('citizen', OTHER); await proxy('sd', R);
+    expect(await add('citizen', R)).toMatchObject({ ok: false, code: 'CITIZEN_ALREADY_SET', heldByRoleId: OTHER });
+  });
+
+  it('two Citizen roles added at the same moment: one wins', async () => {
+    const res = await Promise.all([add('citizen', R), add('citizen', OTHER)]);
+    expect(res.map((r) => r.ok).sort()).toEqual([false, true]);
+    expect((await rows()).length).toBe(1);
+  });
+
+  it('moving the Citizen role is remove then add; proxy countries stay on the old role until they are saved again', async () => {
+    await add('citizen', R); await proxy('sd', R); await proxy('ly', R);
+    expect(await add('citizen', OTHER)).toMatchObject({ ok: false, code: 'CITIZEN_ALREADY_SET' });
+    const citizen = (await listRoleMappings(db, 'A')).find((m) => m.kind === 'citizen')!;
+    expect(await removeRoleMapping(db, { guildId: 'A', mappingId: citizen.id, actor: 'u' })).toBe(true);
+    expect(await add('citizen', OTHER)).toEqual({ ok: true });
+    expect(await rows()).toEqual([`citizen::${OTHER}`, `proxy_citizen:ly:${R}`, `proxy_citizen:sd:${R}`]);
+    expect(await proxy('sd', OTHER)).toEqual({ ok: true });
+    expect(await proxy('ly', OTHER)).toEqual({ ok: true });
+    expect(await rows()).toEqual([`citizen::${OTHER}`, `proxy_citizen:ly:${OTHER}`, `proxy_citizen:sd:${OTHER}`]);
+  });
+
+  it('two Citizen roles stored before the rule are kept and can be saved again; no third is added', async () => {
+    await db.query(`INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ('A','citizen','',$1),('A','citizen','',$2)`, [R, OTHER]);
+    expect(await add('citizen', R)).toEqual({ ok: true });
+    expect(await add('citizen', OTHER)).toEqual({ ok: true });
+    expect(await add('citizen', '700003')).toMatchObject({ ok: false, code: 'CITIZEN_ALREADY_SET' });
+    expect(await rows()).toEqual([`citizen::${R}`, `citizen::${OTHER}`]);
+  });
+
   it('two proxy countries cannot share a role that is not the Citizen role, even with a Citizen role mapped elsewhere', async () => {
     expect(await add('citizen', OTHER)).toEqual({ ok: true });
     expect(await proxy('sd', R)).toEqual({ ok: true });

@@ -66,10 +66,11 @@ export async function listRoleMappings(db: Db, guildId: string): Promise<RoleMap
   return rows.map((r) => ({ id: r.id, guildId: r.guild_id, kind: r.kind, gameRef: r.game_ref, discordRoleId: r.discord_role_id }));
 }
 
-export type MappingFailure = 'INVALID_KIND' | 'GAME_REF_REQUIRED' | 'DISCORD_ROLE_INVALID' | 'ROLE_CONFLICT' | 'MINISTERS_ALREADY_SET' | 'KIND_NOT_ALLOWED' | 'GUILD_NOT_FOUND' | 'USE_DEDICATED' | 'ROLE_IN_USE' | 'SAME_AS_OWN_COUNTRY' | 'NOT_COUNTRY_SERVER' | 'ROLE_ENTITY_DUPLICATE';
+export type MappingFailure = 'INVALID_KIND' | 'GAME_REF_REQUIRED' | 'DISCORD_ROLE_INVALID' | 'ROLE_CONFLICT' | 'MINISTERS_ALREADY_SET' | 'KIND_NOT_ALLOWED' | 'GUILD_NOT_FOUND' | 'USE_DEDICATED' | 'ROLE_IN_USE' | 'SAME_AS_OWN_COUNTRY' | 'NOT_COUNTRY_SERVER' | 'ROLE_ENTITY_DUPLICATE' | 'CITIZEN_ALREADY_SET';
 /** An existing link of a Discord role: the office / membership a refusal has to name. */
 export interface RoleLink { kind: string; gameRef: string }
-export type SetMappingResult = { ok: true } | { ok: false; code: MappingFailure; linkedTo?: RoleLink };
+/** `heldByRoleId`: the Discord role the refusal has to name when it is not the one that was sent. */
+export type SetMappingResult = { ok: true } | { ok: false; code: MappingFailure; linkedTo?: RoleLink; heldByRoleId?: string };
 /** Mapping kinds whose game value (raw role string) is mandatory: the game decides what the value is. */
 export const KINDS_NEEDING_GAME_VALUE: readonly string[] = ['government_role', 'party_role'];
 const ROLE_ID = /^\d{5,25}$/;
@@ -146,7 +147,8 @@ const MINISTRY_KINDS: string[] = ['minister_defense', 'minister_economy', 'minis
  * THE one-role rule (owner decision 2026-12-25, docs/DECISIONS.md): a Discord role serves ONE office or membership per server. Returns the existing
  * link that forbids `next`, or undefined when `next` may be saved. Call under the guild lock, from every writer of an office / membership link.
  *
- * The single exception is the CITIZEN role: the role stored as `citizen` with no game reference (the server country's own nationality). It may also
+ * The single exception is the CITIZEN role: the role stored as `citizen` with no game reference (the server country's own nationality; one per
+ * server, enforced in `addRoleMapping`). It may also
  * serve proxy countries. It is recognised by that stored row only, never by a role name or by "is a nationality kind": a specific-country `citizen`
  * row is not it, and two proxy countries may not share a role that no such row names.
  *
@@ -192,6 +194,12 @@ export async function addRoleMapping(db: Db, a: { guildId: string; kind: string;
       const other = a.kind === 'ministers' ? MINISTRY_KINDS : ['ministers'];
       if ((await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND discord_role_id=$2 AND kind = ANY($3::text[])`, [a.guildId, a.discordRoleId, other])).rows.length) return refused('ROLE_CONFLICT', held);
       if (a.kind === 'ministers' && (await t.query(`SELECT 1 FROM role_mappings WHERE guild_id=$1 AND kind='ministers' AND discord_role_id<>$2`, [a.guildId, a.discordRoleId])).rows.length) return { ok: false, code: 'MINISTERS_ALREADY_SET' };
+    }
+    // One Citizen role per server (owner decision 2026-12-26). It is moved by removing the link and adding it again. Data stored earlier may
+    // hold more than one: those stay (and may be saved again unchanged), but no further one is added.
+    if (a.kind === 'citizen' && ref === '') {
+      const current = (await t.query<{ discord_role_id: string }>(`SELECT discord_role_id FROM role_mappings WHERE guild_id=$1 AND kind='citizen' AND game_ref='' ORDER BY discord_role_id`, [a.guildId])).rows.map((r) => r.discord_role_id);
+      if (current.length && !current.includes(a.discordRoleId)) return { ok: false, code: 'CITIZEN_ALREADY_SET', linkedTo: { kind: 'citizen', gameRef: '' }, heldByRoleId: current[0]! };
     }
     if (held) return refused('ROLE_IN_USE', held);
     await t.query('INSERT INTO role_mappings (guild_id, kind, game_ref, discord_role_id) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [a.guildId, a.kind, ref, a.discordRoleId]);

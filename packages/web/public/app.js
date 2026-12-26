@@ -26,7 +26,7 @@
     const l = d.linkedTo; const key = `rl_${l.kind}`; const label = t(key) !== key ? t(key) : t(`k_${l.kind}`);
     const detail = l.name || (l.kind === 'party_role' && l.gameRef ? t(`pr_${l.gameRef}`) : l.kind === 'government_role' ? l.gameRef : '');
     const citizen = l.kind === 'proxy_citizen' || (l.kind === 'citizen' && !l.gameRef);
-    return t(citizen ? 'e_role_linked_citizen' : 'e_role_linked', { role: d.roleName || '—', office: detail ? `${label} (${detail})` : label });
+    return t(d.error === 'citizen_already_set' ? 'e_citizen_already_set' : citizen ? 'e_role_linked_citizen' : 'e_role_linked', { role: d.roleName || '—', office: detail ? `${label} (${detail})` : label });
   };
   const errText = (r) => {
     if (r.data?.linkedTo) return linkedText(r.data);

@@ -1,5 +1,11 @@
 # Changelog
 
+## One Citizen role per server
+No migration.
+**Changed**
+- Adding a second Citizen role is refused (`citizen_already_set`, HTTP 409). The message names the role that already is the Citizen role. To move it, remove that link and add it again.
+**Behaviour to know**: proxy countries stay on the old role until saved again. Two Citizen roles stored before this change are kept and keep synchronising. Embassy roles stay outside the one-role rule, and removing a shared Citizen link is still allowed.
+
 ## One Discord role serves one office or membership
 No migration.
 **Changed**

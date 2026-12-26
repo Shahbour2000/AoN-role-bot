@@ -2,6 +2,33 @@
 
 Product decisions taken by the owner, newest first. Each record: date, decision, effect, where it is enforced and tested, what is still open.
 
+## 2026-12-26: one Citizen role; embassy roles and shared-link removal unchanged
+
+The owner answered the three questions left open on 2026-12-25.
+
+**1. One Citizen role only.** Adding a Citizen role (`citizen` with no game reference) while another Discord role already is the Citizen role is
+refused with `citizen_already_set` (HTTP 409), under the guild lock. The message names the role that holds it. Saving that same link again is
+still allowed.
+
+**Moving the Citizen role** is a remove, then an add: remove the Citizen link, then link Citizen to the other role. There is no one-step
+replace (`setIdentityRole` handles the party and unit roles only). Proxy countries that shared the old role **stay on the old role** until each
+is saved again with the new one. While two or more stay there, they share a role that is no longer the Citizen role; that share is kept, and no
+new link like it can be added.
+
+**Existing data:** no migration. A server that already has two Citizen roles keeps both and both keep synchronising; no further one can be added.
+
+**2. Embassy roles stay outside the one-role rule.** The general Ambassador role is one role for ambassadors of any country, and a given
+embassy's role is taken only by that country's ambassadors. Behaviour unchanged.
+
+**3. Removing a shared Citizen link is allowed.** Nothing is refused and the proxy countries keep the role. The owner notes that the bot gives
+the citizen role back on the next sync. Behaviour unchanged.
+
+**Enforced in** `addRoleMapping` in `packages/db/src/guild-repo.ts` (point 1).
+**Tested in** `packages/db/test/role-exclusive.test.ts`, `packages/web/test/role-exclusive-web.test.ts` and
+`packages/sync/test/proxy-identity.test.ts`.
+
+**Open:** none from these three questions.
+
 ## 2026-12-25: one Discord role serves one office or membership
 
 **Decision (owner).** "In my server every office has its own role, and a party member's role is not removed from anyone unless he leaves the
@@ -23,7 +50,4 @@ cannot share a role unless it is the Citizen role.
 
 **Existing data** is not changed. A share stored earlier keeps synchronising; re-saving it unchanged is allowed; no new one can be added.
 
-**Open (owner decision; current behaviour unchanged):**
-1. Whether the rule covers the embassy registry and the general Ambassador role. They are not checked against role mappings.
-2. Removing the Citizen mapping while two or more proxy countries share that role leaves them sharing it. Whether removal should be refused.
-3. Several roles can be mapped to the own-country `citizen`; each of them counts as a Citizen role. Whether there should be only one.
+**Open:** nothing. The three questions first listed here were answered on 2026-12-26 (above).

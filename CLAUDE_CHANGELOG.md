@@ -16,13 +16,24 @@ How to use this file:
 
 ---
 
+## 2026-12-26 — one Citizen role per server
+
+- **What:** `addRoleMapping` refuses a second own-country `citizen` role (`CITIZEN_ALREADY_SET`, with `heldByRoleId`); web answers 409 `citizen_already_set`; new `e_citizen_already_set` text (AR/EN) chosen in `linkedText` (`app.js`). No migration.
+- **Why:** owner answers of 2026-12-26 (`docs/DECISIONS.md`). Embassy roles and removal of a shared Citizen link are recorded as unchanged.
+- **Replaced:** a test step in `db/test/proxy-identity-admin.test.ts` added a second Citizen role; it now removes the first one before adding.
+- **Note:** `setIdentityRole` never handled `citizen`; a move is remove then add, by decision.
+- **Known wording gap:** `e_role_linked_citizen` still says to link the role to Citizen in order to share it, which is refused when another role already is the Citizen role.
+- **Verified:** typecheck; PGlite core 201, client 95, db 391 (13 skipped), sync 449 (20 skipped), bot 264 (4 skipped), web 542; PostgreSQL 16 db 404, sync 468 (1 skipped), bot 268. `web/test/phase2-ui.test.ts` and `ui.test.ts` were run one `describe` group at a time; `phase2-ui` run whole loses its worker, on untouched `6220b38` too. Not run on real Discord.
+
+---
+
 ## 2026-12-25 — one Discord role serves one office or membership
 
 - **What:** `linkForbidding` in `guild-repo.ts` is called by every office / membership writer. Only the Citizen role (`citizen`, empty game reference) may also serve `proxy_citizen`. Refusals carry `linkedTo`; the dashboard names the role and the office. Decision record: `docs/DECISIONS.md`.
 - **Closes:** the open decision in the build-role entry below.
 - **Tests changed on purpose:** two assertions in `sync/test/ministers.test.ts` now include `linkedTo`.
 - **Verified:** typecheck; PostgreSQL 16: db 399, sync 465 (3 skipped), bot 268, web 540; core 198 and aon-client 95; the new db and web tests also on PGlite. Not run: real Discord, live game API, a real browser, CI.
-- **Open (owner decision):** embassy roles; removing the Citizen mapping while proxies share it; several own-country citizen roles.
+- **Open at the time:** embassy roles; removing the Citizen mapping while proxies share it; several own-country citizen roles. Answered 2026-12-26 (entry above).
 
 ## 2026-12-25 — build roles can be swapped in one save
 

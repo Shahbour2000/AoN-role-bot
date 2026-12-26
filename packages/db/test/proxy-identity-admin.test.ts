@@ -36,6 +36,7 @@ describe('proxy countries (role_mappings kind proxy_citizen)', () => {
     await addRoleMapping(db, { guildId: 'A', kind: 'citizen', discordRoleId: R(9), actor: null });
     expect(await setProxyCountry(db, { guildId: 'A', countryId: 'sd', discordRoleId: R(9), actor: null })).toEqual({ ok: true });
     expect(await setProxyCountry(db, { guildId: 'A', countryId: 'ly', discordRoleId: R(9), actor: null })).toEqual({ ok: true });
+    await db.query(`DELETE FROM role_mappings WHERE guild_id='A' AND kind='citizen'`);                        // one Citizen role: moving it is remove, then add
     expect(await addRoleMapping(db, { guildId: 'A', kind: 'citizen', discordRoleId: R(1), actor: null })).toEqual({ ok: true });
     expect(await setProxyCountry(db, { guildId: 'A', countryId: 'ye', discordRoleId: R(1), actor: null })).toEqual({ ok: true });                     // proxy role set AFTER the citizen role
     expect((await listRoleMappings(db, 'A')).filter((m) => m.kind === 'proxy_citizen').map((m) => [m.gameRef, m.discordRoleId]).sort()).toEqual([['ly', R(9)], ['sd', R(9)], ['ye', R(1)]]);
