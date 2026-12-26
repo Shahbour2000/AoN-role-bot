@@ -582,3 +582,34 @@ td.notes { min-inline-size: 8rem; }
 /* Phase 4: embassy registry */
 .badges { display: flex; flex-wrap: wrap; gap: var(--sp-1); align-items: center; }
 .row-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: flex-end; }
+
+/* ------------------------------------------------------------------ header actions (owner, 2026-12-26)
+   The header is one bar: the developer contact button, the language toggle, the dashboard link and the account (the sign-in
+   button, or the avatar and username once signed in). The contact button is the only action with a brand tint, because the
+   owner wants a broken feature to be one click away from a conversation with him; it opens the Discord DM directly
+   (discord.com/channels/@me/<id>) and falls back to the profile card when Discord asks for a sign-in first. */
+.top-actions { display: flex; align-items: center; gap: var(--sp-2); min-inline-size: 0; }
+.top-actions > .btn, .top-actions > a { flex: none; }
+.contact-btn { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand-text); font-weight: 600; text-decoration: none; }
+.contact-btn:hover, .contact-btn:focus-visible { background: var(--brand-soft); border-color: var(--brand); color: var(--text); }
+.contact-btn .ico { display: inline-flex; align-items: center; }
+.contact-btn .icon.fill { inline-size: 1.25em; block-size: 1.25em; }
+.contact-btn .lbl-short, #login-btn .lbl-short { display: none; }
+/* the Discord mark is a filled glyph, the rest of the icon set is stroked */
+.icon.fill { fill: currentColor; stroke: none; }
+/* the signed-in account: the same pill the dashboard sidebar uses, sized for the bar */
+.btn.user-pill { padding: .2rem .75rem .2rem .25rem; gap: .5rem; text-decoration: none; }
+.btn.user-pill:hover, .btn.user-pill:focus-visible { background: var(--brand-hover); color: #fff; }
+.btn.user-pill .u-avatar { inline-size: 28px; block-size: 28px; font-size: .78rem; }
+.btn.user-pill .u-avatar.img { object-fit: cover; background: var(--panel-2); }
+.btn.user-pill .who { max-inline-size: 12ch; }
+.footer .contact-link { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); text-decoration: none; }
+.footer .contact-link:hover, .footer .contact-link:focus-visible { color: var(--text); }
+.footer .contact-link .ico { display: inline-flex; }
+@media (max-width: 640px) {
+  /* a phone keeps four targets: the mark, the contact button, the language toggle and the account */
+  .l-top #open-dashboard { display: none; }
+  .contact-btn .lbl, #login-btn .lbl { display: none; }
+  .contact-btn .lbl-short, #login-btn .lbl-short { display: inline; }
+  .btn.user-pill .who { max-inline-size: 8ch; }
+}

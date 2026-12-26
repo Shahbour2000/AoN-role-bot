@@ -1,5 +1,23 @@
 # Changelog
 
+## Site: legal pages, the developer credit as a profile link, one header bar with a contact button, the account after sign-in, a rewritten FAQ
+
+No migration. Static site only (`packages/web/public/`); no bot or API change.
+
+**Added**
+- Terms of Service and Privacy Policy pages (`terms.html`, `privacy.html`, `legal.css`, `legal.js`), served at `/terms` and `/privacy`, with the developer's Discord handle and the owner credited in both languages.
+- A developer contact button in the header and the footer of the landing page and the dashboard. It opens a Discord DM with @abudujana15 directly (`https://discord.com/channels/@me/1528418313527492658`), not just the profile card.
+
+**Changed**
+- The header is one bar: contact, language, dashboard, account. On a phone it keeps four targets: the dashboard button is hidden there (the hero and the account both lead to it) and the sign-in label shortens to "دخول ديسكورد".
+- A signed-in visitor sees their Discord avatar and username where the sign-in button was, linking to the dashboard. The avatar hash is validated before it goes into a CDN URL and the initial is the fallback.
+- The developer credit ("Developed by AbuDujana") in both footers and in the dashboard sidebar opens the player profile `app.ageofnations.world/player/usr_r9s8exrd8arivqrq`.
+- FAQ rewritten from what the bot actually does: /link and ownership, the 3/6/12/24 h schedule and manual sync, no role removed on incomplete data, Manage Roles only plus the role-position requirement, and the three server types with the optional 17 military ranks. The old third answer was about Discord verification, which is not something the bot does.
+
+**Behaviour to know**
+- The contact link needs the visitor signed in to Discord; Discord then opens the DM and keeps that redirect.
+- The bar is CSS only: `.top-actions`, `.contact-btn`, `.btn.user-pill` at the end of `app.css`. The Discord mark is the one filled glyph in an otherwise stroked icon set, painted through `data-icon-fill`.
+
 ## One Citizen role per server
 No migration.
 **Changed**
