@@ -44,7 +44,10 @@ describe('thresholds (integer arithmetic, 70 % inclusive)', () => {
     // [level, budget, exactly-70% war levels, one point less]
     [6, 20, { attack: 5, armor: 2, health: 1 }, { attack: 5, armor: 2 }],                        // 14 / 13
     [11, 40, { attack: 7, armor: 3, health: 2 }, { attack: 7, armor: 3, health: 1 }],            // 28 / 27
+    [16, 60, { attack: 7, armor: 6, health: 3 }, { attack: 7, armor: 6, health: 2 }],            // 42 / 41
+    [21, 80, { attack: 10, armor: 4 }, { attack: 10, armor: 3, health: 2 }],                     // 56 / 55
     [26, 100, { attack: 10, armor: 6, health: 3, hunger: 1 }, { attack: 10, armor: 6, health: 3 }], // 70 / 69
+    [36, 140, { attack: 10, health: 10 }, { attack: 10, armor: 9, health: 4, hunger: 2 }],        // 98 / 97
   ])('exactly 70 %% at level %i (budget %i) qualifies, one point less does not — war and eco', (level, _b, hit, miss) => {
     const eco = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).map(([k, v], i) => [ECO_SKILLS[i]!, v]));
     expect(kind(level, hit)).toBe('war'); expect(kind(level, miss)).toBe('hybrid');
