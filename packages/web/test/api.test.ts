@@ -412,7 +412,7 @@ describe('party / unit mappings and unlink', () => {
 
 describe('player build roles API (War / Eco / Hybrid)', () => {
   type Entry = { key: string; roleId: string | null; roleName: string | null; roleColor: number | null; status: string; reason: string | null };
-  const builds = async (c: Ctx, l: Login, g = G1) => (await get(c, l, `/api/guilds/${g}/builds`)).json() as { builds: Entry[]; discordAvailable: boolean };
+  const builds = async (c: Ctx, l: Login, g = G1) => (await get(c, l, `/api/guilds/${g}/builds`)).json() as { builds: Entry[]; discordAvailable: boolean; discordReason: string | null };
   const putB = (c: Ctx, l: Login, b: unknown, g = G1) => mut(c, l, 'PUT', `/api/guilds/${g}/builds`, b);
   const entry = (r: { builds: Entry[] }, k: string) => r.builds.find((b) => b.key === k)!;
   const dangerous = (id: string, bits: number) => role(id, 3, { permissions: String(bits) });
@@ -435,6 +435,11 @@ describe('player build roles API (War / Eco / Hybrid)', () => {
     c.bot.roles.set(G1, c.bot.roles.get(G1)!.filter((r) => r.id !== '900001'));
     expect(entry(await builds(c, l), 'war')).toMatchObject({ roleId: '900001', roleName: null, status: 'missing_in_discord' });
     c.bot.down = true; const down = await builds(c, l); expect(down.discordAvailable).toBe(false); expect(entry(down, 'war').status).toBe('unknown');
+    expect(down.discordReason).toBeNull();                                                       // no classified failure recorded => the page keeps the generic sentence
+    (c.bot as unknown as { lastFailure: () => unknown }).lastFailure = () => ({ path: '/guilds/x/roles', status: 429, reason: 'rate_limited', at: c.clock.now.getTime(), attempts: 2 });
+    expect((await builds(c, l)).discordReason).toBe('rate_limited');                             // a recent classified failure travels with the payload
+    (c.bot as unknown as { lastFailure: () => unknown }).lastFailure = () => ({ path: '/guilds/x/roles', status: 429, reason: 'rate_limited', at: c.clock.now.getTime() - 60_000, attempts: 2 });
+    expect((await builds(c, l)).discordReason).toBeNull();                                        // an old one does not explain this page
   });
   it('validates in the server: unknown / @everyone / integration / above-the-bot roles, duplicates, conflicts, malformed bodies; permissions alone never block a role', async () => {
     const { c, l } = await ctx(); const ranks = (await seed(c, l)).ranks;

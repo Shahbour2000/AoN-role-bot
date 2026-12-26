@@ -143,9 +143,13 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     guildFlight.set(s.tokenHash, p); return p;
   }
   /** The 503 every Discord-read failure returns. Same error code as before; `reason` says WHY (rate limit, bot not in the server, ...) when known. */
+  /** The classified reason of the most recent bot REST failure, when it is recent enough to explain what a page is showing. */
+  const recentBotFailure = (): string | null => {
+    const lf = deps.botRest.lastFailure?.();
+    return lf && clock().getTime() - lf.at < 15_000 ? lf.reason : null;
+  };
   const unavailable = (reply: FastifyReply, source: 'bot' | 'oauth' = 'bot') => {
-    const lf = source === 'bot' ? deps.botRest.lastFailure?.() : null;
-    return fail(reply, 503, 'discord_unavailable', { reason: source === 'oauth' ? 'discord_oauth' : lf && clock().getTime() - lf.at < 15_000 ? lf.reason : 'unknown' });
+    return fail(reply, 503, 'discord_unavailable', { reason: source === 'oauth' ? 'discord_oauth' : recentBotFailure() ?? 'unknown' });
   };
 
   /**
@@ -909,7 +913,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
       configProblems: [...(!st.embassyGeneralRoleId ? ['general_role_not_set'] : roles && !roles.some((r) => r.id === st.embassyGeneralRoleId) ? ['general_role_missing'] : []), ...(!st.embassyCategoryId ? ['category_not_set'] : chans && !chans.some((c) => c.id === st.embassyCategoryId && c.type === 4) ? ['category_missing'] : [])],
       needsAttention: list.filter((x) => x.health === 'attention').length, canRecover: !!deps.embassy,
       embassies: (await Promise.all(list.map((e) => embassyView(e, roles, chans, live, st.embassyGeneralRoleId)))).sort((x, y) => (x.countryName ?? x.countryId).localeCompare(y.countryName ?? y.countryId)),
-      pendingGrants: grants.map((g) => ({ id: g.id, embassyId: g.embassyId, countryId: g.countryId, error: g.grantError, attempts: g.grantAttempts })), discordAvailable: !!roles && !!chans,
+      pendingGrants: grants.map((g) => ({ id: g.id, embassyId: g.embassyId, countryId: g.countryId, error: g.grantError, attempts: g.grantAttempts })), discordAvailable: !!roles && !!chans, discordReason: !roles || !chans ? recentBotFailure() : null,
     };
   });
   /** Validates the Discord side of a registry write: role and channel really exist in THIS server and are usable; category (optional) is a category of this server. */
@@ -1170,7 +1174,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
       const status = !id ? 'unset' : !roles ? 'unknown' : !r ? 'missing_in_discord' : r.manageable ? 'ok' : 'unmanageable';
       return { key, roleId: id, roleName: r?.name ?? null, roleColor: r?.color ?? null, status, reason: r && !r.manageable ? r.reason : null };
     });
-    return { builds, discordAvailable: roles !== null };
+    return { builds, discordAvailable: roles !== null, discordReason: roles === null ? recentBotFailure() : null };
   });
   const BuildsBody = z.object({ war: z.string().regex(SNOWFLAKE).nullable(), eco: z.string().regex(SNOWFLAKE).nullable(), hybrid: z.string().regex(SNOWFLAKE).nullable() }).partial().strict();
   app.put('/api/guilds/:guildId/builds', async (req, reply) => {

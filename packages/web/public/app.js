@@ -28,6 +28,11 @@
     const citizen = l.kind === 'proxy_citizen' || (l.kind === 'citizen' && !l.gameRef);
     return t(d.error === 'citizen_already_set' ? 'e_citizen_already_set' : citizen ? 'e_role_linked_citizen' : 'e_role_linked', { role: d.roleName || '—', office: detail ? `${label} (${detail})` : label });
   };
+  /** The sentence for a Discord failure the server classified inside a 200 payload (`discordReason`); the generic one otherwise. */
+  const unavailableText = (reason) => {
+    if (typeof reason !== 'string' || !reason) return t('e_discord_unavailable');
+    const k = `e_discord_unavailable_${reason}`; const s = t(k); return s === k ? t('e_discord_unavailable') : s;
+  };
   const errText = (r) => {
     if (r.data?.linkedTo) return linkedText(r.data);
     const rk = r.data?.reason ? `e_${r.data.error}_${r.data.reason}` : null; if (rk) { const rs = t(rk); if (rs !== rk) return rs; }     // a specific reason (rate limit, bot not in the server, ...) when the server knows it
@@ -476,7 +481,7 @@
     });
     save.addEventListener('click', async () => { const res = await api('PUT', `/api/guilds/${g}/builds`, Object.fromEntries(BUILD_KEYS.map((k) => [k, selects[k].value || null]))); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true); });
     refresh();
-    return [el('h2', { text: t('bld_section') }), !b.data.discordAvailable ? el('div', { class: 'notice', text: t('e_discord_unavailable') }) : null, el('div', { class: 'grid' }, cards), el('div', { class: 'row' }, save), el('p', { class: 'muted', text: t('bld_hier') }),
+    return [el('h2', { text: t('bld_section') }), !b.data.discordAvailable ? el('div', { class: 'notice', text: unavailableText(b.data.discordReason) }) : null, el('div', { class: 'grid' }, cards), el('div', { class: 'row' }, save), el('p', { class: 'muted', text: t('bld_hier') }),
       el('details', {}, el('summary', { text: t('bld_how') }), el('ul', {}, ['bld_rule_war', 'bld_rule_eco', 'bld_rule_hybrid', 'bld_rule_none'].map((k) => el('li', { text: t(k) }))))];
   }
 
@@ -743,7 +748,7 @@
       d.pendingGrants.map((x) => el('div', { class: 'row' }, el('span', { class: 'muted', text: `${x.countryId}: ${x.error || '...'}` }), canEdit ? el('button', { class: 'btn', type: 'button', 'data-act': 'retry-grant', text: t('ap_retry'), onclick: async () => { const res = await api('POST', `/api/guilds/${g}/embassies/grants/${x.id}/retry`, {}); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true); } }) : null))) : null;
     const attention = d.needsAttention > 0 ? el('div', { class: 'callout warn', id: 'em-attention', role: 'status' }, el('p', { text: t('emb_attention', { n: d.needsAttention }) })) : null;
     const cfgProblems = d.configProblems.length ? el('div', { class: 'callout warn', id: 'em-config-problems', role: 'status' }, el('p', { text: t('emb_config_problems') }), el('ul', {}, d.configProblems.map((p) => el('li', { text: problemText(p) })))) : null;
-    return [d.discordAvailable ? null : el('div', { class: 'callout warn', text: t('emb_discord_unavailable') }), cfgProblems, attention, generalCard, embassyCategoryCard(g, d, catList, canConfigure), embassyPanelCard(g, chanList, canConfigure), grants, el('div', { class: 'card' }, el('h3', { text: t('emb_list_t') }), table), embassyHistoryCard(g, canEdit), canEdit ? formCard : null];
+    return [d.discordAvailable ? null : el('div', { class: 'callout warn' }, el('p', { text: t('emb_discord_unavailable') }), typeof d.discordReason === 'string' && d.discordReason ? el('p', { class: 'muted', text: unavailableText(d.discordReason) }) : null), cfgProblems, attention, generalCard, embassyCategoryCard(g, d, catList, canConfigure), embassyPanelCard(g, chanList, canConfigure), grants, el('div', { class: 'card' }, el('h3', { text: t('emb_list_t') }), table), embassyHistoryCard(g, canEdit), canEdit ? formCard : null];
   }
 
 

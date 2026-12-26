@@ -189,3 +189,34 @@ describe('a Discord failure says why', () => {
     expect(root.textContent).toContain(GENERIC_AR); expect(root.textContent).not.toMatch(/e_discord_unavailable/);
   });
 });
+
+describe('a Discord failure inside a 200 payload says why', () => {
+  const GID = '123456789012345678';
+  const RATE_AR = '\u062f\u064a\u0633\u0643\u0648\u0631\u062f \u064a\u062d\u062f\u0651 \u0627\u0644\u0637\u0644\u0628\u0627\u062a \u062d\u0627\u0644\u064a\u0627\u064b. \u0627\u0646\u062a\u0638\u0631 \u0628\u0636\u0639 \u062b\u0648\u0627\u0646\u064d \u062b\u0645 \u062d\u0627\u0648\u0644 \u0645\u062c\u062f\u062f\u0627\u064b.';
+  const shell = (u: string, extra: (u: string) => unknown) => {
+    if (u.startsWith('/api/session')) return ok(SESSION);
+    if (u.startsWith('/api/guilds') && !u.includes('/api/guilds/')) return ok({ guilds: [{ id: GID, name: 'G', icon: null, installed: true }] });
+    return extra(u);
+  };
+  it('builds card: discordReason from the payload replaces the generic sentence', async () => {
+    const builds = { builds: ['war', 'eco', 'hybrid'].map((key) => ({ key, roleId: null, roleName: null, roleColor: null, status: 'unset', reason: null })), discordAvailable: false, discordReason: 'rate_limited' };
+    const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/builds') ? ok(builds) : x.endsWith('/roles') ? ok({ roles: [] }) : x.endsWith('/ranks') ? ok({ ranks: [] }) : x.endsWith('/mappings') ? ok({ mappings: [] }) : ok({}));
+    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/builds` });
+    await settle(() => !!root.querySelector('.notice'));
+    expect(root.textContent).toContain(RATE_AR);
+  });
+  it('builds card: no reason in the payload keeps the generic sentence', async () => {
+    const builds = { builds: ['war', 'eco', 'hybrid'].map((key) => ({ key, roleId: null, roleName: null, roleColor: null, status: 'unset', reason: null })), discordAvailable: false, discordReason: null };
+    const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/builds') ? ok(builds) : x.endsWith('/roles') ? ok({ roles: [] }) : x.endsWith('/ranks') ? ok({ ranks: [] }) : x.endsWith('/mappings') ? ok({ mappings: [] }) : ok({}));
+    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/builds` });
+    await settle(() => !!root.querySelector('.notice'));
+    expect(root.textContent).not.toContain(RATE_AR);
+  });
+  it('embassies card: keeps its own sentence and adds the classified reason under it', async () => {
+    const emb = { enabled: true, ownCountryId: '1', canEdit: true, canConfigure: true, settings: {}, configProblems: [], needsAttention: 0, embassies: [], pendingGrants: [], discordAvailable: false, discordReason: 'rate_limited' };
+    const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/embassies') ? ok(emb) : x.endsWith('/roles') ? ok({ roles: [] }) : x.endsWith('/channels') ? ok({ channels: [] }) : x.endsWith('/categories') ? ok({ categories: [] }) : ok({}));
+    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/embassies` });
+    await settle(() => root.textContent!.includes(RATE_AR));
+    expect(root.textContent).toContain(RATE_AR);
+  });
+});
