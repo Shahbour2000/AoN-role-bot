@@ -139,7 +139,8 @@ time { white-space: nowrap; }
 .err { color: var(--danger); font-size: .88rem; margin: .2rem 0; }
 .list-err { margin-block-end: .6rem; }                       /* a failed reload, sitting above the rows it kept */
 .errs { color: var(--danger); font-size: .85rem; }
-.empty { text-align: center; padding: var(--sp-6) var(--sp-4); color: var(--muted); border: 1px dashed var(--line-2); border-radius: var(--r-lg); background: rgb(255 255 255 / .015); }
+.empty { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); text-align: center; padding: var(--sp-7) var(--sp-4); color: var(--muted); border: 1px solid var(--line); border-radius: var(--r-lg); background: rgb(255 255 255 / .02); }
+.empty::before { content: ""; inline-size: 34px; block-size: 34px; border-radius: 50%; border: 1px solid var(--line-2); background: radial-gradient(circle at 50% 50%, var(--line-3) 0 3px, transparent 4px); }   /* a status message with a mark, not a dashed placeholder box (owner, 2026-12-26) */
 
 /* technical identifiers: small, quiet, copyable */
 .id-chip { appearance: none; display: inline-flex; align-items: center; gap: .3rem; padding: .05rem .45rem; border: 1px solid var(--line-2); border-radius: var(--r-xs); background: transparent; color: var(--faint); font: inherit; font-size: .74rem; line-height: 1.6; cursor: pointer; max-inline-size: 100%; transition: color .12s, border-color .12s, background-color .12s; vertical-align: middle; }
@@ -545,6 +546,8 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
   .topbar { gap: var(--sp-2); }
   .topbar .btn { padding-inline: .55rem; }
   #lang-toggle { font-size: .82rem; }
+  .topbar #lang-toggle .lbl { display: none; }
+  .topbar #lang-toggle { padding-inline: .55rem; }
   .l-top, .footer { padding-inline: var(--sp-3); }
   .l-wrap { padding-inline: var(--sp-4); }
   .l-nav { display: none; }

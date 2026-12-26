@@ -7,6 +7,8 @@ No migration. Static site only (`packages/web/public/`).
 The five accent decisions were taken on the WarEra dashboard. On this site only the shared pieces change; the violet identity already carries one accent, so the title bars, the active nav item and the notices keep their current shape.
 
 **Changed**
+- The empty state is a status message: a quiet panel with a circular mark, its line of explanation and room around it, instead of a dashed placeholder box.
+- On a phone the language button is the globe alone; the label moves into its own span and the globe carries the accessible name. The violet accent is untouched.
 - The role field shows the chosen role inside itself and hides its placeholder while a role is shown, so the two can never overlap; the search text returns on focus and the role returns when the search is abandoned. Same component as the WarEra site.
 
 

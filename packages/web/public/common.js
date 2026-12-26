@@ -20,6 +20,7 @@
 
   // ---- icons: 24x24 stroke paths (each entry = list of path "d" strings). Unknown names fall back to a dot, never to an error.
   const ICONS = {
+    globe: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M3 12h18', 'M12 3c3 3.5 3 14.5 0 18', 'M12 3c-3 3.5-3 14.5 0 18'],
     overview: ['M3 13h8V3H3z', 'M13 21h8V11h-8z', 'M13 3h8v6h-8z', 'M3 17h8v4H3z'],
     setup: ['M4 6h10', 'M18 6h2', 'M4 12h2', 'M10 12h10', 'M4 18h12', 'M20 18h0', 'M16 4v4', 'M6 10v4', 'M18 16v4'],
     roles: ['M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z', 'M9 12l2 2 4-4'],
@@ -76,7 +77,7 @@
     document.querySelectorAll('[data-i18n]').forEach((n) => { n.textContent = t(n.getAttribute('data-i18n')); });
     document.querySelectorAll('[data-i18n-aria]').forEach((n) => { n.setAttribute('aria-label', t(n.getAttribute('data-i18n-aria'))); });
     document.querySelectorAll('[data-i18n-title]').forEach((n) => { n.setAttribute('title', t(n.getAttribute('data-i18n-title'))); });
-    const lt = document.getElementById('lang-toggle'); if (lt) lt.textContent = t('lang_toggle');
+    const lt = document.getElementById('lang-toggle'); if (lt) { const ll = document.getElementById('lang-lbl'); if (ll) ll.textContent = t('lang_toggle'); else lt.textContent = t('lang_toggle'); }   // the label lives in its own span so the phone shows the globe alone (owner, 2026-12-26)
     document.title = t('app_name');
   };
   const setLang = (l) => { lang = l === 'en' ? 'en' : 'ar'; store.set('aon_lang', lang); applyLang(); };
