@@ -1,5 +1,18 @@
 # Changelog
 
+## Site: one page width, the role inside its field, and a mapping row on one line
+
+No migration. Static site only (`packages/web/public/`).
+
+**Changed**
+- Both sites share one page width, wider than this site was: the dashboard content is 1440px (was 1240) and the landing pages 1280px (was 1120), the same numbers as the WarEra site.
+- The chosen Discord role is drawn inside the search field itself; the second box under the input is gone from every page that uses the role picker. The field shows the role until it is focused, and an abandoned search puts the role back.
+- The mapping row keeps its three controls on one line: the role-kind select, the role field and the add button share a baseline, and the button takes its own width instead of filling a column.
+- The security checklist on the landing page runs in two columns instead of one full-width column, so the card no longer reads as an empty full-width block.
+- The legal pages' footer carries only the credit, the privacy policy and the terms; the read-only note and the Discord handle are gone, as the landing footer already was.
+- The legal body text is 15px on a 65ch measure (it was 12.76px), and the date line above it is larger.
+- On a phone the user pill in the bar shows the avatar only, with no truncated name.
+
 ## Site: a contact card, a three-item footer, translated audit rows, and the owner's design review
 
 No migration. Static site only (`packages/web/public/`); no bot or API change.
