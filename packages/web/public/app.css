@@ -393,7 +393,11 @@ details.adv > summary h3 { margin: 0; font-size: 1.02rem; }
 /* role picker, role colours */
 .role-dot { flex: none; inline-size: 12px; block-size: 12px; border-radius: 50%; background: #99aab5; box-shadow: 0 0 0 2px rgb(255 255 255 / .1); }   /* fallback; the real colour is applied through the CSSOM (CSP-safe) */
 .role-chip { background: var(--brand-soft); }
-.rolepick .picker-selected { min-block-size: 2.4rem; }
+/* The chosen role sits inside the search field; there is no second box under it (owner, 2026-12-26). */
+.rolepick .picker-selected { position: absolute; inset-block-start: 50%; inset-inline: .7rem; transform: translateY(-50%); margin: 0; padding: 0; border: 0; background: none; justify-content: space-between; pointer-events: none; z-index: 1; }
+.rolepick .picker-selected button { pointer-events: auto; }
+.rolepick.searching .picker-selected { display: none; }
+.rolepick .rp-search { padding-inline-end: 2.2rem; }
 .rolepick .picker-name { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
 .rolepick .picker-opt.disabled { opacity: .5; cursor: not-allowed; }
 .rolepick .picker-opt.empty { color: var(--muted); justify-content: center; }
@@ -592,6 +596,10 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
 .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: var(--sp-3); align-items: start; }
 .form-row > .field { min-inline-size: 0; } .form-row select, .form-row input { inline-size: 100%; }
 .form-action .btn { inline-size: 100%; }
+/* The mapping row keeps its three controls on one line: the button sits level with the inputs and takes its own width (owner, 2026-12-26). */
+.form-row { align-items: end; }
+.form-row > .form-action { margin-block-start: 0; justify-self: start; }
+.form-row > .form-action .btn { inline-size: auto; padding-inline: var(--sp-5); }
 .map-kind { display: grid; gap: 2px; min-inline-size: 0; } .map-kind > :not(strong) { color: var(--muted); font-size: .85rem; }
 .name-cell { display: flex; align-items: center; gap: var(--sp-2); min-inline-size: 0; } .name-cell input { flex: 1 1 auto; min-inline-size: 8rem; }
 td.notes { min-inline-size: 8rem; }

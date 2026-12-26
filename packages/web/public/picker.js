@@ -169,7 +169,7 @@
     const input = el('input', { type: 'text', class: 'rp-search', id: `${id}-in`, role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': `${id}-list`, autocomplete: 'off', maxlength: 60, placeholder: t('rp_search') });
     const list = el('ul', { id: `${id}-list`, role: 'listbox', class: 'picker-list', hidden: true, 'aria-label': opts.label || t('rp_placeholder') });
     const chip = el('div', { class: 'picker-selected role-chip' });
-    const root = el('div', { class: 'picker rolepick' }, chip, el('div', { class: 'picker-box' }, input, list));
+    const root = el('div', { class: 'picker rolepick' }, el('div', { class: 'picker-box' }, chip, input, list));   // the chosen role is drawn inside the field (owner, 2026-12-26)
     const visible = () => { const n = norm(q).trim(); return roles.filter((r) => !n || norm(r.name).includes(n)); };
     function paintChip() {
       chip.replaceChildren(); const r = byId(value);
@@ -188,11 +188,11 @@
       }) : [el('li', { class: 'picker-opt empty', role: 'presentation', text: t('rp_none') })]));
       if (active >= 0) input.setAttribute('aria-activedescendant', `${id}-o${active}`); else input.removeAttribute('aria-activedescendant');
     }
-    function set(v, notify) { value = v || ''; q = ''; input.value = ''; paintChip(); paintList(); if (notify) root.dispatchEvent(new Event('change', { bubbles: true })); }
-    input.addEventListener('input', () => { q = input.value; open = true; active = -1; paintList(); });
-    input.addEventListener('focus', () => { open = true; paintList(); });
-    input.addEventListener('click', () => { open = true; paintList(); });
-    input.addEventListener('blur', () => { open = false; paintList(); });
+    function set(v, notify) { value = v || ''; q = ''; input.value = ''; root.classList.toggle('has-value', !!value); root.classList.remove('searching'); paintChip(); paintList(); if (notify) root.dispatchEvent(new Event('change', { bubbles: true })); }
+    input.addEventListener('input', () => { q = input.value; open = true; active = -1; root.classList.add('searching'); paintList(); });
+    input.addEventListener('focus', () => { open = true; root.classList.add('searching'); paintList(); });
+    input.addEventListener('click', () => { open = true; root.classList.add('searching'); paintList(); });
+    input.addEventListener('blur', () => { open = false; q = ''; input.value = ''; root.classList.remove('searching'); paintList(); });   // an abandoned search leaves the chosen role showing again
     input.addEventListener('keydown', (e) => {
       const items = visible(); const n = items.length;
       if (e.key === 'ArrowDown') { e.preventDefault(); open = true; if (n) active = (active + 1) % n; paintList(); }
