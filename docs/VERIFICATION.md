@@ -32,7 +32,7 @@
 | Two members racing for one game account: exactly one wins; double-click cannot create two links | row locks + unique indexes (tested on PostgreSQL 16) |
 | A **proven** link is never displaced by a server administrator or another ticket | `createAttempt`, `completeVerification`, `forceLink` |
 | An **unproven** link (legacy self-claim, staff approval, forced link) **is** replaced when the real owner proves ownership; its roles are removed; audited | `completeVerification` |
-| Unlinking: members `/unlink` themselves (all servers). A server admin's `/admin unlink` only ends the link **in that server**. Lost-account recovery of a proven link is an **operator** action (`scripts/recover-link.ts`, reason mandatory, audited) because it affects every server | `unlinkGlobalSelf`, `recoverGlobalLink` |
+| Unlinking: members `/unlink` themselves (all servers). A server admin's `/admin unlink` ends the link **in that server** and also releases the **proven** global link for that player (owner's decision, 2026-12-23), so the game account can be linked again from a new Discord account; links in other servers are untouched and the release is audited as `link.global_released`. Lost-account recovery of a proven link is an **operator** action (`scripts/recover-link.ts`, reason mandatory, audited) because it affects every server | `unlinkGlobalSelf`, `unlinkWithRoles`, `recoverGlobalLink` |
 | Every step is audited: `verification.opened / verified / expired / locked / cancelled / api_incomplete / panel_posted`, `link.global_materialized`, `link.displaced_by_verification`, `link.recovered` | `audit_events` |
 
 ## Migration 0009 (forward-only, runs automatically at start)

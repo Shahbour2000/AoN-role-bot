@@ -135,7 +135,7 @@ export interface UnlinkedLink { discordUserId: string; playerId: string; status:
  * (`managedRoleIds`), so the caller can take them off the member. A failure of any kind elsewhere NEVER reaches this function:
  * links are only ever removed by an explicit unlink / replace action.
  */
-export async function unlinkWithRoles(db: Db, a: { guildId: string; actorId: string; discordUserId: string; action?: string }): Promise<UnlinkedLink[]> {
+export async function unlinkWithRoles(db: Db, a: { guildId: string; actorId: string; discordUserId: string; action?: string; releaseProvenGlobal?: boolean }): Promise<UnlinkedLink[]> {
   return db.tx(async (t) => {
     // Read the roles BEFORE clearing them (RETURNING would otherwise hand back the already-cleared value).
     const { rows } = await t.query<{ player_id: string; status: string; managed_role_ids: string[] }>(
@@ -143,6 +143,18 @@ export async function unlinkWithRoles(db: Db, a: { guildId: string; actorId: str
        UPDATE account_links l SET status='unlinked', reviewed_by=$3, reviewed_at=now(), managed_role_ids='{}' FROM target WHERE l.guild_id=$1 AND l.id = target.id
        RETURNING l.player_id, target.status AS status, target.managed_role_ids AS managed_role_ids`, [a.guildId, a.discordUserId, a.actorId]);
     for (const r of rows) await audit(t, { guildId: a.guildId, actor: a.actorId, action: a.action ?? 'link.unlinked', target: r.player_id, details: { discordUserId: a.discordUserId } });
+    // Owner's decision of 2026-12-23: an administrator's unlink also releases the PROVEN global link for that player, so the game
+    // account can be linked again from a new Discord account. Only the proof is released (an unproven link is replaced by the real
+    // owner proving it), and links in other servers are deliberately left alone.
+    if (a.releaseProvenGlobal) {
+      for (const playerId of [...new Set(rows.map((r) => r.player_id))]) {
+        const g = (await t.query<{ discord_user_id: string; method: string }>(
+          `UPDATE global_links SET status='unlinked', unlinked_at=now(), unlinked_by=$2, unlink_reason=$3
+           WHERE status='active' AND player_id=$1 AND method='company_verified' RETURNING discord_user_id, method`,
+          [playerId, a.actorId, 'released by an administrator unlink'])).rows[0];
+        if (g) await audit(t, { guildId: a.guildId, actor: a.actorId, action: 'link.global_released', target: playerId, details: { discordUserId: g.discord_user_id, method: g.method, withAdminUnlink: true } });
+      }
+    }
     return rows.map((r) => ({ discordUserId: a.discordUserId, playerId: r.player_id, status: r.status, managedRoleIds: r.managed_role_ids }));
   });
 }

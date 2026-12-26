@@ -66,6 +66,26 @@ describe('direct linking (name-only, ownership not proven)', () => {
     expect(r).toMatchObject({ playerId: 'p1', managedRoleIds: ['111111', '222222'] });
     expect(await unlinkWithRoles(db, { guildId: 'A', actorId: 'mod', discordUserId: 'u1' })).toEqual([]);
   });
+  // Owner's decision of 2026-12-23: an admin unlink frees the game account for a new Discord account.
+  const prove = (u: string, p: string) => db.query(`UPDATE global_links SET method='company_verified', verified_in_guild='A' WHERE discord_user_id=$1 AND player_id=$2`, [u, p]);
+  const globalRow = async (u: string) => (await db.query<{ status: string; unlinked_by: string | null; unlink_reason: string | null }>('SELECT status, unlinked_by, unlink_reason FROM global_links WHERE discord_user_id=$1', [u])).rows[0]!;
+  it('an administrator unlink releases the proven global link and audits who did it', async () => {
+    await direct('A', 'u1', 'p1'); await prove('u1', 'p1');
+    const [r] = await unlinkWithRoles(db, { guildId: 'A', actorId: 'mod', discordUserId: 'u1', releaseProvenGlobal: true });
+    expect(r).toMatchObject({ playerId: 'p1' });
+    expect(await globalRow('u1')).toMatchObject({ status: 'unlinked', unlinked_by: 'mod' });
+    expect(await auditActions()).toEqual(expect.arrayContaining(['link.unlinked', 'link.global_released']));
+    // the account is free again: the same player can be claimed from a different Discord account
+    expect((await direct('B', 'u2', 'p1')).ok).toBe(true);
+  });
+  it('a plain unlink keeps the proof, and an unproven global link is never released by an admin unlink', async () => {
+    await direct('A', 'u1', 'p1'); await prove('u1', 'p1');
+    await unlinkWithRoles(db, { guildId: 'A', actorId: 'mod', discordUserId: 'u1' });
+    expect(await globalRow('u1')).toMatchObject({ status: 'active' });                       // no flag: the server link only
+    await direct('A', 'u2', 'p2');                                                          // an unproven (self-claimed) identity
+    await unlinkWithRoles(db, { guildId: 'A', actorId: 'mod', discordUserId: 'u2', releaseProvenGlobal: true });
+    expect(await globalRow('u2')).toMatchObject({ status: 'active' });                       // only a proof is released
+  });
 });
 
 describe('a Discord role is either a military-rank role or a mapped role, never both', () => {

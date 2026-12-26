@@ -1,5 +1,20 @@
 # Changelog
 
+## Admin unlink also releases the proven global link
+
+No migration. `packages/db/src/links-repo.ts`, its two callers, `docs/VERIFICATION.md`.
+
+The owner's decision of 2026-12-23: when an administrator unlinks a player in a server, the **proven** (`company_verified`) global link for that player is released with it, so the game account is free to be linked again from a new Discord account. Before this, only the server-scoped `account_links` row ended while the global row survived, which is what left JMK unable to relink while the dashboard showed him unlinked.
+
+**Changed**
+- `unlinkWithRoles` takes `releaseProvenGlobal`. When set, it ends the player's active `company_verified` global link in the same transaction (`unlinked_by` = the acting administrator, `unlink_reason` = released by an administrator unlink) and writes a `link.global_released` audit row naming the player, the released Discord id and the method. The existing `link.unlinked` row still names who unlinked.
+- Both administrator paths pass it: the bot's `/admin unlink` and the dashboard's `POST /api/guilds/:id/links/unlink`. A member's own unlink does not (self-service already releases the global link through `unlinkGlobalSelf`).
+- Only a proof is released. An unproven link (self-claim, staff approval, forced link) is left alone: the real owner replaces it by proving ownership, which is already audited.
+- Links in **other** servers are untouched, by the same decision: the scope is the global identity, not a cross-server sweep.
+
+**Tests**
+- `packages/db/test/features.test.ts`: an admin unlink releases the proof, records `unlinked_by` and the audit rows, and the player can then be claimed from a different Discord account; without the flag the proof stays; an unproven global link is never released. With the release disabled the first test fails.
+
 ## Site: the owner's accent decisions, as they apply here
 
 No migration. Static site only (`packages/web/public/`).

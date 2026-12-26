@@ -221,7 +221,7 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
     case 'admin/unlink': {
       if (!(await needAdmin())) return;
       const target = inv.user('user');
-      const removed = target ? await unlinkWithRoles(deps.db, { guildId: inv.guildId, actorId: inv.userId, discordUserId: target }) : [];
+      const removed = target ? await unlinkWithRoles(deps.db, { guildId: inv.guildId, actorId: inv.userId, discordUserId: target, releaseProvenGlobal: true }) : [];
       if (target && removed.length) await removeGrantedRoles(deps, inv.guildId, target, removed.flatMap((r) => r.managedRoleIds));
       return inv.reply({ content: t(lang, removed.length ? 'unlink_done' : 'unlink_none') });
     }
