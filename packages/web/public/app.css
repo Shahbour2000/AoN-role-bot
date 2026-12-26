@@ -522,7 +522,7 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
   .card.stat { padding: var(--sp-3) var(--sp-4); }
   .stat p { font-size: 1.4rem; }
   .page-head h2 { font-size: 1.4rem; }
-  .footer { flex-direction: column; padding-inline: var(--sp-3); }
+  .footer { flex-direction: column; padding-inline: var(--sp-3); align-items: center; text-align: center; gap: var(--sp-2); }
   .l-top, .footer { padding-inline: var(--sp-3); }
   .l-wrap { padding-inline: var(--sp-4); }
   .l-nav { display: none; }
