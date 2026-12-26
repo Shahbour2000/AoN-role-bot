@@ -56,7 +56,8 @@ describe('M4 design system (static)', () => {
     const used = new Set<string>();
     for (const m of js.matchAll(/class:\s*'([^']+)'|class:\s*`([^`]+)`|class="([^"]+)"/g)) for (const c of (m[1] ?? m[2] ?? m[3] ?? '').replace(/\$\{[^}]*\}/g, ' ').split(/\s+/)) if (c) used.add(c);
     const defined = new Set([...css.matchAll(/\.([a-zA-Z][\w-]*)/g)].map((m) => m[1]!));
-    expect([...used].filter((c) => !defined.has(c)).sort()).toEqual([]);
+    // js-* classes are script hooks, not styling: they are deliberately left without a rule
+    expect([...used].filter((c) => !defined.has(c) && !/^js-/.test(c)).sort()).toEqual([]);
   });
   it('respects reduced motion and keeps a visible focus style', () => {
     expect(css).toMatch(/prefers-reduced-motion/); expect(css).toMatch(/:focus-visible/);

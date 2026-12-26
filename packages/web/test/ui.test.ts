@@ -521,9 +521,11 @@ describe('landing page', () => {
     expect([...d.querySelectorAll('[data-i18n]')].every((n) => n.textContent !== n.getAttribute('data-i18n'))).toBe(true);
     (d.getElementById('lang-toggle') as HTMLElement).click(); expect(d.documentElement.dir).toBe('rtl');
   });
-  it('signed-in visitors get "dashboard" on the header button; a failed login shows the localized error', async () => {
+  it('signed-in visitors get the account pill instead of the sign-in button; a failed login shows the localized error', async () => {
     const w = await openLanding({ query: '?error=login_failed' }, true); const d = w.document;
-    await waitFor(() => d.getElementById('login-btn')!.getAttribute('href') === '/app', 'signed in'); expect(d.getElementById('login-error')!.hidden).toBe(false);
+    await waitFor(() => (d.getElementById('user-pill') as HTMLElement).hidden === false, 'signed in');
+    expect((d.getElementById('login-btn') as HTMLElement).hidden).toBe(true);
+    expect(d.getElementById('login-error')!.hidden).toBe(false);
   });
   it('does not advertise unbuilt features or alliances', () => {
     const all = read('landing.html') + read('i18n.js').match(/(?:f\d_[td]|lt_\w+|faq\d_\w|safe_\d|feat_\w+|hero_\w+|chip_\d|cta_\w+): '[^']*'/g)!.join(' ');
@@ -544,7 +546,7 @@ describe('mandatory developer credit', () => {
   it('stays visible and English after a language switch in the dashboard', async () => {
     const { c, l } = await setup(); const p = await openApp(c, l); await waitFor(() => p.$$('.card').length >= 3, 'cards');
     click(p, p.$('#lang-toggle')); await waitFor(() => p.doc.documentElement.dir === 'ltr', 'ltr');
-    const credits = p.$$('.credit').map((n) => n.textContent); expect(credits.length).toBeGreaterThanOrEqual(2); expect(new Set(credits)).toEqual(new Set(['Developed by AbuDujana']));
+    const credits = p.$$('.credit').map((n) => n.textContent); expect(credits.length).toBeGreaterThanOrEqual(1); expect(new Set(credits)).toEqual(new Set(['Developed by AbuDujana']));   // one credit now, in the footer
   });
 });
 
