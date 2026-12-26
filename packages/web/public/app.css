@@ -321,6 +321,7 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 .credit a { color: var(--brand-text); }
 .credit a:hover, .credit a:focus-visible { color: #ede9fe; }
 .scrim { display: none; }
+.drawer-head { display: none; }
 .icon.flip-end { transform: scaleX(-1); }
 :root[dir="rtl"] .icon.flip-end { transform: none; }
 
@@ -494,7 +495,10 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
   .sidebar { position: fixed; inset-block: 0; inset-inline-start: 0; inline-size: min(86vw, 320px); transform: translateX(-105%); transition: transform .24s var(--ease), visibility 0s linear .24s; visibility: hidden; box-shadow: 20px 0 60px -20px rgb(0 0 0 / .8); padding-block-end: max(var(--sp-4), env(safe-area-inset-bottom)); }
   :root[dir="rtl"] .sidebar { transform: translateX(105%); box-shadow: -20px 0 60px -20px rgb(0 0 0 / .8); }
   .sidebar.open, :root[dir="rtl"] .sidebar.open { transform: none; visibility: visible; transition: transform .24s var(--ease), visibility 0s; }
-  .scrim.show { display: block; position: fixed; inset: 0; background: rgb(4 5 12 / .66); z-index: 35; }
+  .scrim.show { display: block; position: fixed; inset: 0; background: rgb(4 5 12 / .84); z-index: 35; }
+  /* The drawer's own close button: on a phone the toggle sits behind the drawer once it is open (owner's review, item 7). */
+  .drawer-head { display: flex; justify-content: flex-end; padding: var(--sp-2) var(--sp-2) 0; }
+  .drawer-close { display: inline-flex; }
   .menu-toggle { display: inline-flex; }
   .topbar { padding-inline: var(--sp-3); }
   .content { padding: var(--sp-4) var(--sp-4) var(--sp-6); }
@@ -525,6 +529,11 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
   .stat p { font-size: 1.4rem; }
   .page-head h2 { font-size: 1.4rem; }
   .footer { flex-direction: column; padding-inline: var(--sp-3); align-items: center; text-align: center; gap: var(--sp-2); }
+  /* A phone drawer takes the whole width: a 320px strip left the page readable beside it (owner's review, item 7). */
+  .sidebar { inline-size: 100vw; max-inline-size: 100vw; }
+  .topbar { gap: var(--sp-2); }
+  .topbar .btn { padding-inline: .55rem; }
+  #lang-toggle { font-size: .82rem; }
   .l-top, .footer { padding-inline: var(--sp-3); }
   .l-wrap { padding-inline: var(--sp-4); }
   .l-nav { display: none; }

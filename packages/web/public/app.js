@@ -1611,6 +1611,7 @@
     const side = document.getElementById('sidebar'); const scrim = document.getElementById('scrim'); const mt = document.getElementById('menu-toggle');
     mt.addEventListener('click', () => { const open = !side.classList.contains('open'); side.classList.toggle('open', open); scrim.classList.toggle('show', open); mt.setAttribute('aria-expanded', String(open)); mt.setAttribute('aria-label', t(open ? 'menu_close' : 'menu_open')); });
     scrim.addEventListener('click', closeDrawer);
+    document.getElementById('drawer-close')?.addEventListener('click', closeDrawer);
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeDrawer(); document.querySelectorAll('.switcher .menu:not([hidden])').forEach((m) => { m.hidden = true; m.previousElementSibling?.setAttribute('aria-expanded', 'false'); }); } });
     document.addEventListener('click', (e) => { if (!e.target.closest?.('.switcher')) document.querySelectorAll('.switcher .menu:not([hidden])').forEach((m) => { m.hidden = true; m.previousElementSibling?.setAttribute('aria-expanded', 'false'); }); });
     route();
