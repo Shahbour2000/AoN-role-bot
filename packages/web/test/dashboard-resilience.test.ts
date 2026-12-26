@@ -154,3 +154,38 @@ describe('verification page', () => {
     await settle(() => !!root.querySelector('#retry')); expect(root.querySelector('#retry')).not.toBeNull(); expect(root.querySelector('.skeleton')).toBeNull();
   });
 });
+
+/**
+ * The dashboard's "Discord unavailable" banner used to be one generic sentence, so a rate limit, the bot leaving the server and a
+ * network failure looked identical and the cause could never be confirmed from the page. The server already classifies the failure
+ * (`reason`), and the dictionaries already carry one sentence per reason; these tests pin that the pages SHOW it.
+ */
+describe('a Discord failure says why', () => {
+  const GID = '123456789012345678';
+  const RATE_AR = '\u062f\u064a\u0633\u0643\u0648\u0631\u062f \u064a\u062d\u062f\u0651 \u0627\u0644\u0637\u0644\u0628\u0627\u062a \u062d\u0627\u0644\u064a\u0627\u064b. \u0627\u0646\u062a\u0638\u0631 \u0628\u0636\u0639 \u062b\u0648\u0627\u0646\u064d \u062b\u0645 \u062d\u0627\u0648\u0644 \u0645\u062c\u062f\u062f\u0627\u064b.';
+  const GENERIC_AR = '\u062f\u064a\u0633\u0643\u0648\u0631\u062f \u063a\u064a\u0631 \u0645\u062a\u0627\u062d \u0627\u0644\u0622\u0646.';
+  const badReason = (reason: string) => ({ ok: false, status: 503, json: async () => ({ error: 'discord_unavailable', reason }) });
+  const shell = (u: string, extra: (u: string) => unknown) => {
+    if (u.startsWith('/api/session')) return ok(SESSION);
+    if (u.startsWith('/api/guilds') && !u.includes('/api/guilds/')) return ok({ guilds: [{ id: GID, name: 'G', icon: null, installed: true }] });
+    return extra(u);
+  };
+  it('trusted-administrator roles page: a rate-limited Discord read names the rate limit, not a generic outage', async () => {
+    const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/roles') ? badReason('rate_limited') : x.endsWith('/admin-roles') ? ok({ roles: [], canManage: true, max: 5 }) : ok({}));
+    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/admins` });
+    await settle(() => !!root.querySelector('.notice'));
+    expect(root.textContent).toContain(RATE_AR); expect(root.textContent).not.toContain(GENERIC_AR);
+  });
+  it('proxy roles page: the same failure shows the same specific sentence', async () => {
+    const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/roles') ? badReason('rate_limited') : x.endsWith('/proxy-countries') ? ok({ enabled: true, proxies: [] }) : x.endsWith('/identity-roles') ? ok({ roles: {} }) : x.includes('/entity-roles') ? ok({ roles: [], legacy: [], canEdit: true }) : ok({}));
+    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/proxy` });
+    await settle(() => !!root.querySelector('.notice'));
+    expect(root.textContent).toContain(RATE_AR); expect(root.textContent).not.toContain(GENERIC_AR);
+  });
+  it('an unknown reason still falls back to the generic sentence (never a raw key or a blank)', async () => {
+    const f: Fetch = async (u) => shell(u, (x) => x.endsWith('/roles') ? badReason('something_new') : x.endsWith('/admin-roles') ? ok({ roles: [], canManage: true, max: 5 }) : ok({}));
+    const { root, settle } = await openApp(f, { hash: `#/g/${GID}/admins` });
+    await settle(() => !!root.querySelector('.notice'));
+    expect(root.textContent).toContain(GENERIC_AR); expect(root.textContent).not.toMatch(/e_discord_unavailable/);
+  });
+});

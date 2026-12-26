@@ -1254,7 +1254,7 @@
   /** Optional Unverified-role removal after a successful verification: toggle + searchable role picker. Off by default. */
   function unverifiedCard(g, cur, rl) {
     const cfg = cur || { enabled: false, roleId: null }; const roles = rl && rl.ok ? (rl.data.roles || []) : null;
-    if (!roles) return el('div', { class: 'card', id: 'uv-card' }, el('h3', { text: t('uv_title') }), el('p', { class: 'err', text: t('e_discord_unavailable') }));
+    if (!roles) return el('div', { class: 'card', id: 'uv-card' }, el('h3', { text: t('uv_title') }), el('p', { class: 'err', text: errText(rl) }));
     const on = el('input', { type: 'checkbox', id: 'uv-enabled', ...(cfg.enabled ? { checked: true } : {}) });
     const pick = roleSelect(roles, cfg.roleId || '', true, new Set(), t('uv_role'));
     const warn = el('p', { class: 'muted', id: 'uv-warn' });
@@ -1489,7 +1489,7 @@
         legacyBox, down, el('div', { class: 'proxy-list' }, rows.length ? rows : [el('p', { class: 'muted', id: `em-none-${type}`, text: t('em_none') })]),
         el('div', { class: 'proxy-add' }, pick.el, el('div', { class: 'field' }, el('label', { text: t('em_role') }), addRole), addBtn));
     };
-    return [!rl.ok ? el('div', { class: 'notice', text: t('e_discord_unavailable') }) : null, proxyCard, entityCard('party'), entityCard('unit'), idCard];
+    return [!rl.ok ? el('div', { class: 'notice', text: errText(rl) }) : null, proxyCard, entityCard('party'), entityCard('unit'), idCard];
   }
 
   // ---------------------------------------------------------------- trusted bot administrators
@@ -1512,7 +1512,7 @@
       add.addEventListener('click', async () => { if (!pick.value) { toast(t('px_pick_both'), true); return; } add.disabled = true; const x = await api('POST', `/api/guilds/${g}/admin-roles`, { roleId: pick.value }); add.disabled = false; if (x.ok) { toast(t('ad_added')); route(); } else toast(errText(x), true); });
       addCard = el('div', { class: 'card', id: 'ad-addcard' }, el('div', { class: 'proxy-add' }, el('div', { class: 'field' }, el('label', { text: t('ad_add') }), pick), el('span', { class: 'muted', text: t('ad_max', { n: d.max }) }), add));
     }
-    return [!rl.ok ? el('div', { class: 'notice', text: t('e_discord_unavailable') }) : null, intro, listCard, addCard];
+    return [!rl.ok ? el('div', { class: 'notice', text: errText(rl) }) : null, intro, listCard, addCard];
   }
 
   // ---------------------------------------------------------------- diagnostics
