@@ -30,4 +30,18 @@ describe('the contact button opens a card instead of a dead profile link', () =>
     }
     expect(i18n).toContain("'@abudujana15'");
   });
+
+  it('the footer carries only the credit, privacy and terms, and has room for a fourth link', () => {
+    for (const page of ['landing.html', 'app.html']) {
+      const html = read(page);
+      const footer = /<footer class="footer">([\s\S]*?)<\/footer>/.exec(html)?.[1] ?? '';
+      expect(footer).toContain('Developed by');
+      expect(footer).toContain('href="/privacy"');
+      expect(footer).toContain('href="/terms"');
+      expect(footer).toContain('<nav class="footer-links"');
+      expect(footer).not.toContain('js-contact');
+      expect(footer).not.toContain('footer_note');
+      expect(footer).not.toContain('Reads game data');
+    }
+  });
 });

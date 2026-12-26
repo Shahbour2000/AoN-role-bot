@@ -622,6 +622,11 @@ button.contact-btn, button.contact-link { cursor: pointer; font: inherit; }
 button.contact-link { background: none; border: 0; padding: 0; }
 @media (max-width: 600px) { .popover { inline-size: min(94vw, 340px); } }
 
+.footer .footer-links { display: inline-flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap; }
+.footer .footer-links a { color: var(--muted); text-decoration: none; }
+.footer .footer-links a:hover, .footer .footer-links a:focus-visible { color: var(--text); text-decoration: underline; }
+.footer .credit a { color: var(--brand-text); text-decoration: none; }
+.footer .credit a:hover, .footer .credit a:focus-visible { text-decoration: underline; }
 .footer .contact-link { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); text-decoration: none; }
 .footer .contact-link:hover, .footer .contact-link:focus-visible { color: var(--text); }
 .footer .contact-link .ico { display: inline-flex; }
