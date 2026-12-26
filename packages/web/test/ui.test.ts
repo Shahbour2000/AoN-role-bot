@@ -532,8 +532,12 @@ describe('landing page', () => {
 });
 
 describe('mandatory developer credit', () => {
-  it('is the exact English text "Developed by AbuDujana" in both pages (static HTML, so it survives without JS) and in both dictionaries', () => {
-    for (const f of ['app.html', 'landing.html']) expect(read(f), f).toContain('Developed by AbuDujana');
+  it('keeps the English developer credit visible in the static pages and both dictionaries, with the profile link in every site footer', () => {
+    const profile = 'https://app.ageofnations.world/player/usr_r9s8exrd8arivqrq';
+    for (const f of ['app.html', 'landing.html', 'terms.html', 'privacy.html']) {
+      expect(read(f), f).toContain('Developed by <a');
+      expect(read(f), f).toContain(`href="${profile}" target="_blank" rel="noopener noreferrer">AbuDujana</a>`);
+    }
     const w = { I18N: undefined as unknown } as { I18N: Record<'ar' | 'en', Record<string, string>> }; new Function('window', read('i18n.js'))(w);
     expect(w.I18N.ar['credit']).toBe('Developed by AbuDujana'); expect(w.I18N.en['credit']).toBe('Developed by AbuDujana');
   });
