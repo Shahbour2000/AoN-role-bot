@@ -316,6 +316,8 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 #tab-content > h2 { font-size: 1.2rem; margin-block-end: var(--sp-3); }
 .footer { padding: var(--sp-4) var(--sp-6); border-block-start: 1px solid var(--line); color: var(--faint); font-size: .8rem; display: flex; gap: var(--sp-3); flex-wrap: wrap; justify-content: space-between; }
 .credit { direction: ltr; unicode-bidi: isolate; }
+.credit a { color: var(--brand-text); }
+.credit a:hover, .credit a:focus-visible { color: #ede9fe; }
 .scrim { display: none; }
 .icon.flip-end { transform: scaleX(-1); }
 :root[dir="rtl"] .icon.flip-end { transform: none; }
