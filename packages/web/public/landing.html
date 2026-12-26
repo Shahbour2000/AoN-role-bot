@@ -17,7 +17,7 @@
     <nav class="l-nav" aria-label="AoN Role Bot"><a class="btn ghost" href="#feat-h" data-i18n="feat_h"></a><a class="btn ghost" href="#how-h" data-i18n="how_t"></a><a class="btn ghost" href="#faq-h" data-i18n="faq_h"></a></nav>
     <span class="grow"></span>
     <div class="top-actions">
-      <a class="btn contact-btn" href="https://discord.com/users/1528418313527492658" target="_blank" rel="noopener" data-i18n-aria="contact_dev" data-i18n-title="contact_dev"><span class="ico" data-icon="discord" data-icon-fill aria-hidden="true"></span><span class="lbl" data-i18n="contact_dev"></span><span class="lbl-short" data-i18n="contact_short"></span></a>
+      <button class="btn contact-btn js-contact" type="button" aria-haspopup="dialog" aria-controls="contact-pop" data-i18n-aria="contact_dev" data-i18n-title="contact_dev"><span class="ico" data-icon="discord" data-icon-fill aria-hidden="true"></span><span class="lbl" data-i18n="contact_dev"></span><span class="lbl-short" data-i18n="contact_short"></span></button>
       <button class="btn" id="lang-toggle" type="button"></button>
       <a class="btn" id="open-dashboard" href="/app" data-i18n="open_dashboard"></a>
       <a class="btn primary" id="login-btn" href="/auth/login"><span class="lbl" data-i18n="login"></span><span class="lbl-short" data-i18n="login_short"></span></a>
@@ -84,9 +84,18 @@
       <div class="cta"><a class="btn primary lg" id="add-bot-2" href="/auth/login" data-i18n="add_bot"></a><a class="btn lg" href="/app" data-i18n="open_dashboard"></a></div>
     </section>
   </main>
-  <footer class="footer"><span class="credit">Developed by <a href="https://app.ageofnations.world/player/usr_r9s8exrd8arivqrq" target="_blank" rel="noopener noreferrer">AbuDujana</a></span><a class="contact-link" href="https://discord.com/users/1528418313527492658" target="_blank" rel="noopener" data-i18n-aria="contact_dev" data-i18n-title="contact_dev"><span class="ico" data-icon="discord" data-icon-fill aria-hidden="true"></span><span data-i18n="contact_dev"></span></a><span data-i18n="footer_note"></span><a href="/terms" data-i18n="legal_terms"></a><a href="/privacy" data-i18n="legal_privacy"></a></footer>
+  <footer class="footer"><span class="credit">Developed by <a href="https://app.ageofnations.world/player/usr_r9s8exrd8arivqrq" target="_blank" rel="noopener noreferrer">AbuDujana</a></span><button class="contact-link js-contact" type="button" aria-haspopup="dialog" aria-controls="contact-pop" data-i18n-aria="contact_dev" data-i18n-title="contact_dev"><span class="ico" data-icon="discord" data-icon-fill aria-hidden="true"></span><span data-i18n="contact_dev"></span></button><span data-i18n="footer_note"></span><a href="/terms" data-i18n="legal_terms"></a><a href="/privacy" data-i18n="legal_privacy"></a></footer>
   <noscript><p class="l-wrap">JavaScript is required.</p></noscript>
   <script src="/static/i18n.js"></script><script src="/static/common.js"></script><script src="/static/landing.js"></script>
   <script src="/static/vendor/gsap.min.js" defer></script><script src="/static/vendor/ScrollTrigger.min.js" defer></script><script src="/static/motion.js" defer></script>
+  <div class="popover" id="contact-pop" role="dialog" aria-modal="false" aria-labelledby="contact-pop-title" hidden>
+    <p class="pop-title" id="contact-pop-title" data-i18n="contact_dev"></p>
+    <p class="pop-handle" dir="ltr"><span data-i18n="contact_handle"></span></p>
+    <div class="pop-row">
+      <button class="btn" id="contact-copy" type="button" data-i18n="contact_copy"></button>
+      <a class="btn primary" id="contact-open" href="https://discord.com/users/1528418313527492658" target="_blank" rel="noopener" data-i18n="contact_open"></a>
+    </div>
+    <p class="pop-hint" data-i18n="contact_hint"></p>
+  </div>
 </body>
 </html>

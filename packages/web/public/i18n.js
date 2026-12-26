@@ -185,6 +185,7 @@ window.I18N = {
     faq5_q: 'هل يعمل على سيرفرات الأحزاب والوحدات العسكرية؟',
     faq5_a: 'نعم. تختار نوع السيرفر (دولة أو حزب أو وحدة عسكرية) فيُفعِّل البوت الوحدات المناسبة ويمكنك تعديلها. الرتب العسكرية اختيارية وتبدأ بـ17 رتبة حسب الضرر، ويمكن تعديلها أو تعطيلها.',
     contact_dev: 'تواصل مع المطور', contact_short: 'تواصل', login_short: 'دخول ديسكورد',
+    contact_handle: '@abudujana15', contact_copy: 'نسخ', contact_copied: 'اتنسخ', contact_open: 'افتح ديسكورد', contact_hint: 'ابعتلنا رسالة على ديسكورد لو في مشكلة أو عطل.',
     cta_h: 'جاهز للبدء؟', cta_lead: 'أضف البوت ثم افتح لوحة التحكم.', credit: 'Developed by AbuDujana',
     /* setup, selectors, server types, country reservation (Phase 3) */
     pk_l_country: 'الدولة', pk_l_party: 'الحزب', pk_l_unit: 'الوحدة العسكرية',
@@ -513,6 +514,7 @@ window.I18N = {
     faq5_q: 'Does it work on party and military-unit servers?',
     faq5_a: 'Yes. Pick the server type (country, party or military unit) and the bot enables the matching modules, which you can still edit. Military ranks are optional and start as 17 ranks by damage, editable or switchable off.',
     contact_dev: 'Contact the developer', contact_short: 'Contact', login_short: 'Sign in',
+    contact_handle: '@abudujana15', contact_copy: 'Copy', contact_copied: 'Copied', contact_open: 'Open Discord', contact_hint: 'Message us on Discord if something is wrong or broken.',
     cta_h: 'Ready to start?', cta_lead: 'Add the bot, then open the dashboard.', credit: 'Developed by AbuDujana',
     /* setup, selectors, server types, country reservation (Phase 3) */
     pk_l_country: 'Country', pk_l_party: 'Party', pk_l_unit: 'Military unit',
