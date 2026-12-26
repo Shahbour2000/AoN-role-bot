@@ -1,0 +1,64 @@
+/*
+ * Legal pages (Terms of Service, Privacy Policy) — one stylesheet for both bots.
+ * Every colour, font, radius and spacing value comes from the site's own tokens in app.css, so each site keeps its identity
+ * (AoN: violet action colour on near-black; WarEra: red action colour on charcoal). Nothing here is hard-coded to a brand.
+ * Rules: logical properties only, no inline styles (the production CSP allows style-src 'self'), no remote assets.
+ */
+
+.legal { max-inline-size: 62rem; }
+.legal-hero { padding-block: var(--sp-6) var(--sp-5); }
+.legal-hero h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); margin-block: var(--sp-2) var(--sp-2); }
+.legal-meta { color: var(--muted); font-size: .88rem; display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; align-items: baseline; margin-block: 0; }
+.legal-meta > span { display: inline-flex; gap: .4rem; align-items: baseline; }
+.legal-meta .sep { color: var(--faint); }
+
+/* in-page contents */
+.legal-toc { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-block: var(--sp-4) 0; }
+.legal-toc a { font-size: .85rem; padding: .18rem .7rem; border: 1px solid var(--line-2); border-radius: 999px; text-decoration: none; color: var(--muted); background: rgb(255 255 255 / .02); }
+.legal-toc a:hover, .legal-toc a:focus-visible { color: var(--text); border-color: var(--brand-line); }
+
+/* body sections */
+.legal section { padding-block: var(--sp-5); border-block-start: 1px solid var(--line); }
+.legal section > h2 { font-size: clamp(1.15rem, 2.2vw, 1.4rem); margin-block-end: var(--sp-2); scroll-margin-block-start: 5rem; }
+.legal section > h3 { font-size: 1rem; margin-block: var(--sp-4) var(--sp-1); color: var(--text); }
+.legal p { max-inline-size: 74ch; }
+.legal ul, .legal ol { padding-inline-start: 1.25rem; margin-block: var(--sp-2); }
+.legal li { margin-block: .35rem; max-inline-size: 72ch; }
+.legal li::marker { color: var(--faint); }
+.legal li > ul { margin-block: .3rem; }
+.legal strong { color: var(--text); font-weight: 600; }
+.legal .contact { unicode-bidi: isolate; font-weight: 600; }
+
+/* the one highlighted box: the plain-language summary at the top */
+.legal-summary { border-color: var(--brand-line); background: linear-gradient(180deg, var(--brand-soft), transparent 70%), var(--panel); }
+.legal-summary > h2 { font-size: 1.02rem; margin-block-end: var(--sp-2); }
+.legal-summary ul { margin-block: 0; }
+
+/* a quiet note inside a section */
+.legal .note { border-inline-start: 3px solid var(--brand); padding-inline-start: var(--sp-3); color: var(--muted); }
+
+/* header: the site's own .l-top / .l-nav, with the current page marked */
+.l-nav a[aria-current="page"] { color: var(--brand-text); border-color: var(--brand-line); background: var(--brand-soft); }
+.l-tabs a[aria-current="page"] { color: var(--brand-text); }
+
+/* footer: the site's .footer plus the legal links */
+.legal-links { display: inline-flex; flex-wrap: wrap; gap: var(--sp-3); align-items: baseline; }
+.legal-links a { color: var(--muted); text-decoration: none; }
+.legal-links a:hover, .legal-links a:focus-visible { color: var(--text); text-decoration: underline; }
+
+/* Two language blocks in the same document: Arabic is the default (the site's default language), English shows when the visitor's
+   language is English. The switch is the site's own header toggle; this only mirrors the choice onto <html data-legal>. */
+html:not([data-legal="en"]) .lg-en { display: none !important; }
+html[data-legal="en"] .lg-ar { display: none !important; }
+
+@media (max-width: 720px) {
+  .legal-hero { padding-block: var(--sp-5) var(--sp-4); }
+  .legal-toc { gap: var(--sp-1); }
+  .legal-meta .sep { display: none; }
+}
+
+@media print {
+  .l-top, .footer, .legal-toc { display: none !important; }
+  .legal { max-inline-size: none; }
+  .legal section { break-inside: avoid-page; }
+}

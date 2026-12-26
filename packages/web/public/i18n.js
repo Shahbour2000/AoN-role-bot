@@ -657,3 +657,7 @@ Object.assign(window.I18N.en, { rail_aria: 'Servers' });
 
 Object.assign(window.I18N.ar, { ov_glance: 'نظرة سريعة', ov_manage: 'إدارة السيرفر', ov_open: 'فتح' });
 Object.assign(window.I18N.en, { ov_glance: 'At a glance', ov_manage: 'Manage', ov_open: 'Open' });
+
+/* Legal pages (terms.html / privacy.html) and the footer links to them. */
+Object.assign(window.I18N.ar, { legal_terms: 'شروط الاستخدام', legal_privacy: 'سياسة الخصوصية' });
+Object.assign(window.I18N.en, { legal_terms: 'Terms of Service', legal_privacy: 'Privacy Policy' });

@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07070b">
+  <title>سياسة الخصوصية · AoN Role Bot</title>
+  <meta name="description" content="سياسة خصوصية بوت AoN Role Bot: البيانات التي تُخزَّن، لماذا، مَن يراها، مدة الاحتفاظ، وكيف تُحذف.">
+  <link rel="icon" href="/static/brand/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/brand/favicon-32.png">
+  <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">
+  <link rel="preload" href="/static/fonts/plex-arabic-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/plex-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/legal.css">
+</head>
+<body>
+  <header class="l-top">
+    <a class="brand" href="/"><img src="/static/brand/mark-64.png" srcset="/static/brand/mark-128.png 2x" width="34" height="34" alt=""><span>AoN Role Bot</span></a>
+    <nav class="l-nav" aria-label="AoN Role Bot">
+      <a class="btn ghost" href="/"><span class="lg-ar">الرئيسية</span><span class="lg-en">Home</span></a>
+      <a class="btn ghost" href="/terms"><span class="lg-ar">شروط الاستخدام</span><span class="lg-en">Terms</span></a>
+      <a class="btn ghost" href="/privacy" aria-current="page"><span class="lg-ar">سياسة الخصوصية</span><span class="lg-en">Privacy</span></a>
+    </nav>
+    <span class="grow"></span>
+    <button class="btn" id="lang-toggle" type="button"></button>
+    <a class="btn" href="/app"><span class="lg-ar">لوحة التحكم</span><span class="lg-en">Dashboard</span></a>
+  </header>
+
+  <main class="l-wrap legal">
+    <div class="legal-hero">
+      <h1><span class="lg-ar">سياسة الخصوصية</span><span class="lg-en">Privacy Policy</span></h1>
+      <p class="legal-meta">
+        <span><span class="lg-ar">آخر تحديث: 26 ديسمبر 2026</span><span class="lg-en">Last updated: 26 December 2026</span></span>
+        <span class="sep">·</span>
+        <span><span class="lg-ar">تنطبق على تطبيق ديسكورد «AoN Role Bot» وعلى الموقع aonrolebot.vercel.app</span><span class="lg-en">Applies to the “AoN Role Bot” Discord app and the site aonrolebot.vercel.app</span></span>
+      </p>
+    </div>
+
+    <!-- ============================ العربية (اللغة الافتراضية) ============================ -->
+    <article class="lg-ar">
+      <div class="card legal-summary">
+        <h2>باختصار</h2>
+        <ul>
+          <li>لا نقرأ رسائلك ولا نخزّنها؛ البوت يعمل بلا Intents حساسة.</li>
+          <li>لا نطلب كلمة مرور اللعبة ولا بريدك ولا أي بيانات دفع.</li>
+          <li>نخزّن ما يلزم لتشغيل الربط والرتب: آيدي ديسكورد، حساب اللعبة المربوط، الرتب، وإعدادات السيرفر.</li>
+          <li>جلسة اللوحة محفوظة على الخادم؛ متصفحك يحمل رمزاً عشوائياً فقط، وتنتهي الجلسة بعد 6 ساعات.</li>
+          <li>لطلب نسخة من بياناتك أو حذفها: <span class="contact" dir="ltr">@abudujana15</span> (Discord)</li>
+        </ul>
+      </div>
+
+      <nav class="legal-toc" aria-label="محتويات الصفحة">
+        <a href="#ar-who">من نحن</a><a href="#ar-collect">ما نجمعه</a><a href="#ar-why">لماذا</a><a href="#ar-shown">ما يراه الآخرون</a>
+        <a href="#ar-share">مع مَن نشارك</a><a href="#ar-cookies">الكوكيز</a><a href="#ar-retention">مدة الاحتفاظ</a>
+        <a href="#ar-rights">حقوقك</a><a href="#ar-kids">الأطفال</a><a href="#ar-transfers">نقل البيانات</a>
+        <a href="#ar-changes">التغييرات</a><a href="#ar-contact">التواصل</a>
+      </nav>
+
+      <section id="ar-who">
+        <h2>1. من نحن</h2>
+        <p>«نحن» في هذه السياسة هو مشغّل البوت المذكور في تذييل الموقع (AbuDujana). للتواصل بشأن الخصوصية أو البيانات: <span class="contact" dir="ltr">@abudujana15</span> (Discord)</p>
+        <p>هذه السياسة تشرح ما يخزّنه AoN Role Bot فعلاً، بناءً على ما يفعله الكود، لا على وصف عام.</p>
+      </section>
+
+      <section id="ar-collect">
+        <h2>2. البيانات التي نجمعها</h2>
+
+        <h3>أ) عند تسجيل الدخول إلى لوحة التحكم عبر ديسكورد</h3>
+        <ul>
+          <li>معرّف حسابك في ديسكورد، واسم المستخدم، والاسم الظاهر، والصورة الرمزية.</li>
+          <li>السيرفرات التي أنت عضو فيها وصلاحياتك فيها، وتُقرأ من ديسكورد بصلاحيتَي <code>identify</code> و <code>guilds</code>. ولا تُعرض لك إلا السيرفرات التي تستطيع إدارتها.</li>
+          <li>رمز وصول ديسكورد (OAuth) <strong>مشفّر</strong> بترميز AES-256-GCM، ويُستخدم لغرض واحد: إعادة التحقق من صلاحياتك عند كل طلب. لا يُستخدم لقراءة رسائلك.</li>
+          <li>جلسة على الخادم: بصمة رمز الجلسة (SHA-256)، ورمز حماية من CSRF، ووقت الانتهاء (6 ساعات افتراضياً، ثم تنتهي الجلسة).</li>
+        </ul>
+
+        <h3>ب) عند ربط حساب اللعبة</h3>
+        <ul>
+          <li>معرّف اللاعب الثابت في اللعبة واسم اللاعب.</li>
+          <li>بيانات عامة من اللعبة: الضرر، الدولة، الحزب، الوحدة العسكرية، التحالف، المناصب الحكومية.</li>
+          <li>حالة الربط في كل سيرفر، وتاريخه، وآخر مزامنة، والرتب التي منحها البوت.</li>
+          <li>ربط عام واحد لكل لاعب (حساب ديسكورد واحد ↔ حساب لعبة واحد) يمنع ربط الحساب نفسه بحسابين.</li>
+        </ul>
+
+        <h3>ج) عند التوثيق (إثبات ملكية الحساب)</h3>
+        <ul>
+          <li>رمز تحقق مؤقت، ولا نخزّن الرمز نفسه بل بصمته (SHA-256) فقط.</li>
+          <li>معرّفات المحاولة وحالتها وأوقاتها وعدد مرات التحقق ونتيجتها، والأسماء التي رآها البوت وقت الحدث.</li>
+        </ul>
+
+        <h3>د) إعدادات السيرفر (يكتبها مشرفو السيرفر)</h3>
+        <ul>
+          <li>معرّف السيرفر واسمه، لغة السيرفر، نوع المجتمع، معرّفات الدولة/الحزب/الوحدة/التحالف.</li>
+          <li>ربط الرتب، حدود الرتب العسكرية، سياسة خفض الرتب، القنوات المختارة، إعدادات بطاقة الملف، رتب الإدارة الموثوقة.</li>
+        </ul>
+
+        <h3>هـ) سجلات التشغيل</h3>
+        <ul>
+          <li>سجل تدقيق: من فعل ماذا ومتى (معرّفات ديسكورد، نوع الحدث، الهدف، وقت الحدث).</li>
+          <li>سجل التوثيق: معرّفات الأعضاء واللاعبين، والأسماء التي رآها البوت وقت الحدث، ومعرّفات الرتب، والنتيجة. لا يحمل أي رمز تحقق.</li>
+          <li>سجلات المزامنة: نتيجتها وأعدادها وأخطاؤها.</li>
+        </ul>
+
+        <h3>و) إن استخدم سيرفرك الطلبات أو السفارات</h3>
+        <ul>
+          <li>الطلبات: معرّف مقدّم الطلب، وإجاباته، وقرار المراجعة ومن اتخذه، والقناة.</li>
+          <li>السفارات: معرّف الدولة، ومعرّفات الرتب والقنوات، وتفويض السفراء.</li>
+        </ul>
+
+        <h3>ز) ما لا نجمعه</h3>
+        <ul>
+          <li>لا نقرأ محتوى رسائلك ولا نخزّنه: البوت يعمل بـ Guilds intent فقط.</li>
+          <li>لا نطلب بريدك، ولا رقم هاتفك، ولا كلمة مرور اللعبة، ولا بيانات دفع.</li>
+          <li>لا نستخدم أدوات تحليل ولا إعلانات ولا كوكيز طرف ثالث.</li>
+        </ul>
+        <p class="note">قد يحفظ مزوّد الاستضافة سجلات تقنية (مثل عنوان IP ووقت الاتصال) وفق سياساته، وهي خارجة عن قاعدة بياناتنا.</p>
+      </section>
+
+      <section id="ar-why">
+        <h2>3. لماذا نحتاج هذه البيانات</h2>
+        <ul>
+          <li>لتشغيل الربط ومنح وسحب الرتب، وهو جوهر الخدمة.</li>
+          <li>لإثبات ملكية الحساب ومنع انتحال حساب لاعب آخر.</li>
+          <li>لإظهار لوحة التحكم للمشرفين المخوّلين فقط، ولمنع أي عضو من تغيير إعدادات سيرفر لا يديره.</li>
+          <li>للأمان ومكافحة الإساءة، وللرد على طلبات الدعم والخصوصية.</li>
+        </ul>
+      </section>
+
+      <section id="ar-shown">
+        <h2>4. ما يراه الآخرون</h2>
+        <ul>
+          <li>داخل سيرفرك: مشرفو السيرفر يرون في اللوحة قائمة الأعضاء المرتبطين وأسماء اللاعبين والضرر والرتب.</li>
+          <li>بطاقة الملف التي ينشرها البوت في قناة سيرفرك تعرض لأعضاء السيرفر الحقول التي يفعّلها المشرفون: الدولة، المستوى، الخبرة، الهيبة، الرتبة العسكرية، الضرر (الإجمالي واليوم/الأسبوع/الشهر)، المناصب الحكومية، الحزب، الوحدة، النشاط، العمل، التجارة، الشركات.</li>
+          <li>سجل التوثيق، إن فعّله المشرفون، يُنشر في قناة إدارية يختارونها، ويحمل المعرّفات والنتيجة لا الرمز.</li>
+          <li>لا نبيع بياناتك، ولا نشاركها لأغراض تسويقية، ولا ننشرها خارج سيرفرك.</li>
+        </ul>
+      </section>
+
+      <section id="ar-share">
+        <h2>5. مع مَن نشارك البيانات (مزوّدو الخدمة)</h2>
+        <ul>
+          <li><strong>ديسكورد</strong>: لقراءة حسابك وسيرفراتك ومنح الرتب وإزالتها.</li>
+          <li><strong>واجهة لعبة Age of Nations العامة</strong>: لقراءة بيانات اللاعب العامة، قراءةً فقط.</li>
+          <li><strong>Supabase</strong>: قاعدة البيانات التي نحفظ فيها ما سبق.</li>
+          <li><strong>bot-hosting.net</strong>: يستضيف البوت نفسه (خادم التشغيل).</li>
+          <li><strong>Vercel</strong>: يستضيف الموقع الثابت ولوحة التحكم.</li>
+        </ul>
+        <p>لا نشارك بياناتك مع أي جهة أخرى إلا إذا طُلب منّا ذلك قانوناً، أو لحماية الخدمة من إساءة واضحة.</p>
+      </section>
+
+      <section id="ar-cookies">
+        <h2>6. الكوكيز والتخزين المحلي</h2>
+        <ul>
+          <li><strong>كوكي الجلسة</strong>: ضروري لتسجيل الدخول؛ httpOnly و SameSite=Lax و Secure، وينتهي بانتهاء الجلسة.</li>
+          <li><strong>كوكي مؤقت لحالة تسجيل الدخول (OAuth)</strong>: عمره 10 دقائق، ويُمسح بعد إتمام الدخول.</li>
+          <li><strong>تفضيل اللغة</strong> يُحفظ في <code>localStorage</code> في متصفحك باسم <code>aon_lang</code>، ولا يُرسل إلينا.</li>
+          <li>لا كوكيز إعلانية، ولا أدوات تتبّع، ولا تحليلات طرف ثالث.</li>
+        </ul>
+      </section>
+
+      <section id="ar-retention">
+        <h2>7. مدة الاحتفاظ</h2>
+        <ul>
+          <li>جلسات اللوحة تنتهي تلقائياً بعد 6 ساعات أو عند تسجيل الخروج.</li>
+          <li>ربط الحساب والسجلات وإعدادات السيرفر تبقى ما دام البوت في السيرفر، وبعدها حتى تطلب حذفها.</li>
+          <li>محاولات التوثيق تنتهي صلاحيتها بعد مدة قصيرة، وتبقى نتيجتها في السجل.</li>
+          <li>لا يوجد حذف تلقائي مجدول للسجلات؛ الحذف يتم بطلبك (انظر القسم التالي).</li>
+        </ul>
+      </section>
+
+      <section id="ar-rights">
+        <h2>8. حقوقك</h2>
+        <ul>
+          <li>يمكنك أن تسأل ما نخزّنه عنك، وأن تطلب تصحيحه أو حذفه: <span class="contact" dir="ltr">@abudujana15</span> (Discord)</li>
+          <li>يمكنك فك ربط حسابك بنفسك بأمر <code>/unlink</code>، أو بطلب من مشرفي سيرفرك.</li>
+          <li>إزالة البوت من السيرفر توقف معالجة بيانات ذلك السيرفر؛ واطلب منّا حذف ما خُزِّن عنه إن أردت.</li>
+          <li>عند الحذف نمحو ما نخزّنه عنك، عدا ما يلزم للامتثال القانوني.</li>
+        </ul>
+      </section>
+
+      <section id="ar-kids">
+        <h2>9. الأطفال</h2>
+        <p>الخدمة ليست موجّهة لمن هم دون 13 عاماً، أو دون السن الأدنى للاستخدام الرقمي في بلدهم. إن علمنا أن بيانات طفل جُمعت دون السن المسموح، نحذفها.</p>
+      </section>
+
+      <section id="ar-transfers">
+        <h2>10. نقل البيانات خارج بلدك</h2>
+        <p>قد تُعالج البيانات في بلد آخر عبر مزوّدي الاستضافة المذكورين في القسم 5، وفق سياساتهم.</p>
+      </section>
+
+      <section id="ar-changes">
+        <h2>11. تغييرات هذه السياسة</h2>
+        <p>عند أي تغيير جوهري نحدّث تاريخ «آخر تحديث» أعلى الصفحة وننشر التغيير على الموقع.</p>
+      </section>
+
+      <section id="ar-contact">
+        <h2>12. التواصل</h2>
+        <p>لأي سؤال عن الخصوصية أو طلب يتعلق ببياناتك: <span class="contact" dir="ltr">@abudujana15</span> (Discord)</p>
+        <p>وللاطلاع على قواعد الاستخدام: <a href="/terms">شروط الاستخدام</a>.</p>
+      </section>
+    </article>
+
+    <!-- ============================ English ============================ -->
+    <article class="lg-en">
+      <div class="card legal-summary">
+        <h2>In short</h2>
+        <ul>
+          <li>We do not read or store your messages; the bot runs with no privileged intents.</li>
+          <li>We never ask for your game password, your email address, or any payment details.</li>
+          <li>We store what linking and roles need: your Discord ID, linked game account, roles, and server settings.</li>
+          <li>The dashboard session lives on our server; your browser holds only a random token, and the session ends after 6 hours.</li>
+          <li>To ask for a copy of your data or its deletion: <span class="contact" dir="ltr">@abudujana15</span> (Discord)</li>
+        </ul>
+      </div>
+
+      <nav class="legal-toc" aria-label="On this page">
+        <a href="#en-who">Who we are</a><a href="#en-collect">What we collect</a><a href="#en-why">Why</a><a href="#en-shown">What others see</a>
+        <a href="#en-share">Who we share with</a><a href="#en-cookies">Cookies</a><a href="#en-retention">Retention</a>
+        <a href="#en-rights">Your rights</a><a href="#en-kids">Children</a><a href="#en-transfers">Transfers</a>
+        <a href="#en-changes">Changes</a><a href="#en-contact">Contact</a>
+      </nav>
+
+      <section id="en-who">
+        <h2>1. Who we are</h2>
+        <p>“We” in this policy is the operator of the bot named in the site footer (AbuDujana). For anything about privacy or your data: <span class="contact" dir="ltr">@abudujana15</span> (Discord)</p>
+        <p>This policy describes what AoN Role Bot actually stores, based on what the code does, not on a generic template.</p>
+      </section>
+
+      <section id="en-collect">
+        <h2>2. What we collect</h2>
+
+        <h3>a) When you sign in to the dashboard with Discord</h3>
+        <ul>
+          <li>Your Discord user ID, username, display name and avatar.</li>
+          <li>The servers you are a member of and your permissions in them, read from Discord with the <code>identify</code> and <code>guilds</code> scopes. You are only shown servers you can manage.</li>
+          <li>Your Discord OAuth access token, <strong>encrypted</strong> with AES-256-GCM, used for one purpose: re-checking your permissions on each request. It is not used to read your messages.</li>
+          <li>A server-side session: a SHA-256 hash of the session token, a CSRF token, and an expiry (6 hours by default, after which the session ends).</li>
+        </ul>
+
+        <h3>b) When you link a game account</h3>
+        <ul>
+          <li>The player's stable game ID and player name.</li>
+          <li>Public game data: damage, country, party, military unit, alliance, government offices.</li>
+          <li>Link status in each server, its date, the last sync, and the roles the bot granted.</li>
+          <li>One global link per player (one Discord account ↔ one game account), which prevents the same account being linked twice.</li>
+        </ul>
+
+        <h3>c) When you verify ownership</h3>
+        <ul>
+          <li>A temporary verification code: we store only its SHA-256 hash, never the code.</li>
+          <li>Attempt IDs, status, timestamps, how many checks were made and the result, and the names the bot saw at the time of the event.</li>
+        </ul>
+
+        <h3>d) Server settings (entered by the server's staff)</h3>
+        <ul>
+          <li>The server ID and name, server language, community type, and the country/party/unit/alliance IDs.</li>
+          <li>Role mappings, military-rank thresholds, demotion policy, chosen channels, profile-card settings, and trusted admin roles.</li>
+        </ul>
+
+        <h3>e) Operational logs</h3>
+        <ul>
+          <li>Audit log: who did what and when (Discord IDs, event type, target, timestamp).</li>
+          <li>Verification log: member and player IDs, the names the bot saw at the time, role IDs, and the outcome. It never contains a verification code.</li>
+          <li>Sync records: outcome, counts and errors.</li>
+        </ul>
+
+        <h3>f) If your server uses applications or embassies</h3>
+        <ul>
+          <li>Applications: the applicant's ID, their answers, the decision and who made it, and the channel.</li>
+          <li>Embassies: the country ID, role and channel IDs, and ambassador authorisations.</li>
+        </ul>
+
+        <h3>g) What we do not collect</h3>
+        <ul>
+          <li>We do not read or store your message content: the bot runs with the Guilds intent only.</li>
+          <li>We never ask for your email address, phone number, game password, or payment details.</li>
+          <li>No analytics, no advertising, no third-party cookies.</li>
+        </ul>
+        <p class="note">Our hosting provider may keep technical logs (such as IP address and connection time) under its own policies. Those logs are outside our database.</p>
+      </section>
+
+      <section id="en-why">
+        <h2>3. Why we need it</h2>
+        <ul>
+          <li>To run linking and to grant and remove roles, which is the whole service.</li>
+          <li>To prove account ownership and prevent impersonating another player.</li>
+          <li>To show the dashboard only to authorised staff, and to stop a member changing a server they do not manage.</li>
+          <li>For security, abuse prevention, and answering support and privacy requests.</li>
+        </ul>
+      </section>
+
+      <section id="en-shown">
+        <h2>4. What others see</h2>
+        <ul>
+          <li>Inside your server: its staff see the linked members, player names, damage and roles in the dashboard.</li>
+          <li>The profile card the bot posts in a channel of your server shows the server's members whichever fields the staff enable: country, level, experience, prestige, military rank, damage (all-time and today/week/month), government offices, party, unit, activity, work, trade, companies.</li>
+          <li>The verification log, if staff enable it, is posted in an admin channel they choose and carries IDs and the outcome, not the code.</li>
+          <li>We do not sell your data, do not share it for marketing, and do not publish it outside your server.</li>
+        </ul>
+      </section>
+
+      <section id="en-share">
+        <h2>5. Who we share it with (service providers)</h2>
+        <ul>
+          <li><strong>Discord</strong>: to read your account and servers and to grant and remove roles.</li>
+          <li><strong>The Age of Nations public API</strong>: to read public player data, read-only.</li>
+          <li><strong>Supabase</strong>: the database where the above is stored.</li>
+          <li><strong>bot-hosting.net</strong>: hosts the bot itself.</li>
+          <li><strong>Vercel</strong>: hosts the static site and the dashboard.</li>
+        </ul>
+        <p>We share nothing else with anyone, unless the law requires it or it is needed to protect the service from clear abuse.</p>
+      </section>
+
+      <section id="en-cookies">
+        <h2>6. Cookies and local storage</h2>
+        <ul>
+          <li><strong>Session cookie</strong>: required for sign-in; httpOnly, SameSite=Lax, Secure, and it ends with the session.</li>
+          <li><strong>Short-lived OAuth state cookie</strong>: 10 minutes, cleared once sign-in completes.</li>
+          <li><strong>Language preference</strong> is kept in your browser's <code>localStorage</code> as <code>aon_lang</code> and is never sent to us.</li>
+          <li>No advertising cookies, no trackers, no third-party analytics.</li>
+        </ul>
+      </section>
+
+      <section id="en-retention">
+        <h2>7. How long we keep it</h2>
+        <ul>
+          <li>Dashboard sessions end after 6 hours or when you sign out.</li>
+          <li>Links, logs and server settings stay while the bot is in the server, and afterwards until you ask us to delete them.</li>
+          <li>Verification attempts expire after a short time; their outcome stays in the log.</li>
+          <li>There is no scheduled automatic purge of logs; deletion happens on request (next section).</li>
+        </ul>
+      </section>
+
+      <section id="en-rights">
+        <h2>8. Your rights</h2>
+        <ul>
+          <li>You can ask what we store about you, and ask us to correct or delete it: <span class="contact" dir="ltr">@abudujana15</span> (Discord)</li>
+          <li>You can unlink yourself with <code>/unlink</code>, or ask your server's staff to do it.</li>
+          <li>Removing the bot from a server stops processing that server's data; ask us to delete what was stored about it if you want that too.</li>
+          <li>On deletion we erase what we hold about you, except what the law requires us to keep.</li>
+        </ul>
+      </section>
+
+      <section id="en-kids">
+        <h2>9. Children</h2>
+        <p>The service is not intended for anyone under 13, or under the minimum digital age in their country. If we learn that a child's data was collected below that age, we delete it.</p>
+      </section>
+
+      <section id="en-transfers">
+        <h2>10. Transfers outside your country</h2>
+        <p>Data may be processed in another country by the hosting providers listed in section 5, under their own policies.</p>
+      </section>
+
+      <section id="en-changes">
+        <h2>11. Changes to this policy</h2>
+        <p>When a change is material we update the “Last updated” date at the top of this page and announce the change on the site.</p>
+      </section>
+
+      <section id="en-contact">
+        <h2>12. Contact</h2>
+        <p>For any privacy question or request about your data: <span class="contact" dir="ltr">@abudujana15</span> (Discord)</p>
+        <p>For the rules of use, see the <a href="/terms">Terms of Service</a>.</p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="footer">
+    <span class="credit">Developed by AbuDujana</span>
+    <span><span class="lg-ar">يقرأ بيانات اللعبة للقراءة فقط.</span><span class="lg-en">Reads game data read-only.</span></span>
+    <span class="legal-links">
+      <a href="/terms"><span class="lg-ar">الشروط</span><span class="lg-en">Terms</span></a>
+      <a href="/privacy"><span class="lg-ar">الخصوصية</span><span class="lg-en">Privacy</span></a>
+      <span class="contact" dir="ltr">@abudujana15</span> (Discord)
+    </span>
+  </footer>
+
+  <noscript><p class="l-wrap">JavaScript is required to switch language; the Arabic text above is complete.</p></noscript>
+  <script src="/static/i18n.js"></script><script src="/static/common.js"></script><script src="/static/legal.js"></script>
+</body>
+</html>
