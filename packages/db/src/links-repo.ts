@@ -138,20 +138,28 @@ export interface UnlinkedLink { discordUserId: string; playerId: string; status:
 export async function unlinkWithRoles(db: Db, a: { guildId: string; actorId: string; discordUserId: string; action?: string; releaseProvenGlobal?: boolean }): Promise<UnlinkedLink[]> {
   return db.tx(async (t) => {
     // Read the roles BEFORE clearing them (RETURNING would otherwise hand back the already-cleared value).
-    const { rows } = await t.query<{ player_id: string; status: string; managed_role_ids: string[] }>(
-      `WITH target AS (SELECT id, status, managed_role_ids FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND status IN ('verified','admin_linked','pending') FOR UPDATE)
+    const { rows } = await t.query<{ player_id: string; status: string; method: string; managed_role_ids: string[] }>(
+      `WITH target AS (SELECT id, status, method, managed_role_ids FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND status IN ('verified','admin_linked','pending') FOR UPDATE)
        UPDATE account_links l SET status='unlinked', reviewed_by=$3, reviewed_at=now(), managed_role_ids='{}' FROM target WHERE l.guild_id=$1 AND l.id = target.id
-       RETURNING l.player_id, target.status AS status, target.managed_role_ids AS managed_role_ids`, [a.guildId, a.discordUserId, a.actorId]);
+       RETURNING l.player_id, target.status AS status, target.method AS method, target.managed_role_ids AS managed_role_ids`, [a.guildId, a.discordUserId, a.actorId]);
     for (const r of rows) await audit(t, { guildId: a.guildId, actor: a.actorId, action: a.action ?? 'link.unlinked', target: r.player_id, details: { discordUserId: a.discordUserId } });
-    // Owner's decision of 2026-12-23: an administrator's unlink also releases the PROVEN global link for that player, so the game
-    // account can be linked again from a new Discord account. Only the proof is released (an unproven link is replaced by the real
-    // owner proving it), and links in other servers are deliberately left alone.
+    // Owner's decision of 2026-12-23: an administrator's unlink also releases the PROVEN global link, so the game account can be linked
+    // again from a new Discord account. Two limits keep that from becoming a way to strip someone else's identity (both found in review):
+    //   - the proof must belong to the member being unlinked (not just to the game account), so unlinking an OLD Discord account can never
+    //     release the proof a NEW one holds for the same player;
+    //   - the proof must be reachable from THIS server: it was made here, or the member's own action materialized it here. A forced or
+    //     staff-approved link made in this server therefore never releases a proof made somewhere else.
+    // Links in other servers are deliberately left alone (owner's scope).
     if (a.releaseProvenGlobal) {
-      for (const playerId of [...new Set(rows.map((r) => r.player_id))]) {
+      const byPlayer = new Map<string, boolean>();   // playerId -> this server holds a materialized (member-action) link
+      for (const r of rows) byPlayer.set(r.player_id, (byPlayer.get(r.player_id) ?? false) || r.method === 'global_link');
+      for (const [playerId, materialized] of byPlayer) {
         const g = (await t.query<{ discord_user_id: string; method: string }>(
           `UPDATE global_links SET status='unlinked', unlinked_at=now(), unlinked_by=$2, unlink_reason=$3
-           WHERE status='active' AND player_id=$1 AND method='company_verified' RETURNING discord_user_id, method`,
-          [playerId, a.actorId, 'released by an administrator unlink'])).rows[0];
+           WHERE status='active' AND player_id=$1 AND discord_user_id=$4 AND method='company_verified'
+             AND (verified_in_guild=$5 OR $6::boolean)
+           RETURNING discord_user_id, method`,
+          [playerId, a.actorId, 'released by an administrator unlink', a.discordUserId, a.guildId, materialized])).rows[0];
         if (g) await audit(t, { guildId: a.guildId, actor: a.actorId, action: 'link.global_released', target: playerId, details: { discordUserId: g.discord_user_id, method: g.method, withAdminUnlink: true } });
       }
     }

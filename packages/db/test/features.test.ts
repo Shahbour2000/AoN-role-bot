@@ -78,6 +78,12 @@ describe('direct linking (name-only, ownership not proven)', () => {
     // the account is free again: the same player can be claimed from a different Discord account
     expect((await direct('B', 'u2', 'p1')).ok).toBe(true);
   });
+  it('a forced link in another server never releases a proof made elsewhere', async () => {
+    await direct('A', 'u1', 'p1'); await prove('u1', 'p1');                        // u1 proved p1 in server A
+    await db.query(`INSERT INTO account_links (guild_id, discord_user_id, player_id, player_username, status, method) VALUES ('B','u1','p1','p1','admin_linked','admin_forced')`);
+    await unlinkWithRoles(db, { guildId: 'B', actorId: 'mod-b', discordUserId: 'u1', releaseProvenGlobal: true });
+    expect(await globalRow('u1')).toMatchObject({ status: 'active' });              // B's admin cannot strip a proof made in A
+  });
   it('a plain unlink keeps the proof, and an unproven global link is never released by an admin unlink', async () => {
     await direct('A', 'u1', 'p1'); await prove('u1', 'p1');
     await unlinkWithRoles(db, { guildId: 'A', actorId: 'mod', discordUserId: 'u1' });
