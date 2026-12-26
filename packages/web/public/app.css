@@ -398,6 +398,13 @@ details.adv > summary h3 { margin: 0; font-size: 1.02rem; }
 .rolepick .picker-selected button { pointer-events: auto; }
 .rolepick.searching .picker-selected { display: none; }
 .rolepick .rp-search { padding-inline-end: 2.2rem; }
+/* The chosen role is drawn inside the field, so the field's own fill moves to the box: the input is transparent and the
+   placeholder is hidden while a role is shown, which keeps the role and the search text from ever overlapping
+   (owner, 2026-12-26: the second box under the input is gone). */
+.rolepick .picker-box { background: var(--bg-2); border-radius: var(--r-sm); }
+.rolepick .picker-box .rp-search { background: transparent; }
+.rolepick:not(.searching) .picker-box .rp-search::placeholder { color: transparent; }
+
 .rolepick .picker-name { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
 .rolepick .picker-opt.disabled { opacity: .5; cursor: not-allowed; }
 .rolepick .picker-opt.empty { color: var(--muted); justify-content: center; }
