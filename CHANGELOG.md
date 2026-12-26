@@ -1,5 +1,15 @@
 # Changelog
 
+## Site: the owner's accent decisions, as they apply here
+
+No migration. Static site only (`packages/web/public/`).
+
+The five accent decisions were taken on the WarEra dashboard. On this site only the shared pieces change; the violet identity already carries one accent, so the title bars, the active nav item and the notices keep their current shape.
+
+**Changed**
+- The role field shows the chosen role inside itself and hides its placeholder while a role is shown, so the two can never overlap; the search text returns on focus and the role returns when the search is abandoned. Same component as the WarEra site.
+
+
 ## Site: one page width, the role inside its field, and a mapping row on one line
 
 No migration. Static site only (`packages/web/public/`).
