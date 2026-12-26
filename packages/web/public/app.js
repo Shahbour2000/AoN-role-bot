@@ -193,7 +193,7 @@
     box.hidden = false;
     const draw = () => {
       const cur = (state.guilds || []).find((x) => x.id === g); const url = guildIcon(cur); const bg = url ? el('img', { class: 'srv-banner', src: url, alt: '', referrerpolicy: 'no-referrer' }) : null; if (bg) bg.addEventListener('error', () => bg.remove());
-      const btn = el('button', { class: 'srv-head', type: 'button', 'aria-haspopup': 'true', 'aria-expanded': 'false' }, bg, guildAvatar(cur || { name: guildName(g) }, 'lg'), el('span', { class: 'srv-text' }, el('strong', { class: 'name' }, el('bdi', { text: guildName(g) })), el('small', { text: cur ? t(cur.access === 'trusted' ? 'ad_level_trusted' : 'ad_level_admin') : '' })), icon('chevron'));
+      const btn = el('button', { class: 'srv-head', type: 'button', title: guildName(g), 'aria-haspopup': 'true', 'aria-expanded': 'false' }, bg, guildAvatar(cur || { name: guildName(g) }, 'lg'), el('span', { class: 'srv-text' }, el('strong', { class: 'name' }, el('bdi', { text: guildName(g) })), el('small', { text: cur ? t(cur.access === 'trusted' ? 'ad_level_trusted' : 'ad_level_admin') : '' })), icon('chevron'));
       const menu = el('div', { class: 'menu', hidden: true }, (state.guilds || []).filter((x) => x.installed && x.id !== g).map((x) => el('a', { href: `#/g/${x.id}/${tab}` }, icon('server'), el('span', { class: 'label' }, el('bdi', { text: x.name })))), el('a', { href: '#/' }, icon('back', 'flip'), el('span', { class: 'label', text: t('sw_all') })));
       const toggle = (open) => { menu.hidden = !open; btn.setAttribute('aria-expanded', String(open)); };
       btn.addEventListener('click', () => toggle(menu.hidden));

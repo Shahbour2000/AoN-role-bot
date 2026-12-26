@@ -256,8 +256,10 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 .srv-banner { position: absolute; inset: -20%; inline-size: 140%; block-size: 140%; object-fit: cover; z-index: -2; filter: blur(22px) saturate(1.2); opacity: .5; }
 .srv-head::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgb(11 11 17 / .35), rgb(11 11 17 / .75)); }
 .srv-head .srv-text { flex: 1; min-inline-size: 0; display: flex; flex-direction: column; line-height: 1.35; }
-.srv-head .name { font-size: .96rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.srv-head .name bdi { display: block; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext; text-align: start; }
+.srv-head .name { font-size: .96rem; white-space: normal; }
+/* A server name is the one thing on this button a person must read in full, so it wraps to two lines and the button's title carries the rest (owner's review, item 5). */
+.srv-head .name bdi { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-overflow: clip; white-space: normal; }
+.srv-head .name bdi { unicode-bidi: plaintext; text-align: start; }
 .srv-head .srv-text small { color: var(--muted); font-size: .76rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srv-head > .icon { color: var(--muted); transform: rotate(0); }
 .menu { position: absolute; inset-inline: 0; inset-block-start: calc(100% + 6px); background: var(--panel-3); border: 1px solid var(--line-3); border-radius: var(--r-md); padding: var(--sp-2); z-index: 50; max-block-size: 50dvh; overflow-y: auto; box-shadow: var(--shadow-2); }
