@@ -285,7 +285,13 @@
   const roleNode = (names, id) => nameNodeOf('role', id, names.has(id) ? { state: 'ok', name: names.get(id) } : { state: 'missing' });
   const proxyName = (p) => p.countryName || `${t('nm_unknown_country')} (${p.countryId})`;     // never a bare id
   const channelOptionText = (id) => `${t('nm_deleted_channel')} (${id})`;
-  const actionLabel = (a) => { const k = `au_a_${String(a).replace(/[^a-z_]/g, '_')}`; const v = t(k); return v === k ? String(a) : v; };
+  // An audit action is a dotted key like `sync.scheduled.succeeded`. It gets a label from its own key; when a new action
+  // appears before its label does, the segments are translated one by one so a raw key never reaches the screen (owner's review, item 4).
+  const ACTION_SEG = { sync: 'au_seg_sync', scheduled: 'au_seg_scheduled', all: 'au_seg_all', manual: 'au_seg_manual', me: 'au_seg_me', succeeded: 'au_seg_succeeded', failed: 'au_seg_failed', running: 'au_seg_running', cancelled: 'au_seg_cancelled', ownership_lost: 'au_seg_ownership_lost' };
+  const actionLabel = (a) => {
+    const raw = String(a); const k = `au_a_${raw.replace(/[^a-z_]/g, '_')}`; const v = t(k); if (v !== k) return v;
+    return raw.split('.').map((seg) => { const sk = ACTION_SEG[seg]; if (!sk) return seg; const sv = t(sk); return sv === sk ? seg : sv; }).join(' · ');
+  };
   /** Audit rows: what the `target` is depends on the action (the server says which kind it is). */
   const AUDIT_NAME_KIND = { role: 'role', channel: 'channel', player: 'player', country: 'country', user: 'user' };
 
