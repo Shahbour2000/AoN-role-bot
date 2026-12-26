@@ -646,5 +646,6 @@ button.contact-link { background: none; border: 0; padding: 0; }
   .l-top #open-dashboard { display: none; }
   .contact-btn .lbl, #login-btn .lbl { display: none; }
   .contact-btn .lbl-short, #login-btn .lbl-short { display: inline; }
-  .btn.user-pill .who { max-inline-size: 8ch; }
+  .btn.user-pill .who { display: none; }
+  .btn.user-pill { padding-inline-end: .25rem; }
 }
