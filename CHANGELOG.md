@@ -1,5 +1,23 @@
 # Changelog
 
+## Site: the Age of Nations identity, and a design pass over every page
+
+No migration. Static site only (`packages/web/public/`), plus a session-profile backfill in `packages/web/src/app.ts` and `packages/db/src/sessions-repo.ts`.
+
+The owner's brief: the dashboard and the landing page should look like the game, measured from the game itself rather than described. The values below were read from the live client's computed styles on 2026-12-27.
+
+**Changed**
+- Tokens from the game: neutrals `#0d0d0e` through `#f4f0e6`, hairlines `#e9e5db14` / `#e9e5db24`, brass `#c9a15c` / `#dcb876` with ink `#17130a`, radii 4/6/8/12/16, buttons 36px at an 8px radius (28px small, 44px large).
+- Type: Saira (the game's own Latin face) with IBM Plex Sans Arabic behind it, both self-hosted with their OFL licences, and JetBrains Mono for every number, currency and counter. The scale is now whole pixels (11/12/13/14): fractional rem values were landing on 10.08px and 12.18px.
+- The landing page carries the game's world map as a fixed layer behind the whole page, drawn from `world-atlas` (public domain) and clipped at the antimeridian so no cut edge is drawn across it. `body.has-map` toggles it; without the class the page is flat ink.
+- The contact button uses Discord's `#5865f2` (`#4752c4` on hover) in the header and in the contact popover, with the game's fill and corner treatment.
+- A session written before the avatar was stored kept showing an initial for ever. `/api/session` now refetches the profile at most once every six hours with the session's own token and updates the row; a revoked token leaves the initial and never fails the session.
+- The design pass: the review card is a flat warm panel instead of a gradient wash, the select arrow is an SVG instead of two CSS gradients, the landing FAQ column is centred, stat tiles and diagnostics key/value rows no longer overflow their card on a phone (one stat per row below 480px), and the contact button takes the button's own size and weight instead of the top bar's.
+
+**Tests**
+- `m4-ui`, `redesign-ui`, `arabic-review`, `contact-card`: 49 assertions. The one that pinned the select chevron's two gradients now pins the SVG arrow and its RTL mirror.
+- `auth`: the avatar reaches the session, an old row is backfilled on its own, and a revoked token leaves the initial without failing the session.
+
 ## Admin unlink also releases the proven global link
 
 No migration. `packages/db/src/links-repo.ts`, its two callers, `docs/VERIFICATION.md`.
