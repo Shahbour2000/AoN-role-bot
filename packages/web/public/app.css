@@ -19,6 +19,7 @@
 
 /* Latin is Saira, the game's own face (same family it serves for English). Arabic falls through to IBM Plex Sans Arabic
    by unicode-range, which is exactly what the game's own stack does ("Saira WR", "Saira Variable", "IBM Plex Sans Arabic"). */
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap; src: url("/static/fonts/jetbrains-mono-latin-var.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: "Saira"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("/static/fonts/saira-latin-var.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 
 /* ------------------------------------------------------------------ 1 tokens */
@@ -34,6 +35,8 @@
   /* brass is the one action colour; text on it is the game's ink, never white */
   --brand: #c9a15c; --brand-strong: #8f6b33; --brand-hover: #dcb876; --brand-soft: rgb(201 161 92 / .14); --brand-line: rgb(201 161 92 / .45); --brand-text: #dcb876; --brand-ink: #17130a;
   --crown: #dcb876;
+  /* Discord's own blue, as the game paints its Discord button: #5865f2 fill, white text, #4752c4 on hover */
+  --discord: #5865f2; --discord-hover: #4752c4; --discord-ring: rgb(88 101 242 / .5);
   --ok: #4cc38a; --warn: #f5a524; --danger: #e5484d; --info: #7fa9c4; --cyan: #7fa9c4;
   --ok-soft: rgb(76 195 138 / .12); --warn-soft: rgb(245 165 36 / .12); --danger-soft: rgb(229 72 77 / .12); --info-soft: rgb(127 169 196 / .12);
   --c-green: #4cc38a; --c-amber: #f5a524; --c-violet: #c9a15c; --c-blue: #7fa9c4; --c-red: #e5484d;
@@ -42,7 +45,7 @@
   --sp-1: .25rem; --sp-2: .5rem; --sp-3: .75rem; --sp-4: 1rem; --sp-5: 1.5rem; --sp-6: 2rem; --sp-7: 3rem; --sp-8: 4.5rem;
   --rail-w: 72px; --sidebar-w: 264px; --topbar-h: 56px;
   --font: "Saira", "Plex", system-ui, "Segoe UI", Tahoma, "Noto Sans Arabic", Arial, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: "JetBrains Mono", "Plex", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;   /* the game sets numbers in JetBrains Mono (400/500) */
   --shadow-1: inset 0 1px 0 rgb(255 255 255 / .05);
   --shadow-2: 0 0 0 1px var(--line-2), 0 18px 48px rgb(0 0 0 / .6);
   --ring: 0 0 0 3px rgb(201 161 92 / .3);
@@ -73,7 +76,9 @@ a:hover { color: #ede9fe; }
 bdi, .ltr { unicode-bidi: isolate; }
 code, .val-chip { font-family: var(--mono); font-size: .86em; direction: ltr; unicode-bidi: isolate; }
 .val-chip { display: inline-block; padding: .05rem .5rem; border-radius: var(--r-xs); background: var(--panel-3); border: 1px solid var(--line-2); color: var(--text); overflow-wrap: anywhere; }
-.num { font-variant-numeric: tabular-nums; }
+/* numbers, clocks and identifiers are set in JetBrains Mono, as the game does (html.ui-wr .num/.money/.hud__wallet) */
+.num, time, .stat p, .id-chip .id-text, .val-chip, .credit { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.stat p { letter-spacing: -.01em; }
 time { white-space: nowrap; }
 
 /* ------------------------------------------------------------------ 3 components */
@@ -484,6 +489,19 @@ pre, .probe-pre { margin: var(--sp-2) 0; padding: var(--sp-3) var(--sp-4); max-i
 .l-nav { display: flex; gap: var(--sp-1); flex-wrap: wrap; }
 .hero { position: relative; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr); gap: var(--sp-7); align-items: center; padding-block: clamp(2.5rem, 7vw, 5.5rem); isolation: isolate; }
 .hero::before { content: ""; position: absolute; inset-block: -2rem; inset-inline: 0; z-index: -1; background: radial-gradient(ellipse 30% 55% at 76% 50%, rgb(201 161 92 / .12), transparent 100%); }
+/* Landing background, two options. Flat ink is the default; `body.has-map` lays the game's world map behind the hero and fades it
+   into the page (ocean #0a1624, land #1b2430, borders 8caad2 at 16%). Delete the class from landing.html to go back to flat. */
+body.has-map {
+  background-color: var(--bg);
+  background-image: linear-gradient(to bottom, rgb(13 13 14 / 0) 18%, rgb(13 13 14 / .55) 46%, rgb(13 13 14 / .92) 62%, var(--bg) 74%), radial-gradient(ellipse 70% 45% at 50% 0, rgb(10 22 36 / .8), transparent 70%), url("/static/brand/world-map.svg");
+  background-repeat: no-repeat, no-repeat, no-repeat;
+  background-position: 50% 0, 50% 0, 50% -150px;
+  background-size: 100% 1200px, 100% 760px, min(1500px, 118vw) auto;
+  background-attachment: scroll, scroll, scroll;
+}
+@media (max-width: 640px) {
+  body.has-map { background-position: 50% 0, 50% 0, 50% 0; background-size: 100% 900px, 100% 420px, min(760px, 190vw) auto; }
+}
 .hero-copy { min-inline-size: 0; }
 .hero-logo { inline-size: min(100%, 320px); block-size: auto; aspect-ratio: 1; border-radius: 50%; justify-self: center; }
 .hero h1 { font-size: clamp(1.9rem, 4.4vw, 3rem); font-weight: 600; line-height: 1.15; letter-spacing: -.01em; max-inline-size: 18ch; margin-block: var(--sp-3) var(--sp-4); }
@@ -637,8 +655,10 @@ td.notes { min-inline-size: 8rem; }
    (discord.com/channels/@me/<id>) and falls back to the profile card when Discord asks for a sign-in first. */
 .top-actions { display: flex; align-items: center; gap: var(--sp-2); min-inline-size: 0; }
 .top-actions > .btn, .top-actions > a { flex: none; }
-.contact-btn { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand-text); font-weight: 600; text-decoration: none; box-shadow: none; }
-.contact-btn:hover, .contact-btn:focus-visible { background: var(--brand-soft); border-color: var(--brand); color: var(--text); }
+/* Discord contact: the game's own Discord button (side dock) — flat #5865f2, white label, #4752c4 on hover, no tint, no shadow */
+.contact-btn { border-color: transparent; background: var(--discord); color: #fff; font-weight: 600; text-decoration: none; box-shadow: inset 0 1px 0 rgb(255 255 255 / .18); }
+.contact-btn:focus-visible { outline: 2px solid var(--discord); outline-offset: 2px; }
+.contact-btn:hover, .contact-btn:focus-visible { background: var(--discord-hover); border-color: transparent; color: #fff; }
 .contact-btn .ico { display: inline-flex; align-items: center; }
 .contact-btn .icon.fill { inline-size: 1.25em; block-size: 1.25em; }
 .contact-btn .lbl-short, #login-btn .lbl-short { display: none; }
@@ -657,6 +677,11 @@ td.notes { min-inline-size: 8rem; }
 .popover .pop-handle { margin: 0; font-family: var(--mono); font-size: .95rem; color: var(--brand-text); unicode-bidi: isolate; }
 .popover .pop-row { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 .popover .pop-row .btn { flex: 1 1 auto; }
+/* the same blue inside the contact card, so the button that opens Discord looks the same in both places */
+.popover #contact-open.btn.primary { background: var(--discord); border-color: transparent; color: #fff; box-shadow: inset 0 1px 0 rgb(255 255 255 / .18); }
+.popover #contact-open.btn.primary:hover { background: var(--discord-hover); border-color: transparent; color: #fff; }
+.popover #contact-open.btn.primary:focus-visible { outline: 2px solid var(--discord); outline-offset: 2px; }
+.popover .pop-handle { color: var(--brand-text); }
 .popover .pop-hint { margin: 0; font-size: .8rem; color: var(--muted); line-height: 1.6; }
 button.contact-btn, button.contact-link { cursor: pointer; font: inherit; }
 button.contact-link { background: none; border: 0; padding: 0; }
@@ -668,6 +693,7 @@ button.contact-link { background: none; border: 0; padding: 0; }
 .footer .credit a { color: var(--brand-text); text-decoration: none; }
 .footer .credit a:hover, .footer .credit a:focus-visible { text-decoration: underline; }
 .footer .contact-link { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); text-decoration: none; }
+.footer .contact-link .icon.fill { color: var(--discord); }
 .footer .contact-link:hover, .footer .contact-link:focus-visible { color: var(--text); }
 .footer .contact-link .ico { display: inline-flex; }
 @media (max-width: 640px) {
