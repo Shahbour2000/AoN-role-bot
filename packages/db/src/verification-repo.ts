@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { generateVerificationCode, hashVerificationCode, VERIFICATION } from '@aon/core';
 import { audit } from './audit.js';
 import type { Db, Scoped } from './db.js';
-import { ensureGuildLinkTx, isProof, transferProofTx, unlinkGlobalTx, usableIn, type GlobalMethod, type GlobalUnlinkResult } from './global-links-repo.js';
+import { ensureGuildLinkTx, isProof, mergeByProofTx, transferProofTx, unlinkGlobalTx, usableIn, type GlobalMethod, type GlobalUnlinkResult } from './global-links-repo.js';
 
 export type AttemptStatus = 'pending' | 'verified' | 'expired' | 'cancelled' | 'locked' | 'superseded';
 export interface Attempt { id: string; guildId: string; discordUserId: string; playerId: string; playerUsername: string | null; codeHash: string; status: AttemptStatus; createdAt: Date; expiresAt: Date; checkCount: number; lastCheckAt: Date | null; lastResult: string | null }
@@ -117,26 +117,27 @@ export async function completeVerification(db: Db, a: { attemptId: string; disco
       // The same pair was only asserted so far: the proof turns it into a proven identity.
       const upgraded = !!exact && !isProof(exact.method);
       if (upgraded) await t.query(`UPDATE global_links SET method='company_verified', verified_in_guild=$2, attempt_id=$3, verified_at=$4 WHERE id=$1`, [exact!.id, at.guild_id, at.id, now]);
+      let held = new Map<string, string[]>();
+      let other: (typeof globals)[number] | undefined;
       if (!exact) {
         const own = globals.find((g) => g.discord_user_id === at.discord_user_id);
         if (own && await bindsIn(t, own, at.guild_id)) return { ok: false, code: 'USER_LINKED_OTHER' };
-        const other = globals.find((g) => g.player_id === at.player_id && g.discord_user_id !== at.discord_user_id);
+        other = globals.find((g) => g.player_id === at.player_id && g.discord_user_id !== at.discord_user_id);
         if (other && isProof(other.method) && !at.replace_confirmed) return { ok: false, code: 'PLAYER_LINKED_OTHER' };
+        held = await mergeByProofTx(t, { playerId: at.player_id, newUserId: at.discord_user_id });
         // An unproven assertion made elsewhere about THIS member gives way to their own proof.
         if (own) replacedOwn = await unlinkGlobalTx(t, { by: { discordUserId: at.discord_user_id }, actorId: at.discord_user_id, action: 'link.displaced_by_verification', reason: `verified by company name (attempt ${at.id})`, auditGuildId: at.guild_id });
-        if (other && isProof(other.method)) displaced = await transferProofTx(t, { old: { id: other.id, discordUserId: other.discord_user_id, playerId: other.player_id, method: other.method }, newUserId: at.discord_user_id, guildId: at.guild_id });
-        else if (other) {
-          // A real proof of ownership replaces an unproven link (legacy claim / staff approval / forced link). Audited; the caller strips their roles.
-          displaced = await unlinkGlobalTx(t, { by: { playerId: at.player_id }, actorId: at.discord_user_id, action: 'link.displaced_by_verification', reason: `verified by company name (attempt ${at.id})`, auditGuildId: at.guild_id });
-        }
+        // Whoever was recorded for this game account before, proven or not, gives way; their server links move below.
+        if (other) await t.query(`UPDATE global_links SET status='unlinked', unlinked_at=now(), unlinked_by=$2, unlink_reason='moved by a new ownership proof' WHERE id=$1`, [other.id, at.discord_user_id]);
         await t.query(`INSERT INTO global_links (discord_user_id, player_id, player_username, method, verified_in_guild, attempt_id) VALUES ($1,$2,$3,'company_verified',$4,$5)`, [at.discord_user_id, at.player_id, at.player_username, at.guild_id, at.id]);
-      }
-      // Proving again here lifts a suspension of this member's own link in this server.
-      await t.query('UPDATE account_links SET suspended_at=NULL WHERE guild_id=$1 AND discord_user_id=$2 AND player_id=$3', [at.guild_id, at.discord_user_id, at.player_id]);
-      await t.query('UPDATE embassy_authorizations SET suspended_at=NULL WHERE guild_id=$1 AND discord_user_id=$2 AND player_id=$3', [at.guild_id, at.discord_user_id, at.player_id]);
+      } else held = await mergeByProofTx(t, { playerId: at.player_id, newUserId: at.discord_user_id });
+      const moved = await transferProofTx(t, { playerId: at.player_id, newUserId: at.discord_user_id, held });
+      const oldUser = other?.discord_user_id ?? moved[0]?.discordUserId;
+      if (oldUser) displaced = { discordUserId: oldUser, playerId: at.player_id, method: other?.method ?? 'company_verified', guilds: moved };
+      if (other) await audit(t, { guildId: at.guild_id, actor: at.discord_user_id, action: 'link.displaced_by_verification', target: at.player_id, details: moved.some((m) => m.guildId === at.guild_id) ? { discordUserId: oldUser } : {} });
       const g = await ensureGuildLinkTx(t, { guildId: at.guild_id, discordUserId: at.discord_user_id, explicit: true });
       await t.query(`UPDATE verification_attempts SET status='verified', closed_at=$2, close_reason='verified', last_result='verified', company_id=$3, displaced_legacy=$4 WHERE id=$1 AND guild_id=$5`, [at.id, now, a.companyId, displaced !== null, at.guild_id]);
-      await audit(t, { guildId: at.guild_id, actor: at.discord_user_id, action: 'verification.verified', target: at.player_id, details: { attemptId: at.id, companyId: a.companyId, alreadyLinked: !!exact && !upgraded, displacedUser: displaced?.guilds.length ? displaced.discordUserId : null } });
+      await audit(t, { guildId: at.guild_id, actor: at.discord_user_id, action: 'verification.verified', target: at.player_id, details: { attemptId: at.id, companyId: a.companyId, alreadyLinked: !!exact && !upgraded, displacedUser: moved.some((m) => m.guildId === at.guild_id) ? displaced!.discordUserId : null } });
       return { ok: true, linkId: g.status === 'created' || g.status === 'exists' ? g.linkId : '', alreadyLinked: !!exact && !upgraded, displaced, replacedOwn, approvalRequired: g.status === 'approval_required', held: g.status === 'held_by_suspended' };
     });
   } catch (e) {

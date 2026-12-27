@@ -104,6 +104,9 @@ const ALLOWED: Record<string, string> = {
   'db/src/verification-log-repo.ts#claimDueVerificationEvents': QUEUE,
   'db/src/verification-log-repo.ts#pruneVerificationEvents': 'retention: deletes old finished rows of every server',
   'db/src/global-links-repo.ts#unlinkGlobalTx': 'ends an identity everywhere: the member (/unlink, or their own company-name proof), the operator script, or forceLink after it checked nothing lives elsewhere',
+  'db/src/global-links-repo.ts#mergeByProofTx': 'a company-code proof moves the player in every server (owner decision): ends the new account\'s older rows where the move lands, audited per server',
+  'db/src/global-links-repo.ts#transferProofTx': 'same decision: moves every server\'s row of the proven player, audited per server',
+  'db/src/embassies-repo.ts#moveAuthorizationsByProofTx': 'a company-code proof moves the player\'s ambassador authorizations in every server; each row is then handled under its own guild_id',
   'db/src/verification-repo.ts#createAttempt': 'per MEMBER, not per server: one open ticket and one daily limit across Discord',
 };
 

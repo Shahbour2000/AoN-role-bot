@@ -37,10 +37,10 @@
 
 ## Moving a proven account to a new Discord account
 - The new account runs `/link`, confirms "replace it?" (the old account is not named) and passes the company-code check.
-- The proof moves. In the server where this happens the old link ends and its roles are removed.
-- In **every other server** the old link is only **suspended**: synchronization skips it, its ambassador authorizations are not checked or re-granted, and no role is added or removed. The new account cannot join that server until an administrator there presses unlink on the suspended row (dashboard, Links).
-- Unlinking or recovering the new account later does not lift a suspension.
-- Migration `0029` is needed. Migrations run when the service starts, so approval has to come **before** a redeploy.
+- The proof is the reference: every server's link of that player moves to the new account. Synchronization then sets its roles.
+- The old account's granted roles are removed by the bot right away (best effort): synchronization never visits a member without a link. Its ambassador authorizations move too: the old row is revoked (the clean-up worker takes roles and channel access off the old account) and a `granting` row is opened for the new account, whose office and country the lifecycle checks from the next run.
+- Where the new account already had a row in the same server, that row is ended and audited as `link.merged_by_proof`.
+- An administrator's unlink still holds in its server until `/link`, also after a move.
 
 ## Migration 0009 (forward-only, runs automatically at start)
 Creates `global_links` and `verification_attempts`, adds `guilds.verification_channel_id`, widens `account_links.method` with `global_link`,

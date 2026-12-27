@@ -125,9 +125,9 @@
   }
 
   // ---------------------------------------------------------------- guild shell (sidebar nav, server switcher, page header)
-  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'applications', 'embassies', 'templates', 'card', 'admins', 'sync', 'audit', 'diag'];
-  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, applications: applicationsPage, embassies: embassiesPage, templates: templatesPage, card: cardPage, admins: adminsPage, sync: syncPage, audit, diag };
-  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'applications', 'embassies', 'templates', 'card', 'admins']], ['nav_ops', ['sync', 'audit', 'diag']]];
+  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'applications', 'embassies', 'templates', 'card', 'admins', 'sync', 'rolelog', 'audit', 'diag'];
+  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, applications: applicationsPage, embassies: embassiesPage, templates: templatesPage, card: cardPage, admins: adminsPage, sync: syncPage, rolelog: roleLogPage, audit, diag };
+  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'applications', 'embassies', 'templates', 'card', 'admins']], ['nav_ops', ['sync', 'rolelog', 'audit', 'diag']]];
   const guildName = (g) => (state.guilds || []).find((x) => x.id === g)?.name || t('sw_unknown');
 
   /** Topbar breadcrumb: server › page. On phones only the page title stays (see CSS). */
@@ -1122,6 +1122,31 @@
       if (d.ok && d.data.nickname && d.data.nickname.botCanManageNicknames === false) note.textContent = t('nk_need_perm');
     })();
     return el('div', { class: 'card', id: 'nickname-card' }, el('h3', { text: t('nk_t') }), el('p', { class: 'muted', text: t('nk_intro') }), el('div', { class: 'row' }, el('label', { class: 'check' }, cb, ' ', t('nk_enable')), save), note);
+  }
+
+  // ---------------------------------------------------------------- role change log
+  async function roleLogPage(g) {
+    const [r, ch] = await Promise.all([api('GET', `/api/guilds/${g}/role-log`), api('GET', `/api/guilds/${g}/channels`)]);
+    if (!r.ok) return [el('p', { class: 'err', text: errText(r) })];
+    const s = r.data.settings;
+    const on = el('input', { type: 'checkbox', id: 'rl-on', ...(s.enabled ? { checked: true } : {}) });
+    const sel = el('select', { id: 'rl-channel', 'aria-label': t('vf_channel') }, el('option', { value: '', text: t('vf_channel_none') }),
+      ch.ok ? ch.data.channels.map((c) => el('option', { value: c.id, text: `# ${c.name}`, ...(c.id === s.channelId ? { selected: true } : {}) })) : []);
+    const save = el('button', { class: 'btn primary', type: 'button', text: t('save'), onclick: async () => {
+      const res = await api('PUT', `/api/guilds/${g}/role-log/settings`, { enabled: on.checked, channelId: sel.value || null });
+      toast(res.ok ? t('saved') : errText(res), !res.ok);
+    } });
+    const tbody = el('tbody'); let before = null;
+    const more = el('button', { class: 'btn', type: 'button', text: t('au_more') });
+    const show = (d) => {
+      tbody.append(...d.changes.map((c) => el('tr', {}, el('td', {}, timeNode(c.createdAt)), el('td', {}, el('bdi', { text: c.userName || c.userId })), el('td', {}, el('bdi', { text: c.roleName || c.roleId })),
+        el('td', {}, badge(t(c.added ? 'rl_added' : 'rl_removed'), c.added ? 'ok' : 'bad')), el('td', {}, el('bdi', { text: c.actorId ? c.actorName || c.actorId : t('au_system') })))));
+      before = d.nextBefore; more.hidden = d.changes.length < 50;
+    };
+    more.addEventListener('click', async () => { more.disabled = true; const n = await api('GET', `/api/guilds/${g}/role-log?before=${before}`); more.disabled = false; if (n.ok) show(n.data); else toast(errText(n), true); });
+    show(r.data);
+    return [el('div', { class: 'card' }, el('p', { class: 'muted', text: t('rl_note') }), el('div', { class: 'row' }, el('label', { for: 'rl-on' }, on, ' ', t('rl_send')), ch.ok ? sel : el('span', { class: 'err', text: t('vf_channels_unavailable') }), ch.ok ? save : null)),
+      el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('rl_user'), t('rl_role'), t('rl_change'), t('au_actor')].map((h) => el('th', { text: h })))), tbody)), el('div', { class: 'row' }, more)];
   }
 
   // ---------------------------------------------------------------- audit

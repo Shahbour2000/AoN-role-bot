@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
-import { addRoleMapping, claimAuthorizationsForRun, findLinkForUser, getGlobalLinkForPlayer, listActiveLinks, listLinksDetailed, unlinkGlobalSelf, unlinkWithRoles } from '@aon/db';
+import { addRoleMapping, findLinkForUser, getGlobalLinkForPlayer, listLinksDetailed, unlinkWithRoles } from '@aon/db';
 import { handleButton, handleCommand } from '../src/index.js';
 import { ROLE, botSetup, click, inv, rosterOf, verifyViaTicket } from './bot-harness.js';
 
@@ -40,52 +39,46 @@ const move = async (h: H) => {
   return check.last();
 };
 
-describe('moving a proven account to a new Discord account', () => {
-  it('moves the proof here; in the other server it only suspends the old link and touches no role', async () => {
-    const h = await world();
-    await move(h);
+const rows = async (h: H, g: string) => (await listLinksDetailed(h.db, g)).map((l) => [l.discordUserId, l.playerId, l.status]).sort();
+const actions = async (h: H, g: string) => (await h.db.query<{ action: string }>(`SELECT action FROM audit_events WHERE guild_id=$1 AND action IN ('link.moved_by_proof','link.merged_by_proof')`, [g])).rows.map((r) => r.action).sort();
+
+describe('a proof moves the account everywhere', () => {
+  it('every server\'s row moves to the new Discord account, and the old one loses the granted roles', async () => {
+    const h = await world(); await move(h);
     expect(await getGlobalLinkForPlayer(h.db, 'p1')).toMatchObject({ discordUserId: 'u2' });
-    expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(false);
-    expect(h.discord.has('A', 'u2').has(ROLE.pres)).toBe(true);
-    expect(h.discord.has('B', 'u1').has(ROLE.pres)).toBe(true);
-    expect((await listLinksDetailed(h.db, 'B'))[0]).toMatchObject({ discordUserId: 'u1', status: 'verified', suspendedAt: expect.any(Date) });
-    expect(await listActiveLinks(h.db, 'B')).toEqual([]);                       // synchronization leaves it alone
-    const there = await send(h, { group: 'link', userId: 'u2', guildId: 'B', str: { username: 'Alpha' } });
-    expect(there.last().content).toContain('still has the old link');
+    for (const g of ['A', 'B']) {
+      expect(await rows(h, g)).toEqual([['u2', 'p1', 'verified']]);
+      expect(h.discord.has(g, 'u1').has(ROLE.pres)).toBe(false);
+      expect(await actions(h, g)).toEqual(['link.moved_by_proof']);
+    }
+    await send(h, { group: 'sync', sub: 'all', userId: 'mod', admin: true, guildId: 'B' });
+    expect(h.discord.has('B', 'u2').has(ROLE.pres)).toBe(true);
   });
 
-  it('the suspension survives the new owner unlinking, and ends only with the administrator', async () => {
-    const h = await world(); await move(h);
-    await unlinkGlobalSelf(h.db, { discordUserId: 'u2', guildId: 'A' });
-    expect(await listActiveLinks(h.db, 'B')).toEqual([]);
-    await unlinkWithRoles(h.db, { guildId: 'B', actorId: 'mod', discordUserId: 'u1' });
-    expect((await listLinksDetailed(h.db, 'B'))[0]).toMatchObject({ status: 'unlinked' });
+  it('the new account\'s older row in the same server is ended and logged, not deleted', async () => {
+    const h = await world();
+    await h.db.query(`INSERT INTO account_links (guild_id, discord_user_id, player_id, status, method) VALUES ('B','u2','p9','pending','self_claim')`);
+    await move(h);
+    expect(await rows(h, 'B')).toEqual([['u2', 'p1', 'verified'], ['u2', 'p9', 'unlinked']]);
+    expect(await actions(h, 'B')).toEqual(['link.merged_by_proof', 'link.moved_by_proof']);
   });
 
-  it('after the administrator removes the old link, the new account can join that server', async () => {
-    const h = await world(); await move(h);
+  it('an administrator\'s unlink made before the move still holds, until /link', async () => {
+    const h = await world();
     await unlinkWithRoles(h.db, { guildId: 'B', actorId: 'mod', discordUserId: 'u1' });
+    await move(h);
+    await send(h, { group: 'sync', sub: 'me', userId: 'u2', guildId: 'B' });
+    expect(await findLinkForUser(h.db, 'B', 'u2')).toBeNull();
     await send(h, { group: 'link', userId: 'u2', guildId: 'B', str: { username: 'Alpha' } });
     expect(await findLinkForUser(h.db, 'B', 'u2')).toMatchObject({ playerId: 'p1' });
   });
 });
 
-describe('the old account and ambassador authorizations', () => {
-  it('the old account asking again in the other server gets a clear answer, not a loop', async () => {
+describe('after a move', () => {
+  it('the old account can only take it back by confirming and proving again', async () => {
     const h = await world(); await move(h);
     const c = await send(h, { group: 'link', userId: 'u1', guildId: 'B', str: { username: 'Alpha' } });
     expect(c.last().content).toContain('Replace it?');
+    expect(await rows(h, 'B')).toEqual([['u2', 'p1', 'verified']]);
   });
-});
-
-it('an ambassador authorization in another server is not checked, so not revoked, until its administrator acts', async () => {
-  const h = await world();
-  const e = (await h.db.query<{ id: string }>(`INSERT INTO embassies (id, guild_id, country_id, role_id, channel_id) VALUES (gen_random_uuid(),'B','sd','900001','900002') RETURNING id`)).rows[0]!.id;
-  await h.db.query(`INSERT INTO embassy_authorizations (id, guild_id, embassy_id, discord_user_id, player_id, country_id, office, decided_by, status, granted_at)
-    VALUES (gen_random_uuid(),'B',$1,'u1','p1','sd','president','900000000000000009','active',now())`, [e]);
-  await move(h);
-  const due = (run: string) => claimAuthorizationsForRun(h.db, { guildId: 'B', runKey: run, token: randomUUID() });
-  expect(await due('r1')).toEqual([]);
-  await unlinkWithRoles(h.db, { guildId: 'B', actorId: 'mod', discordUserId: 'u1' });
-  expect(await due('r2')).toHaveLength(1);
 });

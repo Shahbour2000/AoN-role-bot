@@ -358,19 +358,46 @@ export async function recordLifecycleCheck(db: Db, auth: Scoped, o: { token: str
  */
 export async function revokeAuthorization(db: Db, a: { id: string; guildId: string; reason: RevocationReason; by: string; state?: Record<string, unknown>; now?: Date; claimToken?: string }): Promise<{ ok: true; authorization: EmbassyAuthorization } | { ok: false; code: 'NOT_FOUND' | 'ALREADY_REVOKED' | 'STALE' }> {
   const now = await dbNow(db, a.now);
-  return db.tx(async (t) => {
-    const cur = (await t.query<ARow>('SELECT * FROM embassy_authorizations WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.id, a.guildId])).rows[0];
-    if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
-    if (cur.status === 'revoked') return { ok: false as const, code: 'ALREADY_REVOKED' as const };
-    if (a.claimToken && cur.lifecycle_claim_token !== a.claimToken) return { ok: false as const, code: 'STALE' as const };          // a worker whose lease was taken over cannot revoke
-    const row = (await t.query<ARow>(
-      `UPDATE embassy_authorizations SET status='revoked', revoked_at=$2, revoked_reason=$3, revoked_by=$4, revoked_state=$5, revocation_state='pending', revocation_attempts=0, revocation_error=NULL,
-         revocation_next_attempt_at=$2, revocation_notice_state='pending', lifecycle_claim_token=NULL, lifecycle_claim_expires_at=NULL, grant_next_attempt_at=NULL WHERE id=$1 AND guild_id=$6 RETURNING *`,
-      [a.id, now, a.reason, a.by, JSON.stringify(a.state ?? {}), a.guildId])).rows[0]!;
-    await audit(t, { guildId: cur.guild_id, actor: a.by === 'system' ? null : a.by, action: 'embassy.revoked', target: cur.discord_user_id, details: { authorizationId: a.id, embassyId: cur.embassy_id, countryId: cur.country_id, reason: a.reason, by: a.by, state: a.state ?? {} } });
-    return { ok: true as const, authorization: mapA(row) };
-  });
+  return db.tx((t) => revokeAuthorizationTx(t, a, now));
 }
+/** `revokeAuthorization` inside a transaction the caller already holds. */
+async function revokeAuthorizationTx(t: Db, a: Parameters<typeof revokeAuthorization>[1], now: Date): Promise<{ ok: true; authorization: EmbassyAuthorization } | { ok: false; code: 'NOT_FOUND' | 'ALREADY_REVOKED' | 'STALE' }> {
+  const cur = (await t.query<ARow>('SELECT * FROM embassy_authorizations WHERE id=$1 AND guild_id=$2 FOR UPDATE', [a.id, a.guildId])).rows[0];
+  if (!cur) return { ok: false as const, code: 'NOT_FOUND' as const };
+  if (cur.status === 'revoked') return { ok: false as const, code: 'ALREADY_REVOKED' as const };
+  if (a.claimToken && cur.lifecycle_claim_token !== a.claimToken) return { ok: false as const, code: 'STALE' as const };          // a worker whose lease was taken over cannot revoke
+  const row = (await t.query<ARow>(
+    `UPDATE embassy_authorizations SET status='revoked', revoked_at=$2, revoked_reason=$3, revoked_by=$4, revoked_state=$5, revocation_state='pending', revocation_attempts=0, revocation_error=NULL,
+       revocation_next_attempt_at=$2, revocation_notice_state='pending', lifecycle_claim_token=NULL, lifecycle_claim_expires_at=NULL, grant_next_attempt_at=NULL WHERE id=$1 AND guild_id=$6 RETURNING *`,
+    [a.id, now, a.reason, a.by, JSON.stringify(a.state ?? {}), a.guildId])).rows[0]!;
+  await audit(t, { guildId: cur.guild_id, actor: a.by === 'system' ? null : a.by, action: 'embassy.revoked', target: cur.discord_user_id, details: { authorizationId: a.id, embassyId: cur.embassy_id, countryId: cur.country_id, reason: a.reason, by: a.by, state: a.state ?? {} } });
+  return { ok: true as const, authorization: mapA(row) };
+}
+/**
+ * A company-code proof moved a player to another Discord account, so what was decided for that PERSON moves with them. Each live authorization of
+ * an old account is revoked (its row keeps the old id, which is what the clean-up worker needs to take the roles and channel access off) and
+ * reopened for the new account as `granting`: the grant worker gives the roles, and the lifecycle checks office and country from the next run.
+ * The guild ids are taken from the rows: this is deliberately every server.
+ */
+export async function moveAuthorizationsByProofTx(t: Db, a: { playerId: string; newUserId: string }): Promise<void> {
+  const now = await dbNow(t);
+  const live = (await t.query<ARow>(`SELECT * FROM embassy_authorizations WHERE player_id=$1 AND discord_user_id<>$2 AND status <> 'revoked' ORDER BY created_at`, [a.playerId, a.newUserId])).rows;
+  for (const old of live) {
+    await t.query('SELECT 1 FROM embassies WHERE id=$1 AND guild_id=$2 FOR UPDATE', [old.embassy_id, old.guild_id]);      // same lock as a grant
+    const gone = await revokeAuthorizationTx(t, { id: old.id, guildId: old.guild_id, reason: 'identity_changed', by: 'system', state: { movedTo: a.newUserId } }, now);
+    if (!gone.ok) continue;
+    let held = (await t.query<{ id: string; player_id: string }>(`SELECT id, player_id FROM embassy_authorizations WHERE embassy_id=$1 AND discord_user_id=$2 AND guild_id=$3 AND status <> 'revoked'`, [old.embassy_id, a.newUserId, old.guild_id])).rows[0];
+    if (held && held.player_id !== a.playerId) {                                    // the new account's row for a previous identity loses
+      await revokeAuthorizationTx(t, { id: held.id, guildId: old.guild_id, reason: 'identity_changed', by: 'system', state: { movedTo: a.newUserId } }, now);
+      held = undefined;
+    }
+    if (held) continue;
+    await t.query(`INSERT INTO embassy_authorizations (guild_id, embassy_id, discord_user_id, player_id, country_id, office, application_id, decided_by, last_verified_at)
+      SELECT guild_id, embassy_id, $3, player_id, country_id, office, application_id, decided_by, last_verified_at FROM embassy_authorizations WHERE id=$1 AND guild_id=$2`, [old.id, old.guild_id, a.newUserId]);
+    await audit(t, { guildId: old.guild_id, actor: a.newUserId, action: 'embassy.authorized', target: a.newUserId, details: { embassyId: old.embassy_id, countryId: old.country_id, movedFrom: old.discord_user_id, because: 'ownership_proof' } });
+  }
+}
+
 /** Revokes every live authorization of one embassy (an administrator's explicit "revoke all"). Returns the revoked rows. */
 export async function revokeAllForEmbassy(db: Db, a: { embassyId: string; guildId: string; reason: RevocationReason; by: string; now?: Date }): Promise<EmbassyAuthorization[]> {
   const ids = (await db.query<{ id: string }>(`SELECT id FROM embassy_authorizations WHERE embassy_id=$1 AND guild_id=$2 AND status <> 'revoked' ORDER BY created_at`, [a.embassyId, a.guildId])).rows;

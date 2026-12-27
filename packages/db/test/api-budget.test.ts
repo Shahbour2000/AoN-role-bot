@@ -74,7 +74,7 @@ describe('migration 0028', () => {
     const db = await emptyDb(); const d = mkdtempSync(join(tmpdir(), 'm27-'));
     for (const f of readdirSync(MIGRATIONS_DIR).filter((x) => x.endsWith('.sql') && x < file)) cpSync(join(MIGRATIONS_DIR, f), join(d, f));
     expect((await migrate(db, d)).applied).toHaveLength(27);
-    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual([file, '0029_link_transfer.sql']);
+    expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual([file, '0029_link_transfer.sql', '0030_role_log.sql']);
     await db.query('UPDATE api_budget SET tokens = 2');
     for (const stmt of sql.replace(/--.*$/gm, '').split(';').map((s) => s.trim()).filter(Boolean)) await db.query(stmt);
     expect((await db.query<{ n: string; t: number }>('SELECT count(*)::text AS n, max(tokens) AS t FROM api_budget')).rows[0]).toEqual({ n: '1', t: 2 });

@@ -133,7 +133,7 @@ export async function checkTicket(c: VerifyCtx, attemptId: string): Promise<Repl
     if (done.code === 'USER_LINKED_OTHER') { const g = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId); return { content: t(lang, 'vt_user_linked_other', { name: esc(g?.username ?? g?.playerId ?? '?') }) }; }
     return { content: t(lang, done.code === 'EXPIRED' ? 'vt_expired' : 'vt_gone') };
   }
-  if (done.displaced) for (const g of done.displaced.guilds) await removeGrantedRoles(c.deps, g.guildId, done.displaced.discordUserId, g.managedRoleIds);   // the unproven claimant loses what that claim granted
+  if (done.displaced) for (const g of done.displaced.guilds) await removeGrantedRoles(c.deps, g.guildId, g.discordUserId ?? done.displaced.discordUserId, g.managedRoleIds);   // the unproven claimant loses what that claim granted
   if (done.replacedOwn) for (const g of done.replacedOwn.guilds) await removeGrantedRoles(c.deps, g.guildId, done.replacedOwn.discordUserId, g.managedRoleIds);
   if (done.held) {
     await logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf({ text: '', ok: false, sync: null, unverified: null }) } });

@@ -1,5 +1,16 @@
 # Changelog
 
+## A company-code proof moves the account in every server (owner's decision, replaces the suspended-link model)
+- Every server's link of the player moves to the Discord account that proved it; the old account's granted roles are removed. The new account's older row in such a server is ended and logged (`link.merged_by_proof`).
+- Ambassador authorizations move with the person: revoked on the old account (roles and channel access removed), reopened on the new one.
+- "Held until the administrator or the member acts" now applies only to an administrator's unlink, and follows the player across a move.
+
+## Logs, part 1: role change log
+**Migration `0030_role_log.sql`**: needs the owner's approval before any redeploy (it runs at start).
+- Every role added or removed, by anyone, is recorded from Discord's audit log with member name, role name and who did it; kept one year. New dashboard tab, with its own channel and send switch.
+- Needs the View Audit Log permission in each server, and the non-privileged GuildModeration intent.
+- Not recorded: changes made while the bot is offline. Changes made by background workers show as System.
+
 ## Site: the Age of Nations identity, and a design pass over every page
 
 No migration. Static site only (`packages/web/public/`), plus a session-profile backfill in `packages/web/src/app.ts` and `packages/db/src/sessions-repo.ts`.

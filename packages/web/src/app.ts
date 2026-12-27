@@ -4,9 +4,9 @@ import fastifyCookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
-import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
+import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, runAsActor, setActor, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
-import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
+import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, getRoleLogSettings, listRoleChanges, setRoleLogSettings, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
   ROLE_KINDS, BUILD_ROLE_KEYS, type RoleLink, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, updateSessionProfile, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
@@ -170,6 +170,8 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
    * Access level 'admin' = Discord owner / Administrator / Manage Server. 'trusted' = holds a trusted bot-administrator role: everything EXCEPT the routes that
    * pass `adminOnly` (managing the trusted roles, the server's type/country/party/unit, releasing the country).
    */
+  // preHandler, not onRequest: the context must survive body parsing.
+  app.addHook('preHandler', (_req, _reply, done) => { runAsActor(null, done); });
   async function guard(req: FastifyRequest, reply: FastifyReply, opts: { write?: boolean; adminOnly?: boolean } = {}) {
     const guildId = (req.params as { guildId?: string }).guildId ?? '';
     if (!SNOWFLAKE.test(guildId)) { await fail(reply, 400, 'invalid_guild_id'); return null; }
@@ -191,6 +193,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     }
     if (opts.adminOnly && level !== 'admin') { await fail(reply, 403, 'owner_only'); return null; }
     if (!(await guildExists(db, guildId))) { await fail(reply, 404, 'bot_not_installed'); return null; }
+    setActor(s.discordUserId);
     return { session: s, guildId, guild: g, level };
   }
 
@@ -1369,6 +1372,25 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const a = await guard(req, reply, { write: true }); if (!a) return;
     return (await cancelSyncJob(db, a.guildId, a.session.discordUserId)) ? { ok: true } : fail(reply, 404, 'nothing_running');
   });
+  app.get('/api/guilds/:guildId/role-log', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const before = Number((req.query as { before?: string }).before) || undefined;
+    const rows = await listRoleChanges(db, a.guildId, before ? { beforeId: before } : {});
+    return { settings: await getRoleLogSettings(db, a.guildId), changes: rows, nextBefore: rows.at(-1)?.id ?? null };
+  });
+  app.put('/api/guilds/:guildId/role-log/settings', async (req, reply) => {
+    const a = await guard(req, reply, { write: true }); if (!a) return;
+    const b = (req.body ?? {}) as { enabled?: unknown; channelId?: unknown };
+    if (typeof b.enabled !== 'boolean' || (b.channelId !== null && typeof b.channelId !== 'string') || (b.enabled && !b.channelId)) return fail(reply, 422, 'validation');
+    if (b.channelId) {                                          // only a text channel of THIS server
+      const chans = await deps.botRest.listChannels(a.guildId);
+      if (!chans) return unavailable(reply);
+      if (!chans.some((c) => c.id === b.channelId && TEXT_CHANNEL.has(c.type))) return fail(reply, 422, 'validation');
+    }
+    await setRoleLogSettings(db, a.guildId, { enabled: b.enabled, channelId: b.channelId }, a.session.discordUserId);
+    return { ok: true };
+  });
+
   app.get('/api/guilds/:guildId/audit', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const q = req.query as { limit?: string; before?: string };

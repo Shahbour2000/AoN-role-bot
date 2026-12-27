@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { Client, Events, GatewayIntentBits, REST, Routes } from 'discord.js';
+import { Client, Events, AuditLogEvent, GatewayIntentBits, REST, Routes } from 'discord.js';
 import { AonClient, withBudgetClass } from '@aon/client';
 import { createDbBudgetPort, SCHEDULED_RESERVE } from './api-budget-port.js';
 import { createPgDb, describeConnectionLine, expireStaleSyncJobs, prepareSchema } from '@aon/db';
@@ -25,6 +25,8 @@ import { startScheduler } from './scheduler.js';
 import { createLifecycle } from './lifecycle.js';
 import { createDiscordVerificationLogSink } from './verification-log-sink.js';
 import { startVerificationLogWorker } from './verification-log-worker.js';
+import { runAsActor } from '@aon/core';
+import { recordRoleEntry, startRoleLogWorker } from './role-log.js';
 
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
 /**
@@ -66,7 +68,7 @@ async function main() {
   if (budget) life.onRelease('api budget', () => budget.stop());
   log(`api budget: ${budget ? `shared (${budget.engaged() ? 'engaged: other processes are using it' : 'idle: only this process'})` : 'local (this process only)'}`);
   const game = new AonClient({ baseUrl: cfg.apiBaseUrl, ...(budget ? { budget, scheduledReserve: SCHEDULED_RESERVE, onBudgetEvent: (m: string) => log(m) } : {}) });
-  const client = new Client({ intents: [GatewayIntentBits.Guilds] });   // no privileged intents required
+  const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildModeration] });   // no privileged intents required (GuildModeration: audit log entries)
   life.onRelease('discord', () => client.destroy());
   const discord = new DiscordJsGateway(client);
   const panelPublisher = createDiscordPanelPublisher(client);        // one publisher for the /admin verify-panel command AND the dashboard
@@ -86,14 +88,31 @@ async function main() {
     if (life.stopping) return;                                     // no new work while shutting down
     if (!interactionsLease.held()) { if (Date.now() - notHeldLogged > 60_000) { notHeldLogged = Date.now(); log('interaction ignored: this instance no longer holds the interactions lease'); } return; }   // fail closed
     try {
-      if (i.isChatInputCommand()) await handleCommand(deps, toInvocation(i));
-      else if (i.isButton()) await handleButton(deps, toButtonInvocation(i));
-      else if (i.isModalSubmit()) await handleModal(deps, toModalInvocation(i));
+      await runAsActor(i.user.id, async () => {
+        if (i.isChatInputCommand()) await handleCommand(deps, toInvocation(i));
+        else if (i.isButton()) await handleButton(deps, toButtonInvocation(i));
+        else if (i.isModalSubmit()) await handleModal(deps, toModalInvocation(i));
+      });
     } catch (e) {
       log(`interaction error: ${e instanceof Error ? e.message : 'unknown'}`);                 // details stay in logs, not in chat
       if (i.isRepliable()) await (i.deferred || i.replied ? i.editReply({ content: 'Something went wrong. Nothing was changed.' }) : i.reply({ content: 'Something went wrong. Nothing was changed.', ephemeral: true })).catch(() => undefined);
     }
   })()); });
+
+  // Every role change in a server, whoever made it, comes from Discord's own audit log (needs View Audit Log; without it nothing arrives).
+  client.on(Events.GuildAuditLogEntryCreate, (e, g) => {
+    if (e.action !== AuditLogEvent.MemberRoleUpdate) return;
+    const nameOf = (id: string) => client.users.fetch(id).then((u) => u.username, () => null);
+    void life.track(recordRoleEntry(db, g.id, e, client.user!.id, nameOf).catch((x) => log(`role log failed: ${x instanceof Error ? x.message : x}`)));
+  });
+  if (mode.workers) {
+    const roleLog = startRoleLogWorker({ db, log, send: async (guildId, channelId, text) => {
+      const ch = await client.channels.fetch(channelId);
+      if (!ch?.isSendable() || !('guildId' in ch) || ch.guildId !== guildId) throw new Error('channel is not in this server');
+      await ch.send({ content: text, allowedMentions: { parse: [] } });
+    } });
+    life.onRelease('role log worker', () => roleLog.stop());
+  }
 
   await client.login(cfg.discordToken);
   // Commands are registered AFTER the login and only by the interactions instance; a Discord REST failure is retried and never takes the bot down (command-registration.ts).

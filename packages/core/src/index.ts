@@ -14,3 +14,4 @@ export * from './embassy.js';
 export * from './templates.js';
 export * from './template-definitions.js';
 export * from './countries.js';
+export * from './actor.js';

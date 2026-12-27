@@ -18,7 +18,7 @@ describe('migrations 0017–0019 (M5c) are additive (0020 applied after them)', 
   it('upgrading a database that already holds data keeps every row and changes no existing behaviour', async () => {
     // Apply 0001–0016 only, fill the tables, then apply 0017–0019.
     const dir = mkdtempSync(join(tmpdir(), 'm5c-')); cpSync(MIGRATIONS_DIR, dir, { recursive: true });
-    for (const f of readdirSync(dir)) if (/^(001[7-9]|002\d)_/.test(f)) rmSync(join(dir, f));
+    for (const f of readdirSync(dir)) if (/^(001[7-9]|00[23]\d)_/.test(f)) rmSync(join(dir, f));
     const pg = new PGlite();
     const run = (c: typeof pg | Parameters<Parameters<typeof pg.transaction>[0]>[0]) => ({ query: async (s: string, p?: unknown[]) => ({ rows: (p === undefined ? (await c.exec(s)).at(-1)?.rows : (await c.query(s, p)).rows) ?? [] }) });
     const db = { ...run(pg), tx: async <T>(fn: (d: never) => Promise<T>) => pg.transaction(async (t) => fn({ ...run(t), tx: async (f: (d: never) => Promise<unknown>) => f(undefined as never) } as never)) } as never as Awaited<ReturnType<typeof freshDb>>;
@@ -33,7 +33,7 @@ describe('migrations 0017–0019 (M5c) are additive (0020 applied after them)', 
     const links = (await db.query(`SELECT * FROM account_links ORDER BY id`)).rows; const maps = (await db.query(`SELECT * FROM role_mappings ORDER BY id`)).rows;
 
     const res = await migrate(db as never, MIGRATIONS_DIR);
-    expect(res.applied).toEqual(['0017_party_treasurer_council_roles.sql', '0018_nickname_sync.sql', '0019_review_queue_profile_card.sql', '0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql', '0024_application_work_claims.sql', '0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql', '0027_runtime_roles.sql', '0028_api_budget.sql', '0029_link_transfer.sql']);
+    expect(res.applied).toEqual(['0017_party_treasurer_council_roles.sql', '0018_nickname_sync.sql', '0019_review_queue_profile_card.sql', '0020_applications_foundation.sql', '0021_application_completion_retry.sql', '0022_embassy_registry.sql', '0023_embassy_lifecycle_templates.sql', '0024_application_work_claims.sql', '0025_sync_job_leases.sql', '0026_panel_claims_outbox_fence.sql', '0027_runtime_roles.sql', '0028_api_budget.sql', '0029_link_transfer.sql', '0030_role_log.sql']);
     // 0029 adds two columns to account_links; the rows that existed before must be untouched in every column they had.
     const withoutNewColumns = (rows: Record<string, unknown>[]) => rows.map(({ suspended_at, admin_unlinked, ...rest }) => rest);
     expect(withoutNewColumns((await db.query(`SELECT * FROM account_links ORDER BY id`)).rows)).toEqual(withoutNewColumns(links as Record<string, unknown>[]));

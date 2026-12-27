@@ -1,4 +1,5 @@
 import { audit } from './audit.js';
+import { moveAuthorizationsByProofTx } from './embassies-repo.js';
 import type { Db } from './db.js';
 
 /**
@@ -60,9 +61,9 @@ export async function ensureGuildLinkTx(t: Db, a: { guildId: string; discordUser
   if (mine && mine.player_id === g.player_id) return { status: 'exists', linkId: mine.id };
   // Phase 6.4: only a PROVEN identity travels between servers. An administrator's assertion (forced / staff approved) or a legacy name claim counts where it was made and nowhere else.
   if (!usableIn(g.method, g.verified_in_guild ?? null, a.guildId)) return mine ? { status: 'exists', linkId: mine.id } : { status: 'no_global_link' };
-  if (a.explicit) await t.query('UPDATE account_links SET admin_unlinked=false WHERE guild_id=$1 AND discord_user_id=$2 AND admin_unlinked', [a.guildId, a.discordUserId]);
-  else if ((await t.query('SELECT 1 FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND admin_unlinked', [a.guildId, a.discordUserId])).rows.length) return { status: 'no_global_link' };
-  // An old account's suspended link still holds this game account here: only an administrator of this server removes it.
+  if (a.explicit) await t.query('UPDATE account_links SET admin_unlinked=false WHERE guild_id=$1 AND (discord_user_id=$2 OR player_id=$3) AND admin_unlinked', [a.guildId, a.discordUserId, g.player_id]);
+  else if ((await t.query('SELECT 1 FROM account_links WHERE guild_id=$1 AND (discord_user_id=$2 OR player_id=$3) AND admin_unlinked', [a.guildId, a.discordUserId, g.player_id])).rows.length) return { status: 'no_global_link' };
+  // A row suspended by the earlier model and not yet moved by a new proof.
   if ((await t.query(`SELECT 1 FROM account_links WHERE guild_id=$1 AND player_id=$2 AND discord_user_id<>$3 AND status IN ('verified','admin_linked') AND suspended_at IS NOT NULL`, [a.guildId, g.player_id, a.discordUserId])).rows.length) return { status: 'held_by_suspended' };
   if (!a.bypassApproval) {
     const gate = (await t.query<{ r: boolean }>('SELECT citizenship_approval_required AS r FROM guilds WHERE guild_id=$1', [a.guildId])).rows[0];
@@ -77,7 +78,7 @@ export async function ensureGuildLinkTx(t: Db, a: { guildId: string; discordUser
   return { status: 'created', linkId: rows[0]!.id };
 }
 
-export interface GlobalUnlinkResult { discordUserId: string; playerId: string; method: GlobalMethod; guilds: { guildId: string; managedRoleIds: string[] }[] }
+export interface GlobalUnlinkResult { discordUserId: string; playerId: string; method: GlobalMethod; guilds: { guildId: string; /** set when a proof moved rows of more than one account */ discordUserId?: string; managedRoleIds: string[] }[] }
 /** Ends a global link and every per-server link that came from it. Returns the roles the bot granted, per server, so the caller can take them off. */
 export async function unlinkGlobalTx(t: Db, a: { by: { discordUserId: string } | { playerId: string }; actorId: string; action: string; reason?: string; auditGuildId: string }): Promise<GlobalUnlinkResult | null> {
   const g = ('discordUserId' in a.by
@@ -107,20 +108,38 @@ export async function recoverGlobalLink(db: Db, a: { playerId: string; operator:
 }
 
 /**
- * The member proved, from a new Discord account, a game account proven by another one. The proof moves. The old link ends in THIS server; in every
- * other server it is only marked suspended: nothing is removed there until that server's administrator does it.
+ * A company-code proof is the reference: every server's link of this game account moves to the Discord account that proved it. Two steps,
+ * because one server cannot hold two active rows for one member or one player: `mergeByProofTx` first, `transferProofTx` after the new global
+ * link exists (the database guard requires it).
  */
-export async function transferProofTx(t: Db, a: { old: { id: string; discordUserId: string; playerId: string; method: GlobalMethod }; newUserId: string; guildId: string }): Promise<GlobalUnlinkResult> {
-  const o = a.old;
-  await t.query(`UPDATE global_links SET status='unlinked', unlinked_at=now(), unlinked_by=$2, unlink_reason='moved by a new ownership proof' WHERE id=$1`, [o.id, a.newUserId]);
-  const here = (await t.query<{ managed_role_ids: string[] }>(
-    `WITH target AS (SELECT id, managed_role_ids FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND player_id=$3 AND status IN ('verified','admin_linked','pending') FOR UPDATE)
-     UPDATE account_links l SET status='unlinked', reviewed_at=now(), managed_role_ids='{}' FROM target WHERE l.id=target.id AND l.guild_id=$1 RETURNING target.managed_role_ids AS managed_role_ids`, [a.guildId, o.discordUserId, o.playerId])).rows;
-  const others = (await t.query<{ guild_id: string }>(
-    `UPDATE account_links SET suspended_at=now() WHERE guild_id<>$1 AND discord_user_id=$2 AND player_id=$3 AND status IN ('verified','admin_linked') RETURNING guild_id`, [a.guildId, o.discordUserId, o.playerId])).rows;
-  await t.query(`UPDATE embassy_authorizations SET suspended_at=now() WHERE guild_id<>$1 AND discord_user_id=$2 AND player_id=$3 AND status<>'revoked'`, [a.guildId, o.discordUserId, o.playerId]);
-  // This server's log names the old account only if it was linked here; other servers never learn where the proof went.
-  await audit(t, { guildId: a.guildId, actor: a.newUserId, action: 'link.displaced_by_verification', target: o.playerId, details: here.length ? { discordUserId: o.discordUserId } : {} });
-  for (const r of others) await audit(t, { guildId: r.guild_id, actor: null, action: 'link.suspended', target: o.playerId, details: { discordUserId: o.discordUserId } });
-  return { discordUserId: o.discordUserId, playerId: o.playerId, method: o.method, guilds: here.length ? [{ guildId: a.guildId, managedRoleIds: here.flatMap((r) => r.managed_role_ids) }] : [] };
+export async function mergeByProofTx(t: Db, a: { playerId: string; newUserId: string }): Promise<Map<string, string[]>> {
+  // Where a move is coming, the new account's own older row loses. It is ended and written to that server's log, never silently deleted.
+  const { rows } = await t.query<{ guild_id: string; player_id: string; managed_role_ids: string[] }>(
+    `WITH lost AS (SELECT id, guild_id, player_id, managed_role_ids FROM account_links m WHERE m.discord_user_id=$2 AND m.status IN ('verified','admin_linked','pending')
+       AND EXISTS (SELECT 1 FROM account_links w WHERE w.guild_id=m.guild_id AND w.player_id=$1 AND w.discord_user_id<>$2 AND w.status IN ('verified','admin_linked')) FOR UPDATE)
+     UPDATE account_links l SET status='unlinked', reviewed_at=now(), managed_role_ids='{}' FROM lost WHERE l.id=lost.id AND l.guild_id=lost.guild_id
+     RETURNING lost.guild_id, lost.player_id, lost.managed_role_ids`, [a.playerId, a.newUserId]);
+  const held = new Map<string, string[]>();
+  for (const r of rows) {
+    held.set(r.guild_id, [...(held.get(r.guild_id) ?? []), ...r.managed_role_ids]);
+    await audit(t, { guildId: r.guild_id, actor: a.newUserId, action: 'link.merged_by_proof', target: r.player_id, details: { discordUserId: a.newUserId, mergedInto: a.playerId, because: 'ownership_proof' } });
+  }
+  return held;
+}
+/** Returns what the OLD account held in each server, for the caller to take off: synchronization never visits a member without a link. */
+export async function transferProofTx(t: Db, a: { playerId: string; newUserId: string; held: Map<string, string[]> }): Promise<{ guildId: string; discordUserId: string; managedRoleIds: string[] }[]> {
+  const { rows } = await t.query<{ id: string; guild_id: string; discord_user_id: string; status: string; managed_role_ids: string[] }>(
+    `SELECT id, guild_id, discord_user_id, status, managed_role_ids FROM account_links WHERE player_id=$1 AND discord_user_id<>$2 AND status IN ('verified','admin_linked','pending') FOR UPDATE`, [a.playerId, a.newUserId]);
+  for (const r of rows) {
+    const details = { from: r.discord_user_id, to: a.newUserId, because: 'ownership_proof' };
+    if (r.status === 'pending') {      // somebody else's unanswered claim: the proof answers it
+      await t.query(`UPDATE account_links SET status='unlinked', reviewed_at=now() WHERE guild_id=$1 AND id=$2`, [r.guild_id, r.id]);
+    } else {
+      // managed_role_ids now means what the NEW account holds, so that synchronization reconciles it.
+      await t.query('UPDATE account_links SET discord_user_id=$3, suspended_at=NULL, managed_role_ids=$4, last_synced_at=NULL WHERE guild_id=$1 AND id=$2', [r.guild_id, r.id, a.newUserId, a.held.get(r.guild_id) ?? []]);
+    }
+    await audit(t, { guildId: r.guild_id, actor: a.newUserId, action: r.status === 'pending' ? 'link.merged_by_proof' : 'link.moved_by_proof', target: a.playerId, details });
+  }
+  await moveAuthorizationsByProofTx(t, a);      // ambassador authorizations belong to the person: the old account keeps nothing
+  return rows.filter((r) => r.status !== 'pending').map((r) => ({ guildId: r.guild_id, discordUserId: r.discord_user_id, managedRoleIds: r.managed_role_ids }));
 }

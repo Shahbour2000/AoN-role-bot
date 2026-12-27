@@ -1,5 +1,5 @@
 import { DiscordAPIError, PermissionFlagsBits, type Client } from 'discord.js';
-import type { NicknameAccess } from '@aon/core';
+import { reasonWithActor, type NicknameAccess } from '@aon/core';
 import type { DiscordGateway, MemberRoles } from '@aon/sync';
 
 export class DiscordJsGateway implements DiscordGateway {
@@ -37,11 +37,11 @@ export class DiscordJsGateway implements DiscordGateway {
 
   async addRole(guildId: string, userId: string, roleId: string, reason: string): Promise<void> {
     const m = await (await this.client.guilds.fetch(guildId)).members.fetch(userId);
-    await m.roles.add(roleId, reason);
+    await m.roles.add(roleId, reasonWithActor(reason));
   }
   async removeRole(guildId: string, userId: string, roleId: string, reason: string): Promise<void> {
     const m = await (await this.client.guilds.fetch(guildId)).members.fetch(userId);
-    await m.roles.remove(roleId, reason);
+    await m.roles.remove(roleId, reasonWithActor(reason));
   }
   async setNickname(guildId: string, userId: string, nickname: string, reason: string): Promise<void> {
     const m = await (await this.client.guilds.fetch(guildId)).members.fetch(userId);

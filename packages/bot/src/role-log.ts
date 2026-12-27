@@ -1,0 +1,49 @@
+import { actorFromReason } from '@aon/core';
+import { claimRoleDeliveries, getGuildConfig, markRoleDelivered, pruneRoleChanges, recordRoleChange, type Db, type RoleChangeRow } from '@aon/db';
+
+/** The parts of a Discord "member role update" audit log entry that the log needs. */
+export interface RoleEntry { id: string; targetId: string | null; executorId: string | null; reason: string | null; changes: readonly { key: string; new?: unknown }[] }
+
+export async function recordRoleEntry(db: Db, guildId: string, e: RoleEntry, botId: string, nameOf: (id: string) => Promise<string | null>): Promise<void> {
+  if (!e.targetId) return;
+  // Only the bot's own reason is trusted to name somebody else: anyone can type a reason.
+  const actorId = e.executorId === botId ? actorFromReason(e.reason) : e.executorId;
+  const userName = await nameOf(e.targetId), actorName = actorId ? await nameOf(actorId) : null;
+  for (const c of e.changes) {
+    if (c.key !== '$add' && c.key !== '$remove') continue;
+    for (const role of (c.new ?? []) as { id: string; name: string }[]) {
+      await recordRoleChange(db, guildId, { entryId: e.id, userId: e.targetId, userName, roleId: role.id, roleName: role.name, added: c.key === '$add', actorId, actorName, reason: e.reason });
+    }
+  }
+}
+
+const plain = (s: string) => s.replace(/([\\*_~`|<>@#\[\]()])/g, '\\$1');
+export function roleLine(r: RoleChangeRow, lang: 'ar' | 'en'): string {
+  const who = plain(r.userName ?? r.userId), role = plain(r.roleName ?? r.roleId);
+  const by = r.actorId ? plain(r.actorName ?? r.actorId) : (lang === 'ar' ? 'النظام' : 'System');
+  if (lang === 'ar') return `${r.added ? '➕ أُضيف' : '➖ أُزيل'} الرول **${role}** ${r.added ? 'إلى' : 'من'} **${who}** (\`${r.userId}\`) — بواسطة ${by}`;
+  return `${r.added ? '➕' : '➖'} Role **${role}** ${r.added ? 'added to' : 'removed from'} **${who}** (\`${r.userId}\`) — by ${by}`;
+}
+
+/** `send` must refuse a channel that is not in `guildId`. */
+export type SendLine = (guildId: string, channelId: string, text: string) => Promise<void>;
+export async function deliverRoleLog(db: Db, send: SendLine, log: (m: string) => void): Promise<void> {
+  for (const r of await claimRoleDeliveries(db)) {
+    try {
+      await send(r.guildId, r.channelId!, roleLine(r, (await getGuildConfig(db, r.guildId))?.language === 'ar' ? 'ar' : 'en'));
+      await markRoleDelivered(db, r.guildId, r.id);
+    } catch (e) { log(`role log delivery failed: ${e instanceof Error ? e.message : 'unknown'}`); }
+  }
+}
+export function startRoleLogWorker(d: { db: Db; send: SendLine; log: (m: string) => void }): { stop(): void } {
+  let busy = false, pruned = 0;
+  const timer = setInterval(() => {
+    if (busy) return;
+    busy = true;
+    void (async () => {
+      if (Date.now() - pruned > 24 * 3600_000) { await pruneRoleChanges(d.db); pruned = Date.now(); }
+      await deliverRoleLog(d.db, d.send, d.log);
+    })().catch((e) => d.log(`role log worker: ${e instanceof Error ? e.message : 'unknown'}`)).finally(() => { busy = false; });
+  }, 10_000);
+  return { stop: () => clearInterval(timer) };
+}
