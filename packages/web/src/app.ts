@@ -238,10 +238,13 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (avatar === null && clock().getTime() - (profileRefreshAt.get(s.tokenHash) ?? 0) > 6 * 3600_000) {
       profileRefreshAt.set(s.tokenHash, clock().getTime());
       if (profileRefreshAt.size > 5000) profileRefreshAt.clear();
-      try {
-        const u = await deps.oauth.fetchUser(open(cfg.sessionSecret, s.accessTokenEnc));
-        if (u.avatar) { avatar = u.avatar; username = String(u.username).slice(0, 80); await updateSessionProfile(db, { tokenHash: s.tokenHash, username, avatar }); }
-      } catch { /* token expired or Discord unavailable: keep the stored profile */ }
+      const token = open(cfg.sessionSecret, s.accessTokenEnc);
+      if (token) {
+        try {
+          const u = await deps.oauth.fetchUser(token);
+          if (u.avatar) { avatar = u.avatar; username = String(u.username).slice(0, 80); await updateSessionProfile(db, { tokenHash: s.tokenHash, username, avatar }); }
+        } catch { /* token expired or Discord unavailable: keep the stored profile */ }
+      }
     }
     return { user: { id: s.discordUserId, username, avatar }, csrfToken: s.csrfToken };
   });
