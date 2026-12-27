@@ -19,7 +19,7 @@ export const guildInfo = (id: string, permissions: string, owner = false): Disco
 
 export class FakeOAuth implements DiscordOAuth {
   challenges = new Map<string, string>();          // state -> code_challenge
-  users = new Map<string, { id: string; username: string }>();   // code -> user
+  users = new Map<string, { id: string; username: string; avatar?: string | null }>();   // code -> user
   guildsByUser = new Map<string, DiscordGuildInfo[]>();
   revoked = new Set<string>();                    // access tokens Discord rejects
   failExchange = false; guildFetches = 0;
@@ -32,7 +32,7 @@ export class FakeOAuth implements DiscordOAuth {
     this.verifiers.set(code, verifier);
     return { accessToken: `tok_${code}` };
   }
-  async fetchUser(token: string) { const u = this.users.get(token.replace('tok_', '')); if (!u) throw new DiscordAuthError(401); return { ...u, avatar: null }; }
+  async fetchUser(token: string) { const u = this.users.get(token.replace('tok_', '')); if (!u) throw new DiscordAuthError(401); return { id: u.id, username: u.username, avatar: u.avatar ?? null }; }
   async fetchGuilds(token: string) {
     this.guildFetches++;
     if (this.revoked.has(token)) throw new DiscordAuthError(401);
@@ -101,8 +101,8 @@ export async function makeApp(over: { cfg?: Partial<WebConfig>; guilds?: string[
 }
 
 export interface Login { cookies: Record<string, string>; csrf: string; headers: Record<string, string> }
-export async function login(c: Ctx, userId: string, guilds: DiscordGuildInfo[], code = `code_${userId}`): Promise<Login> {
-  c.oauth.users.set(code, { id: userId, username: `user${userId}` }); c.oauth.guildsByUser.set(userId, guilds);
+export async function login(c: Ctx, userId: string, guilds: DiscordGuildInfo[], code = `code_${userId}`, avatar: string | null = null): Promise<Login> {
+  c.oauth.users.set(code, { id: userId, username: `user${userId}`, avatar }); c.oauth.guildsByUser.set(userId, guilds);
   const r1 = await c.app.inject({ method: 'GET', url: '/auth/login' });
   const state = new URL(r1.headers['location'] as string).searchParams.get('state')!;
   const oc = r1.cookies.find((x) => x.name === 'aon_oauth')!.value;

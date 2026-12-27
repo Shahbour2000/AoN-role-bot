@@ -9,7 +9,7 @@ import { createNameResolver, type NamesRequest } from './names.js';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
-  ROLE_KINDS, BUILD_ROLE_KEYS, type RoleLink, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
+  ROLE_KINDS, BUILD_ROLE_KEYS, type RoleLink, CountryReservedError, IncompatibleMappingsError, getCountryReservation, isCountryReservedByOther, releaseCountry, addRoleMapping, getBuildRoles, isBuildKind, setBuildRoles, unlinkWithRoles, cancelSyncJob, countLinksByStatus, createSessionRow, deleteSessionRow, updateSessionProfile, forceLink, getGuildConfig, getLadder, getSessionRow, guildExists,
   getLastSuccessfulSyncAt, getSyncStatus, listAudit, listLinksDetailed, listRoleMappings, listSyncJobs, removeRoleMapping, reviewLink, saveLadder, updateGuildSettings, DEFAULT_LADDER_SEED, type Db,
   verificationStats, getPanel, savePanelSettings,
   closeLockedAttempt, getOpenLockedAttempt, listReviewQueue, getProfileCardSettings, setProfileCardSettings, listProfileMessages, setProfileMessage, deleteProfileMessage,
@@ -85,6 +85,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   const authLimit = limiter(20, 60_000, () => clock().getTime());
   const writeLimit = limiter(90, 60_000, () => clock().getTime());
   const testLimit = limiter(5, 60_000, () => clock().getTime());
+  const profileRefreshAt = new Map<string, number>();     // tokenHash -> last attempt to fill a missing avatar (6 h)
   const guildCache = new Map<string, { at: number; guilds: DiscordGuildInfo[] }>();
   const origin = cfg.appBaseUrl;
 
@@ -231,7 +232,18 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   app.get('/api/session', async (req, reply) => {
     const s = await currentSession(req);
     if (!s) return fail(reply, 401, 'unauthenticated');
-    return { user: { id: s.discordUserId, username: s.username, avatar: s.avatar }, csrfToken: s.csrfToken };
+    let { username, avatar } = s;
+    // A session row written before the avatar was kept (or by an older build) has avatar = null and the dashboard would show
+    // initials forever. Heal it once from Discord with the session's own access token; a revoked token just leaves the initial.
+    if (avatar === null && clock().getTime() - (profileRefreshAt.get(s.tokenHash) ?? 0) > 6 * 3600_000) {
+      profileRefreshAt.set(s.tokenHash, clock().getTime());
+      if (profileRefreshAt.size > 5000) profileRefreshAt.clear();
+      try {
+        const u = await deps.oauth.fetchUser(open(cfg.sessionSecret, s.accessTokenEnc));
+        if (u.avatar) { avatar = u.avatar; username = String(u.username).slice(0, 80); await updateSessionProfile(db, { tokenHash: s.tokenHash, username, avatar }); }
+      } catch { /* token expired or Discord unavailable: keep the stored profile */ }
+    }
+    return { user: { id: s.discordUserId, username, avatar }, csrfToken: s.csrfToken };
   });
 
   app.get('/api/guilds', async (req, reply) => {

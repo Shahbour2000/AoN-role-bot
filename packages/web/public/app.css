@@ -489,19 +489,7 @@ pre, .probe-pre { margin: var(--sp-2) 0; padding: var(--sp-3) var(--sp-4); max-i
 .l-nav { display: flex; gap: var(--sp-1); flex-wrap: wrap; }
 .hero { position: relative; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr); gap: var(--sp-7); align-items: center; padding-block: clamp(2.5rem, 7vw, 5.5rem); isolation: isolate; }
 .hero::before { content: ""; position: absolute; inset-block: -2rem; inset-inline: 0; z-index: -1; background: radial-gradient(ellipse 30% 55% at 76% 50%, rgb(201 161 92 / .12), transparent 100%); }
-/* Landing background, two options. Flat ink is the default; `body.has-map` lays the game's world map behind the hero and fades it
-   into the page (ocean #0a1624, land #1b2430, borders 8caad2 at 16%). Delete the class from landing.html to go back to flat. */
-body.has-map {
-  background-color: var(--bg);
-  background-image: linear-gradient(to bottom, rgb(13 13 14 / 0) 18%, rgb(13 13 14 / .55) 46%, rgb(13 13 14 / .92) 62%, var(--bg) 74%), radial-gradient(ellipse 70% 45% at 50% 0, rgb(10 22 36 / .8), transparent 70%), url("/static/brand/world-map.svg");
-  background-repeat: no-repeat, no-repeat, no-repeat;
-  background-position: 50% 0, 50% 0, 50% -150px;
-  background-size: 100% 1200px, 100% 760px, min(1500px, 118vw) auto;
-  background-attachment: scroll, scroll, scroll;
-}
-@media (max-width: 640px) {
-  body.has-map { background-position: 50% 0, 50% 0, 50% 0; background-size: 100% 900px, 100% 420px, min(760px, 190vw) auto; }
-}
+/* ------------------------------------------------------------------ 6 landing */
 .hero-copy { min-inline-size: 0; }
 .hero-logo { inline-size: min(100%, 320px); block-size: auto; aspect-ratio: 1; border-radius: 50%; justify-self: center; }
 .hero h1 { font-size: clamp(1.9rem, 4.4vw, 3rem); font-weight: 600; line-height: 1.15; letter-spacing: -.01em; max-inline-size: 18ch; margin-block: var(--sp-3) var(--sp-4); }
@@ -527,6 +515,23 @@ ul.checks .icon { color: var(--ok); margin-block-start: .3em; }
 .final-cta h2 { font-size: clamp(1.5rem, 3vw, 2.1rem); max-inline-size: 22ch; }
 .faq { max-inline-size: 760px; }
 .faq details { margin-block: var(--sp-2); background: var(--panel); border-radius: var(--r-md); }
+
+/* Landing background, two options. Flat ink is the default; `body.has-map` lays the game's world map behind the WHOLE page.
+   It is a fixed layer, not `background-attachment: fixed` (which iOS Safari paints as a scroll-attached image and repaints):
+   a fixed element is rasterised once and then only composited, so scrolling costs nothing and the map never disappears.
+   Colours from the game: ocean #0a1624, land #171f28, borders 8caad2 at 13%. Delete the class from landing.html for flat. */
+body.has-map { background: transparent; }
+body.has-map::before {
+  content: ""; position: fixed; inset: -8%; z-index: -1; pointer-events: none;   /* larger than the viewport: the map's own edges stay off-screen */
+  background-image: linear-gradient(rgb(13 13 14 / .3), rgb(13 13 14 / .3)), radial-gradient(ellipse 75% 50% at 50% 0, rgb(10 22 36 / .8), transparent 72%), url("/static/brand/world-map.svg");
+  background-repeat: no-repeat, no-repeat, no-repeat;
+  background-position: 50% 0, 50% 0, 50% 50%;
+  background-size: 100% 100%, 100% 720px, cover;
+}
+@media (max-width: 640px) {
+  /* a phone is tall and narrow: cover would crop the world to one continent, so the map is sized to the width and pinned high */
+  body.has-map::before { inset: -4%; background-position: 50% 0, 50% 0, 50% 18%; background-size: 100% 100%, 100% 380px, 200vw auto; }
+}
 
 /* ------------------------------------------------------------------ 7 responsive */
 @media (max-width: 1023px) {

@@ -48,6 +48,23 @@ describe('OAuth2 login flow', () => {
     expect(r2.headers['location']).toBe('/app');
     expect(r2.cookies.find((x) => x.name === 'aon_session')).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Lax', path: '/' });
   });
+  it('the session carries the Discord avatar, and a row that predates the avatar heals itself from Discord', async () => {
+    const c = await makeApp(); const l = await login(c, '42', [], 'code_42', 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6');
+    const me = (await c.app.inject({ method: 'GET', url: '/api/session', cookies: l.cookies })).json() as { user: { avatar: string | null } };
+    expect(me.user.avatar).toBe('a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6');                       // identify gives the hash and it reaches the dashboard
+    await c.db.query('UPDATE dashboard_sessions SET avatar=NULL');
+    const healed = (await c.app.inject({ method: 'GET', url: '/api/session', cookies: l.cookies })).json() as { user: { avatar: string | null } };
+    expect(healed.user.avatar).toBe('a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6');                   // an older session row is filled in, not left as initials
+    expect((await c.db.query<{ avatar: string | null }>('SELECT avatar FROM dashboard_sessions')).rows[0]!.avatar).toBe('a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6');
+  });
+  it('a revoked token leaves the avatar empty instead of failing the session', async () => {
+    const c = await makeApp(); const l = await login(c, '42', []);
+    await c.db.query('UPDATE dashboard_sessions SET avatar=NULL');
+    c.oauth.revoked.add('tok_code_42');
+    c.oauth.users.delete('code_42');                                                        // Discord answers 401 for the user lookup
+    const r = await c.app.inject({ method: 'GET', url: '/api/session', cookies: l.cookies });
+    expect(r.statusCode).toBe(200); expect((r.json() as { user: { avatar: string | null } }).user.avatar).toBeNull();
+  });
   it('every login issues a brand-new session token (no fixation) and a replayed state is useless', async () => {
     const c = await makeApp(); const a = await login(c, '42', [], 'k1'); const b = await login(c, '42', [], 'k2');
     expect(a.cookies['aon_session']).not.toBe(b.cookies['aon_session']);
