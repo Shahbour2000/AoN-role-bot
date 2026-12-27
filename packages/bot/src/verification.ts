@@ -66,8 +66,9 @@ export async function openTicket(c: VerifyCtx, username: string | undefined): Pr
   const lang = await langOf(c); const now = nowOf(c.deps);
   const global = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId);      // another server's unproven assertion is not an identity here
   if (global) {
-    const ens = await ensureGuildLink(c.deps.db, { guildId: c.guildId, discordUserId: c.userId });   // explicit use of the bot in this server: no second verification
+    const ens = await ensureGuildLink(c.deps.db, { guildId: c.guildId, discordUserId: c.userId, explicit: true });   // explicit use of the bot in this server: no second verification
     if (ens.status === 'approval_required') return requestApproval(c, lang, global);                  // this server asks an administrator first: identity stays global, citizenship waits
+    if (ens.status === 'held_by_suspended') return { content: t(lang, 'vt_old_link_here') };
     const sn = await syncNote(c, lang); await afterVerified(c, sn);                                     // an existing global link activated in THIS server uses this server's setting
     // Logged only when this server's link was actually created now (repeated /verify by an already activated member is not an event).
     if (ens.status === 'created') await logEvent(c, { guildId: c.guildId, kind: 'activated', discordUserId: c.userId, playerId: global.playerId, playerUsername: global.username, payload: { ...payloadOf(sn), ...(global.verifiedInGuild === null ? {} : { originThisServer: global.verifiedInGuild === c.guildId }) } });
@@ -82,14 +83,22 @@ export async function openTicket(c: VerifyCtx, username: string | undefined): Pr
   return create(c, lang, res.data.id, res.data.username);
 }
 
-async function create(c: VerifyCtx, lang: Lang, playerId: string, username: string | null): Promise<Reply> {
-  const r = await createAttempt(c.deps.db, { guildId: c.guildId, discordUserId: c.userId, playerId, username, now: nowOf(c.deps) });
+async function create(c: VerifyCtx, lang: Lang, playerId: string, username: string | null, replace = false): Promise<Reply> {
+  const r = await createAttempt(c.deps.db, { guildId: c.guildId, discordUserId: c.userId, playerId, username, replace, now: nowOf(c.deps) });
   if (!r.ok) {
     if (r.code === 'ALREADY_LINKED_SELF') return openTicket(c, undefined);
     if (r.code === 'USER_LINKED_OTHER') { const g = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId); return { content: t(lang, 'vt_user_linked_other', { name: esc(g?.username ?? g?.playerId ?? '?') }) }; }
-    return { content: t(lang, r.code === 'PLAYER_LINKED_OTHER' ? 'vt_player_taken' : 'vt_rate_limited') };
+    // The other account is never named.
+    if (r.code === 'PLAYER_LINKED_OTHER') return { content: t(lang, 'vt_replace_ask', { name: esc(username ?? playerId) }), buttons: [{ id: `vr:${playerId}:${(username ?? '').slice(0, 60)}`, label: t(lang, 'vt_replace_btn'), primary: true }] };
+    return { content: t(lang, 'vt_rate_limited') };
   }
   return { content: t(lang, 'vt_instructions', { name: esc(username ?? playerId), id: playerId, code: r.code, exp: `<t:${Math.floor(r.expiresAt.getTime() / 1000)}:R>` }), buttons: ticketButtons(lang, r.attemptId) };
+}
+
+/** The "replace it" button: same verification, with the member's consent to move the proof recorded on the attempt. */
+export async function confirmReplace(c: VerifyCtx, customId: string): Promise<Reply> {
+  const [, playerId, ...name] = customId.split(':');
+  return create(c, await langOf(c), playerId!, name.join(':') || null, true);
 }
 
 /** "Check verification". Order matters: ownership/expiry/limits (database) -> real API data -> proof -> one transaction. */
@@ -126,6 +135,10 @@ export async function checkTicket(c: VerifyCtx, attemptId: string): Promise<Repl
   }
   if (done.displaced) for (const g of done.displaced.guilds) await removeGrantedRoles(c.deps, g.guildId, done.displaced.discordUserId, g.managedRoleIds);   // the unproven claimant loses what that claim granted
   if (done.replacedOwn) for (const g of done.replacedOwn.guilds) await removeGrantedRoles(c.deps, g.guildId, done.replacedOwn.discordUserId, g.managedRoleIds);
+  if (done.held) {
+    await logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf({ text: '', ok: false, sync: null, unverified: null }) } });
+    return { content: t(lang, 'vt_old_link_here') };
+  }
   if (done.approvalRequired) {
     // The proof is recorded (global identity); THIS server's citizenship waits for an administrator. No server link, no roles, no Unverified-role removal yet.
     await logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf({ text: '', ok: false, sync: null, unverified: null }), displacedLegacy: !!done.displaced } });
@@ -178,7 +191,7 @@ export async function finishCitizenship(c: VerifyCtx, a: { playerId: string; use
   const global = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId);
   if (!global || global.playerId !== a.playerId) return { ok: false, error: 'identity_changed' };      // never grant roles for an identity that is no longer the approved one
   const ens = await ensureGuildLink(c.deps.db, { guildId: c.guildId, discordUserId: c.userId, bypassApproval: true });
-  if (ens.status === 'no_global_link' || ens.status === 'approval_required') return { ok: false, error: 'link_not_created' };
+  if (ens.status === 'no_global_link' || ens.status === 'approval_required' || ens.status === 'held_by_suspended') return { ok: false, error: 'link_not_created' };
   const sn = await syncNote(c, lang);
   if (!sn.sync) return { ok: false, error: 'sync_unavailable' };
   await afterVerified(c, sn);

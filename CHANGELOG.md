@@ -18,6 +18,12 @@ The owner's brief: the dashboard and the landing page should look like the game,
 - `m4-ui`, `redesign-ui`, `arabic-review`, `contact-card`: 49 assertions. The one that pinned the select chevron's two gradients now pins the SVG arrow and its RTL mirror.
 - `auth`: the avatar reaches the session, an old row is backfilled on its own, and a revoked token leaves the initial without failing the session.
 
+## Unlink is per server; a proven account moves only by a new proof
+**Migration `0029_link_transfer.sql`**: needs the owner's approval before any redeploy (it runs at start).
+- An administrator's unlink no longer releases the global proof. The link stays removed in that server until the member runs `/link`. Links removed before this change are not covered.
+- `/link` for an account proven elsewhere asks to replace it, then verifies with a company code.
+- Other servers keep the old link as **suspended** until their administrator unlinks it. Nothing there changes automatically.
+
 ## Admin unlink also releases the proven global link
 
 No migration. `packages/db/src/links-repo.ts`, its two callers, `docs/VERIFICATION.md`.

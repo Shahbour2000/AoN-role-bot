@@ -432,7 +432,7 @@ export interface ActiveLink { id: string; discordUserId: string; playerId: strin
 
 export async function listActiveLinks(db: Db, guildId: string): Promise<ActiveLink[]> {
   const { rows } = await db.query<{ id: string; discord_user_id: string; player_id: string; last_damage: string | null; rank_below_since: Date | null }>(
-    `SELECT id, discord_user_id, player_id, last_damage, rank_below_since FROM account_links WHERE guild_id=$1 AND status IN ('verified','admin_linked') ORDER BY requested_at`, [guildId]);
+    `SELECT id, discord_user_id, player_id, last_damage, rank_below_since FROM account_links WHERE guild_id=$1 AND status IN ('verified','admin_linked') AND suspended_at IS NULL ORDER BY requested_at`, [guildId]);
   return rows.map((r) => ({ id: r.id, discordUserId: r.discord_user_id, playerId: r.player_id, lastDamage: r.last_damage === null ? null : Number(r.last_damage), rankBelowSince: r.rank_below_since }));
 }
 export async function getActiveLinkForUser(db: Db, guildId: string, discordUserId: string): Promise<ActiveLink | null> {
@@ -586,7 +586,7 @@ export async function findLinkForUser(db: Db, guildId: string, discordUserId: st
 }
 
 // ---- dashboard read models ----------------------------------------------------------------------
-export interface LinkDetail { id: string; discordUserId: string; playerId: string; username: string | null; status: string; method: string; conflict: boolean; requestedAt: Date; reviewedBy: string | null; lastSyncedAt: Date | null; lastDamage: number | null; managedRoleIds: string[] }
+export interface LinkDetail { suspendedAt: Date | null; id: string; discordUserId: string; playerId: string; username: string | null; status: string; method: string; conflict: boolean; requestedAt: Date; reviewedBy: string | null; lastSyncedAt: Date | null; lastDamage: number | null; managedRoleIds: string[] }
 export async function listLinksDetailed(db: Db, guildId: string, o: { status?: string; search?: string; limit?: number; offset?: number } = {}): Promise<LinkDetail[]> {
   const params: unknown[] = [guildId]; let where = 'guild_id=$1';
   if (o.status) { params.push(o.status); where += ` AND status=$${params.length}`; }
@@ -594,9 +594,9 @@ export async function listLinksDetailed(db: Db, guildId: string, o: { status?: s
   const term = o.search?.trim().slice(0, 60);
   if (term) { params.push(`%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, term); where += ` AND (player_username ILIKE $${params.length - 1} ESCAPE '\\' OR player_id=$${params.length} OR discord_user_id=$${params.length})`; }
   params.push(Math.min(o.limit ?? 50, 200), o.offset ?? 0);
-  const { rows } = await db.query<{ id: string; discord_user_id: string; player_id: string; player_username: string | null; status: string; method: string; conflict: boolean; requested_at: Date; reviewed_by: string | null; last_synced_at: Date | null; last_damage: string | null; managed_role_ids: string[] }>(
+  const { rows } = await db.query<{ id: string; discord_user_id: string; player_id: string; player_username: string | null; status: string; method: string; conflict: boolean; requested_at: Date; reviewed_by: string | null; last_synced_at: Date | null; last_damage: string | null; managed_role_ids: string[]; suspended_at: Date | null }>(
     `SELECT * FROM account_links WHERE ${where} ORDER BY requested_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
-  return rows.map((r) => ({ id: r.id, discordUserId: r.discord_user_id, playerId: r.player_id, username: r.player_username, status: r.status, method: r.method, conflict: r.conflict, requestedAt: r.requested_at, reviewedBy: r.reviewed_by, lastSyncedAt: r.last_synced_at, lastDamage: r.last_damage === null ? null : Number(r.last_damage), managedRoleIds: r.managed_role_ids }));
+  return rows.map((r) => ({ id: r.id, discordUserId: r.discord_user_id, playerId: r.player_id, username: r.player_username, status: r.status, method: r.method, conflict: r.conflict, requestedAt: r.requested_at, reviewedBy: r.reviewed_by, lastSyncedAt: r.last_synced_at, lastDamage: r.last_damage === null ? null : Number(r.last_damage), managedRoleIds: r.managed_role_ids, suspendedAt: r.suspended_at }));
 }
 export async function countLinksByStatus(db: Db, guildId: string): Promise<Record<string, number>> {
   const { rows } = await db.query<{ status: string; n: string }>('SELECT status, count(*)::text AS n FROM account_links WHERE guild_id=$1 GROUP BY status', [guildId]);

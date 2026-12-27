@@ -788,7 +788,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const a = await guard(req, reply, { write: true }); if (!a) return;
     const b = z.object({ discordUserId: z.string().regex(SNOWFLAKE) }).strict().safeParse(req.body);
     if (!b.success) return fail(reply, 422, 'validation');
-    const removed = await unlinkWithRoles(db, { guildId: a.guildId, actorId: a.session.discordUserId, discordUserId: b.data.discordUserId, releaseProvenGlobal: true });
+    const removed = await unlinkWithRoles(db, { guildId: a.guildId, actorId: a.session.discordUserId, discordUserId: b.data.discordUserId });
     if (!removed.length) return fail(reply, 404, 'not_found');
     const granted = removed.flatMap((r) => r.managedRoleIds);
     if (granted.length && deps.onUnlinked) await deps.onUnlinked(a.guildId, b.data.discordUserId, granted).catch((e) => log(`unlink cleanup failed: ${e instanceof Error ? e.message.slice(0, 80) : 'error'}`));

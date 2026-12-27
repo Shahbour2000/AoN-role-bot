@@ -7,7 +7,7 @@ import { getProfileCardSettings, getProfileMessage,
 import { publishVerificationPanel, syncGuild, syncOneUser, type DiscordGateway, type PanelPublisher, type GameData, type GuildSyncDeps, type UserSyncResult } from '@aon/sync';
 import { t, type Lang, type MsgKey } from './messages.js';
 import { buildProfileEmbed, type EmbedJson } from './profile-card.js';
-import { awaitingApprovalNote, checkTicket, closeTicket, newCode, openTicket } from './verification.js';
+import { confirmReplace, awaitingApprovalNote, checkTicket, closeTicket, newCode, openTicket } from './verification.js';
 import { handleApplicationButton } from './applications.js';
 import { EMBASSY_OPEN_BUTTON, handleEmbassyOpen, handleLegacyEmbassyButton } from './embassy.js';
 import { describeSync, esc, gameFailure, removeGrantedRoles, syncDeps } from './shared.js';
@@ -221,7 +221,7 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
     case 'admin/unlink': {
       if (!(await needAdmin())) return;
       const target = inv.user('user');
-      const removed = target ? await unlinkWithRoles(deps.db, { guildId: inv.guildId, actorId: inv.userId, discordUserId: target, releaseProvenGlobal: true }) : [];
+      const removed = target ? await unlinkWithRoles(deps.db, { guildId: inv.guildId, actorId: inv.userId, discordUserId: target }) : [];
       if (target && removed.length) await removeGrantedRoles(deps, inv.guildId, target, removed.flatMap((r) => r.managedRoleIds));
       return inv.reply({ content: t(lang, removed.length ? 'unlink_done' : 'unlink_none') });
     }
@@ -258,6 +258,7 @@ async function handleVerificationButton(deps: BotDeps, inv: ButtonInvocation, ki
   }
   await inv.deferUpdate?.();
   if (!id) return inv.update({ content: t(lang, 'vt_gone') });
+  if (kind === 'vr') return inv.update(await confirmReplace(ctx, inv.customId));
   return inv.update(kind === 'vc' ? await checkTicket(ctx, id) : kind === 'vn' ? await newCode(ctx, id) : await closeTicket(ctx, id));
 }
 
@@ -266,7 +267,7 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
   sweep(nowMs);
   const [kind, tk] = inv.customId.split(':');
   const lang: Lang = inv.guildId ? (await getGuildConfig(deps.db, inv.guildId))?.language ?? 'en' : 'en';
-  if (kind === 'vt' || kind === 'vc' || kind === 'vn' || kind === 'vx') return handleVerificationButton(deps, inv, kind, tk, lang);
+  if (kind === 'vt' || kind === 'vc' || kind === 'vn' || kind === 'vx' || kind === 'vr') return handleVerificationButton(deps, inv, kind, tk, lang);
   if (inv.customId === EMBASSY_OPEN_BUTTON) return handleEmbassyOpen(deps, inv, lang);          // the embassy panel's button: opens the member's embassy ticket (identity re-read from the interaction)
   if (kind === 'em') return handleLegacyEmbassyButton(inv, lang);                                  // the retired /embassy command's button: answered, never acted on
   if (kind === 'ap') return handleApplicationButton(deps, inv, lang);          // approve / reject on a review message (authorization is re-checked inside)

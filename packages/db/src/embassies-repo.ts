@@ -213,7 +213,7 @@ export async function recordGrant(db: Db, auth: Scoped, o: { ok: boolean; error?
 export async function listPendingGrants(db: Db, nowIn?: Date, limit = 25, leaseMs: number = EMBASSY_LIFECYCLE.claimLeaseMs): Promise<EmbassyAuthorization[]> {
   const now = await dbNow(db, nowIn);
   return (await db.query<ARow>(`UPDATE embassy_authorizations SET grant_next_attempt_at=$3 WHERE id IN (
-      SELECT id FROM embassy_authorizations WHERE status='granting' AND grant_attempts < 10 AND (grant_next_attempt_at IS NULL OR grant_next_attempt_at <= $1) ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING *`,
+      SELECT id FROM embassy_authorizations WHERE status='granting' AND suspended_at IS NULL AND grant_attempts < 10 AND (grant_next_attempt_at IS NULL OR grant_next_attempt_at <= $1) ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING *`,
     [now, limit, new Date(now.getTime() + leaseMs)])).rows.map(mapA);
 }
 /** Dashboard "try again": clears the error and the back-off of one pending authorization. */
@@ -333,7 +333,7 @@ export async function claimAuthorizationsForRun(db: Db, o: { guildId: string; ru
   const now = await dbNow(db, o.now);
   return (await db.query<ARow>(
     `WITH due AS MATERIALIZED (
-       SELECT id FROM embassy_authorizations WHERE guild_id=$1 AND status='active' AND last_check_run IS DISTINCT FROM $2 AND (last_check_run_started_at IS NULL OR last_check_run_started_at <= $7) AND (lifecycle_claim_token IS NULL OR lifecycle_claim_expires_at <= $3)
+       SELECT id FROM embassy_authorizations WHERE guild_id=$1 AND status='active' AND suspended_at IS NULL AND last_check_run IS DISTINCT FROM $2 AND (last_check_run_started_at IS NULL OR last_check_run_started_at <= $7) AND (lifecycle_claim_token IS NULL OR lifecycle_claim_expires_at <= $3)
        ORDER BY created_at LIMIT $6 FOR UPDATE SKIP LOCKED)
      UPDATE embassy_authorizations a SET lifecycle_claim_token=$4, lifecycle_claim_expires_at=$5 FROM due WHERE a.id=due.id AND a.guild_id=$1 RETURNING a.*`,
     [o.guildId, o.runKey, now, o.token, new Date(now.getTime() + (o.leaseMs ?? EMBASSY_LIFECYCLE.claimLeaseMs)), o.limit ?? 500, o.runStartedAt ?? now])).rows.map(mapA);

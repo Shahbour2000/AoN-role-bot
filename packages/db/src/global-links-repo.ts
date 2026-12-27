@@ -48,18 +48,22 @@ export async function getUsableGlobalLinkForUser(db: Db, guildId: string, discor
  * link here yet. NOTHING was changed: the caller opens (or finds) a citizenship application instead. Members who are already linked here are never
  * affected, and the approval completion calls this with `bypassApproval` after an administrator approved.
  */
-export type EnsureResult = { status: 'created' | 'exists'; linkId: string } | { status: 'no_global_link' } | { status: 'approval_required' };
+export type EnsureResult = { status: 'created' | 'exists'; linkId: string } | { status: 'no_global_link' } | { status: 'approval_required' } | { status: 'held_by_suspended' };
 /** Makes the member's global link usable in this server (idempotent). Called only on an explicit user action in that server. */
-export async function ensureGuildLink(db: Db, a: { guildId: string; discordUserId: string; bypassApproval?: boolean }): Promise<EnsureResult> {
+export async function ensureGuildLink(db: Db, a: { guildId: string; discordUserId: string; bypassApproval?: boolean; explicit?: boolean }): Promise<EnsureResult> {
   return db.tx(async (t) => ensureGuildLinkTx(t, a));
 }
-export async function ensureGuildLinkTx(t: Db, a: { guildId: string; discordUserId: string; bypassApproval?: boolean }): Promise<EnsureResult> {
+export async function ensureGuildLinkTx(t: Db, a: { guildId: string; discordUserId: string; bypassApproval?: boolean; /** the member ran /link or finished a verification */ explicit?: boolean }): Promise<EnsureResult> {
   const g = (await t.query<Row>(`SELECT * FROM global_links WHERE status='active' AND discord_user_id=$1 FOR SHARE`, [a.discordUserId])).rows[0];
   if (!g) return { status: 'no_global_link' };
   const mine = (await t.query<{ id: string; player_id: string }>(`SELECT id, player_id FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND status IN ('verified','admin_linked')`, [a.guildId, a.discordUserId])).rows[0];
   if (mine && mine.player_id === g.player_id) return { status: 'exists', linkId: mine.id };
   // Phase 6.4: only a PROVEN identity travels between servers. An administrator's assertion (forced / staff approved) or a legacy name claim counts where it was made and nowhere else.
   if (!usableIn(g.method, g.verified_in_guild ?? null, a.guildId)) return mine ? { status: 'exists', linkId: mine.id } : { status: 'no_global_link' };
+  if (a.explicit) await t.query('UPDATE account_links SET admin_unlinked=false WHERE guild_id=$1 AND discord_user_id=$2 AND admin_unlinked', [a.guildId, a.discordUserId]);
+  else if ((await t.query('SELECT 1 FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND admin_unlinked', [a.guildId, a.discordUserId])).rows.length) return { status: 'no_global_link' };
+  // An old account's suspended link still holds this game account here: only an administrator of this server removes it.
+  if ((await t.query(`SELECT 1 FROM account_links WHERE guild_id=$1 AND player_id=$2 AND discord_user_id<>$3 AND status IN ('verified','admin_linked') AND suspended_at IS NOT NULL`, [a.guildId, g.player_id, a.discordUserId])).rows.length) return { status: 'held_by_suspended' };
   if (!a.bypassApproval) {
     const gate = (await t.query<{ r: boolean }>('SELECT citizenship_approval_required AS r FROM guilds WHERE guild_id=$1', [a.guildId])).rows[0];
     if (gate?.r) return { status: 'approval_required' };
@@ -100,4 +104,23 @@ export async function unlinkGlobalSelf(db: Db, a: { discordUserId: string; guild
 export async function recoverGlobalLink(db: Db, a: { playerId: string; operator: string; reason: string }): Promise<GlobalUnlinkResult | null> {
   if (!a.reason.trim()) throw new Error('a reason is required');
   return db.tx((t) => unlinkGlobalTx(t, { by: { playerId: a.playerId }, actorId: `operator:${a.operator}`, action: 'link.recovered', reason: a.reason, auditGuildId: '*' }));
+}
+
+/**
+ * The member proved, from a new Discord account, a game account proven by another one. The proof moves. The old link ends in THIS server; in every
+ * other server it is only marked suspended: nothing is removed there until that server's administrator does it.
+ */
+export async function transferProofTx(t: Db, a: { old: { id: string; discordUserId: string; playerId: string; method: GlobalMethod }; newUserId: string; guildId: string }): Promise<GlobalUnlinkResult> {
+  const o = a.old;
+  await t.query(`UPDATE global_links SET status='unlinked', unlinked_at=now(), unlinked_by=$2, unlink_reason='moved by a new ownership proof' WHERE id=$1`, [o.id, a.newUserId]);
+  const here = (await t.query<{ managed_role_ids: string[] }>(
+    `WITH target AS (SELECT id, managed_role_ids FROM account_links WHERE guild_id=$1 AND discord_user_id=$2 AND player_id=$3 AND status IN ('verified','admin_linked','pending') FOR UPDATE)
+     UPDATE account_links l SET status='unlinked', reviewed_at=now(), managed_role_ids='{}' FROM target WHERE l.id=target.id AND l.guild_id=$1 RETURNING target.managed_role_ids AS managed_role_ids`, [a.guildId, o.discordUserId, o.playerId])).rows;
+  const others = (await t.query<{ guild_id: string }>(
+    `UPDATE account_links SET suspended_at=now() WHERE guild_id<>$1 AND discord_user_id=$2 AND player_id=$3 AND status IN ('verified','admin_linked') RETURNING guild_id`, [a.guildId, o.discordUserId, o.playerId])).rows;
+  await t.query(`UPDATE embassy_authorizations SET suspended_at=now() WHERE guild_id<>$1 AND discord_user_id=$2 AND player_id=$3 AND status<>'revoked'`, [a.guildId, o.discordUserId, o.playerId]);
+  // This server's log names the old account only if it was linked here; other servers never learn where the proof went.
+  await audit(t, { guildId: a.guildId, actor: a.newUserId, action: 'link.displaced_by_verification', target: o.playerId, details: here.length ? { discordUserId: o.discordUserId } : {} });
+  for (const r of others) await audit(t, { guildId: r.guild_id, actor: null, action: 'link.suspended', target: o.playerId, details: { discordUserId: o.discordUserId } });
+  return { discordUserId: o.discordUserId, playerId: o.playerId, method: o.method, guilds: here.length ? [{ guildId: a.guildId, managedRoleIds: here.flatMap((r) => r.managed_role_ids) }] : [] };
 }

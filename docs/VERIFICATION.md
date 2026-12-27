@@ -30,10 +30,17 @@
 | Only the ticket's owner can use its buttons (someone else's id is "not found") | `beginCheck` (`WHERE discord_user_id=`) |
 | A code from another ticket never verifies (hash is bound to the attempt) | `hashVerificationCode` |
 | Two members racing for one game account: exactly one wins; double-click cannot create two links | row locks + unique indexes (tested on PostgreSQL 16) |
-| A **proven** link is never displaced by a server administrator or another ticket | `createAttempt`, `completeVerification`, `forceLink` |
+| A **proven** link is never displaced by a server administrator. It moves only when the game account is proven again from another Discord account, after the member confirms "replace it?" | `createAttempt`, `completeVerification`, `forceLink` |
 | An **unproven** link (legacy self-claim, staff approval, forced link) **is** replaced when the real owner proves ownership; its roles are removed; audited | `completeVerification` |
-| Unlinking: members `/unlink` themselves (all servers). A server admin's `/admin unlink` ends the link **in that server** and also releases the **proven** global link for that player (owner's decision, 2026-12-23), so the game account can be linked again from a new Discord account; links in other servers are untouched and the release is audited as `link.global_released`. Lost-account recovery of a proven link is an **operator** action (`scripts/recover-link.ts`, reason mandatory, audited) because it affects every server | `unlinkGlobalSelf`, `unlinkWithRoles`, `recoverGlobalLink` |
+| Unlinking: members `/unlink` themselves (all servers). A server admin's unlink is **for that server only**; the link stays removed there until the member runs `/link`. It never releases a proof. Lost accounts move by a new proof (below); `scripts/recover-link.ts` remains for the operator | `unlinkGlobalSelf`, `unlinkWithRoles`, `recoverGlobalLink` |
 | Every step is audited: `verification.opened / verified / expired / locked / cancelled / api_incomplete / panel_posted`, `link.global_materialized`, `link.displaced_by_verification`, `link.recovered` | `audit_events` |
+
+## Moving a proven account to a new Discord account
+- The new account runs `/link`, confirms "replace it?" (the old account is not named) and passes the company-code check.
+- The proof moves. In the server where this happens the old link ends and its roles are removed.
+- In **every other server** the old link is only **suspended**: synchronization skips it, its ambassador authorizations are not checked or re-granted, and no role is added or removed. The new account cannot join that server until an administrator there presses unlink on the suspended row (dashboard, Links).
+- Unlinking or recovering the new account later does not lift a suspension.
+- Migration `0029` is needed. Migrations run when the service starts, so approval has to come **before** a redeploy.
 
 ## Migration 0009 (forward-only, runs automatically at start)
 Creates `global_links` and `verification_attempts`, adds `guilds.verification_channel_id`, widens `account_links.method` with `global_link`,
