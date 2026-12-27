@@ -43,7 +43,7 @@ describe('M4 design system (static)', () => {
     expect(noComments).not.toMatch(/\bfloat:\s*(left|right)/);
   });
   it('mirrors the only physical value it needs (the select chevron) for RTL', () => {
-    expect(M4).toMatch(/select \{[^}]*background-position:\s*right \.95rem center, right \.62rem center/); expect(M4).toMatch(/:root\[dir="rtl"\] select\s*\{[^}]*background-position:\s*left \.62rem center, left \.95rem center/);
+    expect(M4).toMatch(/select \{[^}]*background-image:\s*url\("data:image\/svg\+xml/); expect(M4).toMatch(/select \{[^}]*background-position:\s*right \.95rem center/); expect(M4).toMatch(/:root\[dir="rtl"\] select\s*\{[^}]*background-position:\s*left \.95rem center/);
     expect(M4).toMatch(/\.nav a\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--panel-3\)/);               // the current page is a raised plate (no physical-side marker left)
     expect(M4).toMatch(/\.rail-item\.active\s*\{[^}]*inset 0 0 0 1px rgb\(201 161 92/);                          // the active server is ringed in brass, as the game marks the open tab
   });
