@@ -118,13 +118,13 @@ describe('motion layer (GSAP) is optional and respectful', () => {
 });
 
 describe('internal dashboard redesign (M5c)', () => {
-  it('ships Poppins for Latin with Plex Arabic as the Arabic fallback, and the shell rules (rail, server header, user pill, nav pill)', () => {
+  it('ships Saira for Latin with Plex Arabic as the Arabic fallback, and the shell rules (rail, server header, user pill, nav pill)', () => {
     const css = read('app.css');
-    for (const w of [400, 500, 600, 700]) expect(existsSync(join(PUB, `fonts/poppins-latin-${w}.woff2`))).toBe(true);
-    expect(existsSync(join(PUB, 'fonts/LICENSE-Poppins-OFL.txt'))).toBe(true);
-    expect(css).toMatch(/--font:\s*"Poppins",\s*"Plex"/);
+    expect(existsSync(join(PUB, 'fonts/saira-latin-var.woff2'))).toBe(true);                       // the game's own Latin face (Age of Nations identity)
+    expect(existsSync(join(PUB, 'fonts/LICENSE-Saira-OFL.txt'))).toBe(true);
+    expect(css).toMatch(/--font:\s*"Saira",\s*"Plex"/);
     for (const sel of ['.rail {', '.rail-item {', '.srv-head {', '.user-pill {', '.nav-title {', '.shortcut {', '.sec-title']) expect(css, sel).toContain(sel);
-    expect(css).toMatch(/\.nav a\[aria-current="page"\]\s*\{[^}]*var\(--brand-strong\)/);
+    expect(css).toMatch(/\.nav a\[aria-current="page"\]\s*\{[^}]*var\(--panel-3\)/);            // the current page is a raised plate ringed in brass
   });
   it('the shell has a server rail, a collapsible nav, and the user pill carries #who and #logout', () => {
     const h = read('app.html');
