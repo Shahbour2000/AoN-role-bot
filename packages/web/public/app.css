@@ -184,7 +184,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 input[type="number"] { inline-size: 11ch; } input.wide { inline-size: min(100%, 24ch); }
 input[type="color"] { padding: .2rem; cursor: pointer; inline-size: 3.2rem; }
 input[type="checkbox"], input[type="radio"] { inline-size: 1.1rem; block-size: 1.1rem; min-block-size: 0; accent-color: var(--brand); vertical-align: middle; }
-select { appearance: none; max-inline-size: 100%; text-overflow: ellipsis; padding-inline-end: 2.2rem; background-repeat: no-repeat; background-size: .58rem .4rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23a1a1a6' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-position: right .95rem center; }
+select { appearance: none; max-inline-size: 100%; text-overflow: ellipsis; padding-inline-end: 2.2rem; background-repeat: no-repeat; background-size: .58rem .4rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23a1a1a6' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-position: right .95rem center; }
 :root[dir="rtl"] select { background-position: left .95rem center; }
 textarea { line-height: 1.55; }
 input::placeholder, textarea::placeholder { color: var(--faint); }
