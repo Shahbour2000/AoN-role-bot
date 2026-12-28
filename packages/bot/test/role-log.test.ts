@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { actorFromReason, reasonWithActor, runAsActor } from '@aon/core';
-import { listRoleChanges, setRoleLogSettings } from '@aon/db';
-import { deliverRoleLog, recordRoleEntry } from '../src/role-log.js';
+import { listRoleChanges, roleLogWatermarks, setRoleLogSettings } from '@aon/db';
+import { backfillRoleLog, deliverRoleLog, recordRoleEntry } from '../src/role-log.js';
 import { botSetup } from './bot-harness.js';
 
 const BOT = '900000000000000001', ADMIN = '900000000000000002', USER = '900000000000000003';
@@ -38,5 +38,24 @@ describe('role change log', () => {
     await recordRoleEntry(db, 'A', entry('3', ADMIN, null), BOT, names);
     await flush(); expect(sent).toHaveLength(1);
     expect(await listRoleChanges(db, 'A')).toHaveLength(3);
+  });
+});
+
+describe('catch-up after downtime', () => {
+  const at = (ms: number) => String(BigInt(ms - 1_420_070_400_000) << 22n);
+
+  it('records only what is newer than the mark, in order, with its real time, and posts nothing', async () => {
+    const db = await world(); await setRoleLogSettings(db, 'A', { enabled: true, channelId: '700000' }, ADMIN);
+    const [old, mid, fresh] = [at(Date.now() - 3 * 3600_000), at(Date.now() - 2 * 3600_000), at(Date.now() - 3600_000)];
+    const all = [entry(fresh!, ADMIN, null, '$remove'), entry(mid!, ADMIN, null), entry(old!, ADMIN, null)];
+    expect(await backfillRoleLog(db, 'A', old, async () => all, BOT, names)).toBe(2);
+    expect(await backfillRoleLog(db, 'A', undefined, async () => all, BOT, names)).toBe(0);
+    const rows = await listRoleChanges(db, 'A');
+    expect(rows.map((r) => r.entryId)).toEqual([fresh, mid]);
+    expect(Date.now() - rows[0]!.createdAt.getTime()).toBeGreaterThan(3_500_000);
+    expect((await roleLogWatermarks(db)).get('A')).toBe(fresh);
+    const sent: string[] = [];
+    await deliverRoleLog(db, async (_g, _c, text) => { sent.push(text); }, () => undefined);
+    expect(sent).toEqual([]);
   });
 });

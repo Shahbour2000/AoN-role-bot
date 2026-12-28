@@ -136,7 +136,7 @@ export async function completeVerification(db: Db, a: { attemptId: string; disco
       if (oldUser) displaced = { discordUserId: oldUser, playerId: at.player_id, method: other?.method ?? 'company_verified', guilds: moved };
       if (other) await audit(t, { guildId: at.guild_id, actor: at.discord_user_id, action: 'link.displaced_by_verification', target: at.player_id, details: moved.some((m) => m.guildId === at.guild_id) ? { discordUserId: oldUser } : {} });
       const g = await ensureGuildLinkTx(t, { guildId: at.guild_id, discordUserId: at.discord_user_id, explicit: true });
-      await t.query(`UPDATE verification_attempts SET status='verified', closed_at=$2, close_reason='verified', last_result='verified', company_id=$3, displaced_legacy=$4 WHERE id=$1 AND guild_id=$5`, [at.id, now, a.companyId, displaced !== null, at.guild_id]);
+      await t.query(`UPDATE verification_attempts SET status='verified', closed_at=$2, close_reason='verified', last_result='verified', company_id=$3, displaced_legacy=$4 WHERE id=$1 AND guild_id=$5`, [at.id, now, a.companyId, other !== undefined && !isProof(other.method), at.guild_id]);
       await audit(t, { guildId: at.guild_id, actor: at.discord_user_id, action: 'verification.verified', target: at.player_id, details: { attemptId: at.id, companyId: a.companyId, alreadyLinked: !!exact && !upgraded, displacedUser: moved.some((m) => m.guildId === at.guild_id) ? displaced!.discordUserId : null } });
       return { ok: true, linkId: g.status === 'created' || g.status === 'exists' ? g.linkId : '', alreadyLinked: !!exact && !upgraded, displaced, replacedOwn, approvalRequired: g.status === 'approval_required', held: g.status === 'held_by_suspended' };
     });
@@ -157,4 +157,36 @@ export async function verificationStats(db: Db, guildId: string, now: Date = new
   for (const r of lm.rows) { byMethod[r.method] = Number(r.n); total += Number(r.n); }
   const rec = await db.query<Row>('SELECT * FROM verification_attempts WHERE guild_id=$1 ORDER BY created_at DESC LIMIT 20', [guildId]);
   return { last30d, linkedMembers: { total, byMethod }, recent: rec.rows.map((r) => ({ id: r.id, discordUserId: r.discord_user_id, playerId: r.player_id, playerUsername: r.player_username, status: r.status, createdAt: r.created_at, checkCount: r.check_count, lastResult: r.last_result })) };
+}
+
+export interface TimelineRow {
+  attemptId: string; discordUserId: string; playerId: string; playerUsername: string | null; outcome: AttemptStatus; createdAt: Date; closedAt: Date | null;
+  application: { seq: number; status: string; decidedBy: string | null; decidedAt: Date | null; reason: string | null } | null;
+}
+/**
+ * One server's verification attempts, newest first, each with the citizenship application that followed a successful one. Read from the tables
+ * that already keep them, so opened, expired and cancelled attempts are visible without a second copy. An overdue `pending` row reads as expired.
+ */
+export async function listVerificationTimeline(db: Db, guildId: string, o: { before?: string; limit?: number } = {}): Promise<TimelineRow[]> {
+  const { rows } = await db.query<Omit<TimelineRow, 'application'> & { seq: number | null; app_status: string | null; decided_by: string | null; decided_at: Date | null; decision_reason: string | null }>(
+    `SELECT a.id AS "attemptId", a.discord_user_id AS "discordUserId", a.player_id AS "playerId", a.player_username AS "playerUsername",
+            CASE WHEN a.status='pending' AND a.expires_at < now() THEN 'expired' ELSE a.status END AS outcome, a.created_at AS "createdAt", a.closed_at AS "closedAt",
+            p.seq, p.status AS app_status, p.decided_by, p.decided_at, p.decision_reason
+       FROM verification_attempts a
+       LEFT JOIN LATERAL (SELECT seq, status, decided_by, decided_at, decision_reason FROM applications
+              WHERE guild_id=$1 AND type='citizenship' AND applicant_discord_id=a.discord_user_id AND player_id=a.player_id AND a.status='verified' AND created_at >= a.created_at
+              ORDER BY created_at LIMIT 1) p ON true
+      WHERE a.guild_id=$1 AND ($2::uuid IS NULL OR (a.created_at, a.id) < (SELECT created_at, id FROM verification_attempts WHERE guild_id=$1 AND id=$2::uuid))
+      ORDER BY a.created_at DESC, a.id DESC LIMIT $3`, [guildId, o.before ?? null, Math.min(o.limit ?? 25, 100)]);
+  return rows.map(({ seq, app_status, decided_by, decided_at, decision_reason, ...r }) => ({
+    ...r, application: seq === null ? null : { seq, status: app_status!, decidedBy: decided_by, decidedAt: decided_at, reason: decision_reason } }));
+}
+/** The nationality the member holds in this server, read from the citizen roles the bot gave them. */
+export async function getMemberNationality(db: Db, guildId: string, discordUserId: string): Promise<{ kind: 'citizen' | 'proxy_citizen'; countryId: string | null } | null> {
+  const r = (await db.query<{ kind: 'citizen' | 'proxy_citizen'; country: string | null }>(
+    `SELECT m.kind, COALESCE(NULLIF(m.game_ref,''), g.country_id) AS country FROM account_links l
+       JOIN role_mappings m ON m.guild_id=l.guild_id AND m.discord_role_id = ANY(l.managed_role_ids) AND m.kind IN ('citizen','proxy_citizen')
+       JOIN guilds g ON g.guild_id=l.guild_id
+      WHERE l.guild_id=$1 AND l.discord_user_id=$2 AND l.status IN ('verified','admin_linked') ORDER BY (m.kind='citizen') DESC LIMIT 1`, [guildId, discordUserId])).rows[0];
+  return r ? { kind: r.kind, countryId: r.country } : null;
 }

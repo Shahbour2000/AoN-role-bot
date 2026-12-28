@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, runAsActor, setActor, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
-import { recordDiscordUnavailable } from '@aon/db';
+import { listVerificationTimeline, recordDiscordUnavailable } from '@aon/db';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, getRoleLogSettings, listRoleChanges, setRoleLogSettings, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
@@ -63,7 +63,7 @@ export interface WebDeps {
 }
 
 /** Manage Roles (role sync) + Manage Channels (private review channels) + View Channels + Send Messages + Embed Links + Read Message History. Servers that already installed the bot keep working without the new ones: review requests then fall back to dashboard-only decisions. */
-export const INVITE_PERMISSIONS = 0x10000000 + 0x10 + 0x400 + 0x800 + 0x4000 + 0x10000;
+export const INVITE_PERMISSIONS = 0x10000000 + 0x10 + 0x80 + 0x400 + 0x800 + 0x4000 + 0x10000;   // 0x80: View Audit Log, for the role change log
 const SESSION_COOKIE = 'aon_session';
 const OAUTH_COOKIE = 'aon_oauth';
 const SNOWFLAKE = /^\d{5,25}$/;
@@ -1467,6 +1467,13 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
         ...(q.data.member ? { discordUserId: q.data.member } : {}), ...(q.data.player ? { playerId: q.data.player } : {}), limit: q.data.limit, ...(q.data.cursor ? { cursor: q.data.cursor } : {}) });
       return { items: r.items, nextCursor: r.nextCursor, names: await historyNames(a.guildId, r.items, false) };
     } catch (e) { if (e instanceof InvalidHistoryFilterError) return fail(reply, 422, 'validation', { field: e.field }); throw e; }
+  });
+  app.get('/api/guilds/:guildId/verification/timeline', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    if (!histLimit(`h:${a.session.discordUserId}`)) return fail(reply, 429, 'rate_limited');
+    const before = (req.query as { before?: string }).before;
+    if (before !== undefined && !z.string().uuid().safeParse(before).success) return fail(reply, 422, 'validation');
+    return { items: await listVerificationTimeline(db, a.guildId, before ? { before } : {}) };
   });
   app.get('/api/guilds/:guildId/verification/history/:eventId', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;

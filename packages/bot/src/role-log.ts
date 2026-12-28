@@ -4,7 +4,7 @@ import { claimRoleDeliveries, getGuildConfig, markRoleDelivered, pruneRoleChange
 /** The parts of a Discord "member role update" audit log entry that the log needs. */
 export interface RoleEntry { id: string; targetId: string | null; executorId: string | null; reason: string | null; changes: readonly { key: string; new?: unknown }[] }
 
-export async function recordRoleEntry(db: Db, guildId: string, e: RoleEntry, botId: string, nameOf: (id: string) => Promise<string | null>): Promise<void> {
+export async function recordRoleEntry(db: Db, guildId: string, e: RoleEntry, botId: string, nameOf: (id: string) => Promise<string | null>, late: { at?: Date; silent?: boolean } = {}): Promise<void> {
   if (!e.targetId) return;
   // Only the bot's own reason is trusted to name somebody else: anyone can type a reason.
   const actorId = e.executorId === botId ? actorFromReason(e.reason) : e.executorId;
@@ -12,9 +12,30 @@ export async function recordRoleEntry(db: Db, guildId: string, e: RoleEntry, bot
   for (const c of e.changes) {
     if (c.key !== '$add' && c.key !== '$remove') continue;
     for (const role of (c.new ?? []) as { id: string; name: string }[]) {
-      await recordRoleChange(db, guildId, { entryId: e.id, userId: e.targetId, userName, roleId: role.id, roleName: role.name, added: c.key === '$add', actorId, actorName, reason: e.reason });
+      await recordRoleChange(db, guildId, { entryId: e.id, userId: e.targetId, userName, roleId: role.id, roleName: role.name, added: c.key === '$add', actorId, actorName, reason: e.reason, ...late });
     }
   }
+}
+
+/** A Discord id carries its creation time. */
+const timeOf = (id: string) => new Date(Number(BigInt(id) >> 22n) + 1_420_070_400_000);
+
+/**
+ * Records what Discord's audit log holds that is newer than `mark` (changes made while the bot was down; Discord keeps 45 days). Recorded with
+ * their real time and not posted to the channel. Without a mark there is no "missed": nothing is read. `page` returns newest first.
+ */
+export async function backfillRoleLog(db: Db, guildId: string, mark: string | undefined, page: (before?: string) => Promise<RoleEntry[]>, botId: string, nameOf: (id: string) => Promise<string | null>): Promise<number> {
+  if (!mark) return 0;
+  const missed: RoleEntry[] = [];
+  for (let before: string | undefined, n = 0; n < 50; n++) {
+    const entries = await page(before);
+    const fresh = entries.filter((e) => BigInt(e.id) > BigInt(mark));
+    missed.push(...fresh);
+    if (fresh.length < entries.length || entries.length < 100) break;
+    before = entries.at(-1)!.id;
+  }
+  for (const e of missed.reverse()) await recordRoleEntry(db, guildId, e, botId, nameOf, { at: timeOf(e.id), silent: true });
+  return missed.length;
 }
 
 const plain = (s: string) => s.replace(/([\\*_~`|<>@#\[\]()])/g, '\\$1');

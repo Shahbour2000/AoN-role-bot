@@ -25,6 +25,9 @@ export interface VerificationEventPayload {
   unverified?: { status: 'disabled' | 'absent' | 'removed' | 'skipped' | 'failed'; roleId?: string; reason?: string };
   checks?: number;                                // locked: how many checks were used
   method?: string;
+  /** Names as they were at the time: a role renamed or deleted later keeps its name in the log. */
+  roleNames?: Record<string, string>;
+  nationality?: { kind: 'citizen' | 'proxy_citizen'; countryId: string | null };
 }
 export interface VerificationEvent {
   id: string; guildId: string; kind: VerificationEventKind; discordUserId: string | null; playerId: string | null; playerUsername: string | null; attemptId: string | null;

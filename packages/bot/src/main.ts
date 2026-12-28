@@ -26,7 +26,8 @@ import { createLifecycle } from './lifecycle.js';
 import { createDiscordVerificationLogSink } from './verification-log-sink.js';
 import { startVerificationLogWorker } from './verification-log-worker.js';
 import { runAsActor } from '@aon/core';
-import { recordRoleEntry, startRoleLogWorker } from './role-log.js';
+import { backfillRoleLog, recordRoleEntry, startRoleLogWorker } from './role-log.js';
+import { roleLogWatermarks } from '@aon/db';
 
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
 /**
@@ -99,10 +100,21 @@ async function main() {
     }
   })()); });
 
+  const nameOf = (id: string) => client.users.fetch(id).then((u) => u.username, () => null);
+  // Catch-up after downtime. The marks are taken BEFORE connecting, so a live entry arriving first cannot hide the ones before it.
+  let marks = await roleLogWatermarks(db);
+  client.on(Events.ShardReconnecting, () => { void roleLogWatermarks(db).then((x) => { marks = x; }, () => undefined); });
+  client.on(Events.ShardReady, () => {
+    void life.track((async () => {
+      for (const g of client.guilds.cache.values()) {
+        await backfillRoleLog(db, g.id, marks.get(g.id), async (before) => [...(await g.fetchAuditLogs({ type: AuditLogEvent.MemberRoleUpdate, limit: 100, ...(before ? { before } : {}) })).entries.values()], client.user!.id, nameOf)
+          .catch((x) => log(`role log catch-up failed for a server: ${x instanceof Error ? x.message : x}`));
+      }
+    })());
+  });
   // Every role change in a server, whoever made it, comes from Discord's own audit log (needs View Audit Log; without it nothing arrives).
   client.on(Events.GuildAuditLogEntryCreate, (e, g) => {
     if (e.action !== AuditLogEvent.MemberRoleUpdate) return;
-    const nameOf = (id: string) => client.users.fetch(id).then((u) => u.username, () => null);
     void life.track(recordRoleEntry(db, g.id, e, client.user!.id, nameOf).catch((x) => log(`role log failed: ${x instanceof Error ? x.message : x}`)));
   });
   if (mode.workers) {

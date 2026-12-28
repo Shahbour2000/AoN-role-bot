@@ -1206,11 +1206,12 @@
       if (!req.current()) return;
       if (!r.ok) { detail.replaceChildren(el('p', { class: 'err', text: r.status === 404 ? t('vh_gone') : errText(r) })); return; }
       const it = r.data.item; const names = r.data.names || {}; const p = it.payload;
-      const roleList = (ids) => (ids.length ? el('span', { class: 'chips' }, ids.map((id) => nameNodeOf('role', id, names.roles && names.roles[id]))) : el('span', { class: 'muted', text: t('vh_none') }));
+      const roleList = (ids) => (ids.length ? el('span', { class: 'chips' }, ids.map((id) => el('span', {}, nameNodeOf('role', id, p.roleNames && p.roleNames[id] ? { state: 'ok', name: p.roleNames[id] } : names.roles && names.roles[id]), ' ', idChip(id, { compact: true })))) : el('span', { class: 'muted', text: t('vh_none') }));
       const kv = [[t('vh_when'), el('span', { text: fmtDate(it.createdAt) })], [t('vh_col_event'), el('span', { text: labelOf('vh_k', it.kind) })], [t('vh_col_member'), userNode(it, names)], [t('vh_col_player'), playerNode(it)]];
       if (!it.discordUsername && !it.discordDisplayName) kv.push(['', el('span', { class: 'muted', text: t('vh_no_discord_name') })]);
       if (it.kind === 'verified') kv.push([t('vh_link'), el('span', { text: t(p.displacedLegacy ? 'vh_link_new_displaced' : 'vh_link_new') })]);
       if (it.kind === 'activated') kv.push([t('vh_link'), el('span', { text: t(p.originThisServer === true ? 'vh_link_here' : p.originThisServer === false ? 'vh_link_other' : 'vh_link_unknown') })]);
+      if (p.nationality) kv.push([t('vh_nat'), el('span', {}, t(`vh_nat_${p.nationality.kind}`), ' ', el('bdi', { text: p.nationality.countryId || '' }))]);
       if (it.kind !== 'locked') {
         kv.push([t('vh_roles_added'), roleList(p.rolesAdded)], [t('vh_roles_removed'), roleList(p.rolesRemoved)]);
         if (p.rolesBlocked) kv.push([t('vh_roles_blocked'), el('span', { text: fmtNum(p.rolesBlocked) })]);
@@ -1254,7 +1255,28 @@
     run();
     return el('div', { class: 'card', id: 'vh-card' }, el('h3', { text: t('vh_title') }), el('p', { class: 'muted', text: t('vh_hint') }),
       el('div', { class: 'row vh-filters' }, field(t('vh_q'), q), field(t('vh_kind'), kind), field(t('vh_from'), from), field(t('vh_to'), to), el('div', { class: 'field' }, el('label', { text: '\u00a0' }), clear)),
-      chip, status, table, el('div', { class: 'row' }, more), detail);
+      chip, status, table, el('div', { class: 'row' }, more), detail, timelineBlock(g));
+  }
+
+  function timelineBlock(g) {
+    const tbody = el('tbody'), note = el('p', { class: 'muted' }); let last = null;
+    const more = el('button', { class: 'btn', type: 'button', text: t('au_more'), hidden: true });
+    const load = async () => {
+      const r = await api('GET', `/api/guilds/${g}/verification/timeline${last ? `?before=${last}` : ''}`);
+      if (!r.ok || !Array.isArray(r.data.items)) { note.textContent = r.ok ? t('error_generic') : errText(r); return; }
+      const items = r.data.items;
+      await loadNames(g, { user: items.flatMap((i) => [i.discordUserId, i.application && i.application.decidedBy]).filter(Boolean) });
+      tbody.append(...items.map((i) => { const ap = i.application; return el('tr', {}, el('td', {}, timeNode(i.createdAt)), el('td', {}, nameNode(g, 'user', i.discordUserId)),
+        el('td', {}, nameNode(g, 'player', i.playerId, i.playerUsername)), el('td', {}, badge(t(`vt_at_${i.outcome}`), i.outcome === 'verified' ? 'ok' : i.outcome === 'locked' ? 'bad' : '')),
+        el('td', {}, ap ? t(`ap_st_${ap.status}`) : '—'), el('td', {}, ap && ap.decidedBy ? nameNode(g, 'user', ap.decidedBy) : '—'), el('td', {}, el('bdi', { text: (ap && ap.reason) || '' }))); }));
+      if (items.length) last = items[items.length - 1].attemptId;
+      more.hidden = items.length < 25; note.textContent = tbody.children.length ? '' : t('vt_none');
+    };
+    more.addEventListener('click', load);
+    load();
+    return el('div', { id: 'vt-timeline' }, el('h3', { text: t('vt_title') }), note,
+      el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('vh_col_member'), t('vh_col_player'), t('vt_outcome'), t('vt_application'), t('vt_decider'), t('vt_reason')].map((h) => el('th', { text: h })))), tbody)),
+      el('div', { class: 'row' }, more));
   }
 
   async function verifyPage(g) {

@@ -1,5 +1,16 @@
 # Changelog
 
+## Role log: permission in the invite, and catch-up after downtime
+No new migration (0030 is approved and runs with the normal release).
+- The invite link asks for View Audit Log. Servers that already have the bot must grant it themselves. The site text that said "Manage Roles only" is corrected.
+- After a restart or a fresh gateway session, role changes newer than the last recorded one are read back from Discord (45 days at most), with their real time; they are not posted to the channel.
+
+## Logs, part 2: verification and citizenship
+No migration; does not use 0030.
+- The verification page lists every attempt (including expired and cancelled) with the citizenship decision and who took it.
+- New verification events keep role names and nationality as they were.
+- Moving a verified link is no longer recorded as displacing an unproven claim.
+
 ## Keep the Discord-unavailable reason; keep the verification log for good
 No migration.
 - Every "Discord is unavailable" dashboard answer is recorded in `audit_events` with its reason (throttled).

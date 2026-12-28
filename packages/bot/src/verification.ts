@@ -3,7 +3,7 @@
  * database (`@aon/db` verification-repo); the proof itself is `findCodeInCompanies` over the companies the GAME API returned for the
  * attempt's player. A name typed by the member, or a claim of ownership, is never evidence.
  */
-import { audit, beginCheck, cancelAttempt, completeVerification, createAttempt, endCheck, ensureGuildLink, getAttempt, getGuildConfig, getPendingAttemptForUser, getUsableGlobalLinkForUser, listApplications } from '@aon/db';
+import { audit, beginCheck, cancelAttempt, completeVerification, createAttempt, endCheck, ensureGuildLink, getAttempt, getGuildConfig, getMemberNationality, isProof, getPendingAttemptForUser, getUsableGlobalLinkForUser, listApplications } from '@aon/db';
 import { findCodeInCompanies, VERIFICATION } from '@aon/core';
 import { noChannelGateway, recordVerificationEvent, removeUnverifiedRole, requestCitizenship, syncOneUser, type UnverifiedOutcome, type UserSyncResult } from '@aon/sync';
 import type { VerificationEventPayload } from '@aon/db';
@@ -48,9 +48,19 @@ function payloadOf(o: Outcome): VerificationEventPayload {
     ...(u && u.status !== 'disabled' ? { unverified: { status: u.status, ...('roleId' in u ? { roleId: u.roleId } : {}), ...('reason' in u ? { reason: u.reason } : {}) } } : {}),
   };
 }
+/** Role names and nationality as they are now, so the log still says them after they change. Never blocks the event. */
+async function atThatTime(c: VerifyCtx, p: VerificationEventPayload): Promise<VerificationEventPayload> {
+  try {
+    const ids = [...(p.rolesAdded ?? []), ...(p.rolesRemoved ?? []), ...(p.unverified?.roleId ? [p.unverified.roleId] : [])];
+    const all = ids.length ? await c.deps.discord.roleNames?.(c.guildId) : undefined;
+    const nationality = await getMemberNationality(c.deps.db, c.guildId, c.userId);
+    return { ...(all ? { roleNames: Object.fromEntries(ids.filter((id) => all[id]).map((id) => [id, all[id]!])) } : {}), ...(nationality ? { nationality } : {}) };
+  } catch { return {}; }
+}
 /** Records one verification event in the durable outbox (never throws, never blocks the reply beyond one INSERT) and wakes the delivery worker. */
 async function logEvent(c: VerifyCtx, e: Parameters<typeof recordVerificationEvent>[1]): Promise<void> {
   const names = c.discordNames;
+  if (e.kind === 'verified' || e.kind === 'activated') e = { ...e, payload: { ...e.payload, ...await atThatTime(c, e.payload ?? {}) } };
   const id = await recordVerificationEvent({ db: c.deps.db, ...(c.deps.log ? { log: c.deps.log } : {}), ...(c.deps.now ? { now: c.deps.now } : {}) },
     { ...e, ...(names?.username ? { discordUsername: names.username } : {}), ...(names?.displayName ? { discordDisplayName: names.displayName } : {}) });
   if (id) { try { c.deps.onVerificationEvent?.(); } catch { /* the worker polls anyway */ } }
@@ -141,11 +151,11 @@ export async function checkTicket(c: VerifyCtx, attemptId: string): Promise<Repl
   }
   if (done.approvalRequired) {
     // The proof is recorded (global identity); THIS server's citizenship waits for an administrator. No server link, no roles, no Unverified-role removal yet.
-    await logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf({ text: '', ok: false, sync: null, unverified: null }), displacedLegacy: !!done.displaced } });
+    await logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf({ text: '', ok: false, sync: null, unverified: null }), displacedLegacy: !!done.displaced && !isProof(done.displaced.method) } });
     return requestApproval(c, lang, { playerId: at.playerId, username: at.playerUsername, method: 'company_verified' }, 'vt_ok_pending');
   }
   const sn = await syncNote(c, lang); await afterVerified(c, sn);
-  await logEvent(c, { guildId: c.guildId, kind: done.alreadyLinked ? 'activated' : 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf(sn), ...(done.alreadyLinked ? {} : { displacedLegacy: !!done.displaced }) } });
+  await logEvent(c, { guildId: c.guildId, kind: done.alreadyLinked ? 'activated' : 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf(sn), ...(done.alreadyLinked ? {} : { displacedLegacy: !!done.displaced && !isProof(done.displaced.method) }) } });
   return withCard(c, lang, 'vt_ok', { name: esc(at.playerUsername ?? at.playerId) }, sn);
 }
 

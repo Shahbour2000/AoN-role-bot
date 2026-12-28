@@ -18,6 +18,8 @@ export type MemberRoles = { status: 'ok'; roleIds: ReadonlySet<string>; nick?: s
 
 /** What the sync engine needs from Discord. The discord.js adapter implements this. */
 export interface DiscordGateway {
+  /** Role id -> current name, for the logs. Optional: a gateway without it just logs ids. */
+  roleNames?(guildId: string): Promise<Record<string, string>>;
   getMemberRoles(guildId: string, userId: string): Promise<MemberRoles>;
   /** Roles the bot may assign/remove right now (Manage Roles + below its top role + not managed/@everyone). */
   assignableRoles(guildId: string): Promise<ReadonlySet<string>>;

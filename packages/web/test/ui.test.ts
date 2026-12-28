@@ -70,7 +70,7 @@ describe('dashboard UI against the real backend (jsdom)', () => {
     await waitFor(() => p.$$('.card').length >= 3, 'cards');
     const links = p.$$('.card a.btn').map((a) => (a as HTMLAnchorElement).getAttribute('href')!);
     expect(links.filter((h) => h.startsWith('#/g/')).length).toBe(2);
-    const invite = links.find((h) => h.startsWith('https://discord.com/'))!; expect(invite).toContain('permissions=268520464');
+    const invite = links.find((h) => h.startsWith('https://discord.com/'))!; expect(invite).toContain('permissions=268520592');
   });
   it('rank editor shows all 17 ranks in ascending order with Arabic names and thresholds', async () => {
     const { c, l } = await setup(); const p = await openApp(c, l, `#/g/${G1}/ranks`);
@@ -500,7 +500,7 @@ describe('landing page', () => {
   async function openLanding(over: Record<string, unknown> = {}, signedIn = false) {
     const dom = new JSDOM(read('landing.html'), { url: `${BASE}/${over['query'] ?? ''}`, runScripts: 'outside-only', pretendToBeVisual: true });
     const win = dom.window as unknown as Window & typeof globalThis;
-    (win as unknown as { fetch: unknown }).fetch = async (url: string) => (String(url).startsWith('/api/public') ? { ok: true, status: 200, json: async () => ({ inviteUrl: 'https://discord.com/oauth2/authorize?client_id=1&permissions=268520464' }) } : { ok: signedIn, status: signedIn ? 200 : 401, json: async () => ({}) });
+    (win as unknown as { fetch: unknown }).fetch = async (url: string) => (String(url).startsWith('/api/public') ? { ok: true, status: 200, json: async () => ({ inviteUrl: 'https://discord.com/oauth2/authorize?client_id=1&permissions=268520592' }) } : { ok: signedIn, status: signedIn ? 200 : 401, json: async () => ({}) });
     for (const f of ['i18n.js', 'common.js', 'landing.js']) win.eval(read(f));
     if (win.document.readyState !== 'loading') win.document.dispatchEvent(new win.Event('DOMContentLoaded'));
     await waitFor(() => (win.document.getElementById('add-bot') as HTMLAnchorElement).href.startsWith('https://discord.com/'), 'invite url');
@@ -508,8 +508,8 @@ describe('landing page', () => {
   }
   it('has the two primary actions (open dashboard, add to Discord) and the invite link is applied to both add-bot buttons', async () => {
     const w = await openLanding(); const d = w.document;
-    expect(d.getElementById('open-dashboard')!.getAttribute('href')).toBe('/app'); expect((d.getElementById('add-bot') as HTMLAnchorElement).href).toContain('permissions=268520464');
-    expect((d.getElementById('add-bot-2') as HTMLAnchorElement).href).toContain('permissions=268520464');
+    expect(d.getElementById('open-dashboard')!.getAttribute('href')).toBe('/app'); expect((d.getElementById('add-bot') as HTMLAnchorElement).href).toContain('permissions=268520592');
+    expect((d.getElementById('add-bot-2') as HTMLAnchorElement).href).toContain('permissions=268520592');
     expect(d.querySelectorAll('.feature svg.icon').length).toBeGreaterThanOrEqual(9);          // icons are painted
     expect(d.querySelector('h1')!.textContent!.length).toBeGreaterThan(10);
   });

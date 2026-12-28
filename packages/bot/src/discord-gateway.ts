@@ -39,6 +39,10 @@ export class DiscordJsGateway implements DiscordGateway {
     const m = await (await this.client.guilds.fetch(guildId)).members.fetch(userId);
     await m.roles.add(roleId, reasonWithActor(reason));
   }
+  async roleNames(guildId: string): Promise<Record<string, string>> {
+    const roles = await (await this.client.guilds.fetch(guildId)).roles.fetch();
+    return Object.fromEntries(roles.map((r) => [r.id, r.name]));
+  }
   async removeRole(guildId: string, userId: string, roleId: string, reason: string): Promise<void> {
     const m = await (await this.client.guilds.fetch(guildId)).members.fetch(userId);
     await m.roles.remove(roleId, reasonWithActor(reason));

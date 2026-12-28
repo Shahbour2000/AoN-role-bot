@@ -46,6 +46,8 @@ describe('a proof moves the account everywhere', () => {
   it('every server\'s row moves to the new Discord account, and the old one loses the granted roles', async () => {
     const h = await world(); await move(h);
     expect(await getGlobalLinkForPlayer(h.db, 'p1')).toMatchObject({ discordUserId: 'u2' });
+    const logged = (await h.db.query<{ legacy: boolean }>(`SELECT (payload->>'displacedLegacy')::boolean AS legacy FROM verification_log_events WHERE discord_user_id='u2' AND kind='verified'`)).rows;
+    expect(logged).toEqual([{ legacy: false }]);                                  // a proven link moved: not "an unproven claim was replaced"
     for (const g of ['A', 'B']) {
       expect(await rows(h, g)).toEqual([['u2', 'p1', 'verified']]);
       expect(h.discord.has(g, 'u1').has(ROLE.pres)).toBe(false);
