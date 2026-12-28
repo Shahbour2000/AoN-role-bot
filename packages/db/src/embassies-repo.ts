@@ -448,11 +448,16 @@ export async function requiredEmbassyRoles(db: Db, guildId: string, discordUserI
 }
 
 /** Dashboard history: live and revoked authorizations with paging. `state`: live (granting / active), revoked, or all. */
-export async function listAuthorizationsPage(db: Db, guildId: string, o: { state?: 'live' | 'revoked' | 'all'; embassyId?: string; limit?: number; offset?: number } = {}): Promise<{ rows: EmbassyAuthorization[]; total: number }> {
-  const where = `guild_id=$1 AND ($2::uuid IS NULL OR embassy_id=$2) AND ($3 = 'all' OR ($3 = 'live' AND status <> 'revoked') OR ($3 = 'revoked' AND status = 'revoked'))`;
-  const p = [guildId, o.embassyId ?? null, o.state ?? 'all'];
+export async function listAuthorizationsPage(db: Db, guildId: string, o: { state?: 'live' | 'revoked' | 'all'; embassyId?: string; limit?: number; offset?: number; /** member id, player id, or player name */ q?: string; countryId?: string; /** who approved or revoked */ actor?: string; from?: Date; to?: Date } = {}): Promise<{ rows: EmbassyAuthorization[]; total: number }> {
+  const where = `guild_id=$1 AND ($2::uuid IS NULL OR embassy_id=$2) AND ($3 = 'all' OR ($3 = 'live' AND status <> 'revoked') OR ($3 = 'revoked' AND status = 'revoked'))
+    AND ($4::text IS NULL OR discord_user_id=$4 OR player_id=$4 OR EXISTS (SELECT 1 FROM account_links l WHERE l.guild_id=$1 AND l.player_id=embassy_authorizations.player_id AND strpos(lower(l.player_username), lower($4)) > 0))
+    AND ($5::text IS NULL OR country_id=$5) AND ($6::text IS NULL OR decided_by=$6 OR revoked_by=$6)
+    AND (($7::timestamptz IS NULL AND $8::timestamptz IS NULL)
+      OR (created_at >= COALESCE($7, created_at) AND created_at < COALESCE($8, 'infinity'::timestamptz))
+      OR (revoked_at >= COALESCE($7, revoked_at) AND revoked_at < COALESCE($8, 'infinity'::timestamptz)))`;
+  const p = [guildId, o.embassyId ?? null, o.state ?? 'all', o.q ?? null, o.countryId ?? null, o.actor ?? null, o.from ?? null, o.to ?? null];
   const total = Number((await db.query<{ n: string }>(`SELECT count(*)::text AS n FROM embassy_authorizations WHERE ${where}`, p)).rows[0]!.n);
-  const rows = (await db.query<ARow>(`SELECT * FROM embassy_authorizations WHERE ${where} ORDER BY created_at DESC, id LIMIT $4 OFFSET $5`, [...p, Math.min(Math.max(o.limit ?? 50, 1), 100), Math.max(o.offset ?? 0, 0)])).rows.map(mapA);
+  const rows = (await db.query<ARow>(`SELECT * FROM embassy_authorizations WHERE ${where} ORDER BY created_at DESC, id LIMIT $9 OFFSET $10`, [...p, Math.min(Math.max(o.limit ?? 50, 1), 100), Math.max(o.offset ?? 0, 0)])).rows.map(mapA);
   return { rows, total };
 }
 

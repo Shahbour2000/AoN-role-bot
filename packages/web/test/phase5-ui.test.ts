@@ -56,6 +56,8 @@ describe('embassies page (Phase 5 additions)', () => {
     await waitFor(() => p.doc.querySelector('#em-category-card') && p.doc.querySelector('#em-panel-channel') && p.doc.querySelector('#em-history tr[data-auth]'), 'cards');
     const text = p.doc.body.textContent ?? ''; expect(text).not.toMatch(RAW_KEY); expect(text).not.toContain(CH.cat); expect(text).not.toContain(CH.panel); expect(text).toContain(lang === 'ar' ? 'تفويضات السفراء' : 'Ambassador authorizations');
     expect(p.doc.querySelector('#em-history tr[data-auth]')!.textContent).toContain(lang === 'ar' ? 'فقد المنصب' : 'Office lost'); expect((p.doc.querySelector('#em-cat-setting') as HTMLSelectElement).value).toBe(CH.cat);
+    expect(p.doc.querySelector('#em-history tr[data-auth]')!.textContent).toContain(lang === 'ar' ? 'سحبها' : 'By:');   // who revoked
+    await waitFor(() => p.doc.querySelector('#em-changes-card'), 'embassy changes card');
     expect(p.doc.documentElement.getAttribute('dir')).toBe(lang === 'ar' ? 'rtl' : 'ltr'); expect(p.rejections).toEqual([]); p.done();
   });
   it('the review message editor and the ticket panel are on the page; embassy approval is shown as always manual', async () => {

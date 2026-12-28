@@ -1,5 +1,10 @@
 # Changelog
 
+## Logs, part 3: embassies
+No migration.
+- The ambassador table shows who revoked, and filters by member or player, country, who acted, and date.
+- A new table lists changes to the embassies with the value before and after. Entries older than this change keep no earlier value for panel and review-message saves.
+
 ## Role log: permission in the invite, and catch-up after downtime
 No new migration (0030 is approved and runs with the normal release).
 - The invite link asks for View Audit Log. Servers that already have the bot must grant it themselves. The site text that said "Manage Roles only" is corrected.

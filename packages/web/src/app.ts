@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, runAsActor, setActor, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
-import { listVerificationTimeline, recordDiscordUnavailable } from '@aon/db';
+import { listEmbassyChanges, listVerificationTimeline, recordDiscordUnavailable } from '@aon/db';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, getRoleLogSettings, listRoleChanges, setRoleLogSettings, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
@@ -1073,11 +1073,24 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     return { result: { action: r.action, channelId: r.channelId, messageId: r.messageId, url: `https://discord.com/channels/${a.guildId}/${r.channelId}/${r.messageId}` }, panel: await embassyPanelView(a.guildId) };
   });
   /** History of ambassador authorizations: who, which country, the office at approval, how it was approved and by whom, the current state, and when / why it ended. */
+  const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((v) => !Number.isNaN(Date.parse(v))).optional();
+  const embassyFilters = { q: z.string().trim().min(1).max(60).optional(), countryId: z.string().min(1).max(40).optional(), actor: z.string().regex(/^\d{5,25}$/).optional(), from: day, to: day };
+  /** `to` is the whole day (UTC). */
+  const filtersOf = (d: { q?: string | undefined; countryId?: string | undefined; actor?: string | undefined; from?: string | undefined; to?: string | undefined }) => ({
+    ...(d.q ? { q: d.q } : {}), ...(d.countryId ? { countryId: d.countryId } : {}), ...(d.actor ? { actor: d.actor } : {}),
+    ...(d.from ? { from: new Date(`${d.from}T00:00:00Z`) } : {}), ...(d.to ? { to: new Date(Date.parse(`${d.to}T00:00:00Z`) + 86_400_000) } : {}) });
+  app.get('/api/guilds/:guildId/embassies/changes', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const q = z.object({ ...embassyFilters, before: z.coerce.number().int().positive().optional() }).safeParse(req.query);
+    if (!q.success) return fail(reply, 422, 'validation');
+    const rows = await listEmbassyChanges(db, a.guildId, { ...filtersOf(q.data), ...(q.data.before ? { beforeId: q.data.before } : {}) });
+    return { items: await Promise.all(rows.map(async (r) => ({ ...r, countryName: r.countryId ? await countryName(r.countryId) : null }))) };
+  });
   app.get('/api/guilds/:guildId/embassies/authorizations', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
-    const q = z.object({ state: z.enum(['live', 'revoked', 'all']).optional(), embassyId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).max(10000).optional() }).safeParse(req.query);
+    const q = z.object({ state: z.enum(['live', 'revoked', 'all']).optional(), embassyId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).max(10000).optional(), ...embassyFilters }).safeParse(req.query);
     if (!q.success) return fail(reply, 422, 'validation');
-    const page = await listAuthorizationsPage(db, a.guildId, { state: q.data.state ?? 'all', ...(q.data.embassyId ? { embassyId: q.data.embassyId } : {}), ...(q.data.limit ? { limit: q.data.limit } : {}), ...(q.data.offset ? { offset: q.data.offset } : {}) });
+    const page = await listAuthorizationsPage(db, a.guildId, { ...filtersOf(q.data), state: q.data.state ?? 'all', ...(q.data.embassyId ? { embassyId: q.data.embassyId } : {}), ...(q.data.limit ? { limit: q.data.limit } : {}), ...(q.data.offset ? { offset: q.data.offset } : {}) });
     const items = await Promise.all(page.rows.map(async (x) => ({
       id: x.id, embassyId: x.embassyId, discordUserId: x.discordUserId, playerId: x.playerId, countryId: x.countryId, countryName: await countryName(x.countryId), office: x.office, currentOffice: x.currentOffice,
       method: x.decidedBy === 'system' ? 'automatic' : 'manual', reviewerDiscordId: x.decidedBy === 'system' ? null : x.decidedBy, applicationId: x.applicationId,

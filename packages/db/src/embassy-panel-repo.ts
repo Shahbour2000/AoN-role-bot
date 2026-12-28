@@ -24,17 +24,24 @@ export async function getEmbassyPanel(db: Db, guildId: string): Promise<EmbassyP
     updatedAt: r.updated_at, updatedBy: r.updated_by,
   };
 }
+/** `before`/`after` of the settings a save actually changed, for the embassy log. Entries are [name, column, new value]. */
+function changed(was: Record<string, unknown> | undefined, entries: readonly (readonly [string, string, unknown])[]) {
+  const diff = entries.filter(([, column, value]) => (was?.[column] ?? null) !== (value ?? null));
+  return { before: Object.fromEntries(diff.map(([name, column]) => [name, was?.[column] ?? null])), after: Object.fromEntries(diff.map(([name, , value]) => [name, value ?? null])) };
+}
 export async function saveEmbassyPanel(db: Db, guildId: string, a: { channelId: string | null; settings: PanelSettings; actor: string | null; now?: Date }): Promise<void> {
   if (a.channelId !== null && !/^\d{5,25}$/.test(a.channelId)) throw new RangeError('invalid channel id');
   const s = a.settings;
   await db.tx(async (t) => {
+    const was = (await t.query<Record<string, unknown>>('SELECT * FROM embassy_panels WHERE guild_id=$1 FOR UPDATE', [guildId])).rows[0];
     await t.query(
       `INSERT INTO embassy_panels (guild_id, channel_id, title, description, footer, color, thumbnail_url, button_label, button_emoji, button_style, language, updated_at, updated_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
        ON CONFLICT (guild_id) DO UPDATE SET channel_id=EXCLUDED.channel_id, title=EXCLUDED.title, description=EXCLUDED.description, footer=EXCLUDED.footer, color=EXCLUDED.color, thumbnail_url=EXCLUDED.thumbnail_url,
          button_label=EXCLUDED.button_label, button_emoji=EXCLUDED.button_emoji, button_style=EXCLUDED.button_style, language=EXCLUDED.language, updated_at=EXCLUDED.updated_at, updated_by=EXCLUDED.updated_by`,
       [guildId, a.channelId, s.title, s.description, s.footer, s.color, s.thumbnailUrl, s.buttonLabel, s.buttonEmoji, s.buttonStyle, s.language, a.now ?? new Date(), a.actor]);
-    await audit(t, { guildId, actor: a.actor, action: 'embassy.panel_updated', ...(a.channelId ? { target: a.channelId } : {}), details: { customized: Object.entries(s).filter(([, v]) => v !== null).map(([k]) => k) } });
+    await audit(t, { guildId, actor: a.actor, action: 'embassy.panel_updated', ...(a.channelId ? { target: a.channelId } : {}), details: { customized: Object.entries(s).filter(([, v]) => v !== null).map(([k]) => k),
+      ...changed(was, [['channelId', 'channel_id', a.channelId], ...Object.entries(s).map(([k, v]) => [k, k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`), v] as const)]) } });
   });
 }
 export async function recordEmbassyPanelPublished(db: Db, guildId: string, p: { channelId: string; messageId: string; fingerprint: string; actor: string | null; now?: Date }): Promise<void> {
@@ -70,9 +77,11 @@ export function validateReviewTemplate(input: unknown): { ok: true; value: Revie
 }
 export async function saveEmbassyReviewTemplate(db: Db, guildId: string, a: { template: ReviewTemplate; actor: string | null }): Promise<void> {
   await db.tx(async (t) => {
+    const was = (await t.query<Record<string, unknown>>('SELECT * FROM embassy_panels WHERE guild_id=$1 FOR UPDATE', [guildId])).rows[0];
     await t.query(`INSERT INTO embassy_panels (guild_id, review_title, review_description, review_footer, review_color, updated_at, updated_by) VALUES ($1,$2,$3,$4,$5,now(),$6)
       ON CONFLICT (guild_id) DO UPDATE SET review_title=EXCLUDED.review_title, review_description=EXCLUDED.review_description, review_footer=EXCLUDED.review_footer, review_color=EXCLUDED.review_color, updated_at=now(), updated_by=EXCLUDED.updated_by`,
       [guildId, a.template.title, a.template.description, a.template.footer, a.template.color, a.actor]);
-    await audit(t, { guildId, actor: a.actor, action: 'embassy.review_message_updated', details: { customized: Object.entries(a.template).filter(([, v]) => v !== null).map(([k]) => k) } });
+    await audit(t, { guildId, actor: a.actor, action: 'embassy.review_message_updated', details: { customized: Object.entries(a.template).filter(([, v]) => v !== null).map(([k]) => k),
+      ...changed(was, Object.entries(a.template).map(([k, v]) => [k, `review_${k}`, v] as const)) } });
   });
 }

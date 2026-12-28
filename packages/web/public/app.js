@@ -756,7 +756,7 @@
       d.pendingGrants.map((x) => el('div', { class: 'row' }, el('span', { class: 'muted', text: `${x.countryId}: ${x.error || '...'}` }), canEdit ? el('button', { class: 'btn', type: 'button', 'data-act': 'retry-grant', text: t('ap_retry'), onclick: async () => { const res = await api('POST', `/api/guilds/${g}/embassies/grants/${x.id}/retry`, {}); if (res.ok) { toast(t('saved')); route(); } else toast(errText(res), true); } }) : null))) : null;
     const attention = d.needsAttention > 0 ? el('div', { class: 'callout warn', id: 'em-attention', role: 'status' }, el('p', { text: t('emb_attention', { n: d.needsAttention }) })) : null;
     const cfgProblems = d.configProblems.length ? el('div', { class: 'callout warn', id: 'em-config-problems', role: 'status' }, el('p', { text: t('emb_config_problems') }), el('ul', {}, d.configProblems.map((p) => el('li', { text: problemText(p) })))) : null;
-    return [d.discordAvailable ? null : el('div', { class: 'callout warn' }, el('p', { text: t('emb_discord_unavailable') }), typeof d.discordReason === 'string' && d.discordReason ? el('p', { class: 'muted', text: unavailableText(d.discordReason) }) : null), cfgProblems, attention, generalCard, embassyCategoryCard(g, d, catList, canConfigure), embassyPanelCard(g, chanList, canConfigure), grants, el('div', { class: 'card' }, el('h3', { text: t('emb_list_t') }), table), embassyHistoryCard(g, canEdit), canEdit ? formCard : null];
+    return [d.discordAvailable ? null : el('div', { class: 'callout warn' }, el('p', { text: t('emb_discord_unavailable') }), typeof d.discordReason === 'string' && d.discordReason ? el('p', { class: 'muted', text: unavailableText(d.discordReason) }) : null), cfgProblems, attention, generalCard, embassyCategoryCard(g, d, catList, canConfigure), embassyPanelCard(g, chanList, canConfigure), grants, el('div', { class: 'card' }, el('h3', { text: t('emb_list_t') }), table), embassyHistoryCard(g, canEdit, d.embassies), canEdit ? formCard : null];
   }
 
 
@@ -809,14 +809,21 @@
     return holder;
   }
 
-  function embassyHistoryCard(g, canEdit) {
+  function embassyHistoryCard(g, canEdit, embassies) {
+    const qInput = el('input', { type: 'search', id: 'em-f-q', maxlength: '60' });
+    const country = el('select', { id: 'em-f-country' }, el('option', { value: '', text: t('emb_f_all') }), (embassies || []).map((e) => el('option', { value: e.countryId, text: e.countryName || e.countryId })));
+    const actor = el('input', { type: 'text', id: 'em-f-actor', inputmode: 'numeric', maxlength: '25' });
+    const from = el('input', { type: 'date', id: 'em-f-from' }), to = el('input', { type: 'date', id: 'em-f-to' });
+    const filters = (withQ) => [withQ && qInput.value.trim() ? ['q', qInput.value.trim()] : null, ['countryId', country.value], ['actor', /^\d{5,25}$/.test(actor.value.trim()) ? actor.value.trim() : ''], ['from', from.value], ['to', to.value]]
+      .filter((p) => p && p[1]).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join('');
+    const changes = embassyChangesCard(g, () => filters(false));
     const stateSel = el('select', { id: 'em-hist-state', 'aria-label': t('status') }, ['all', 'live', 'revoked'].map((k) => el('option', { value: k, text: t(`emb_hist_${k}`) })));
     const holder = el('div', { id: 'em-history' }); let offset = 0; const PAGE = 25;
-    const card = el('div', { class: 'card', id: 'em-history-card' }, el('h3', { text: t('emb_hist_t') }), el('p', { class: 'muted hint', text: t('emb_hist_hint') }), el('div', { class: 'form-row' }, field(t('status'), stateSel)), holder);
+    const card = el('div', { class: 'card', id: 'em-history-card' }, el('h3', { text: t('emb_hist_t') }), el('p', { class: 'muted hint', text: t('emb_hist_hint') }), el('div', { class: 'form-row' }, field(t('status'), stateSel), field(t('emb_f_q'), qInput), field(t('emb_country'), country), field(t('emb_f_actor'), actor), field(t('emb_f_from'), from), field(t('emb_f_to'), to)), holder);
     const history = latest(); let shown = null;
     const load = async () => {
-      const req = history.begin(); const key = `${stateSel.value}|${offset}`;
-      const r = await api('GET', `/api/guilds/${g}/embassies/authorizations?state=${stateSel.value}&limit=${PAGE}&offset=${offset}`, undefined, { signal: req.signal });
+      const req = history.begin(); const key = `${stateSel.value}|${offset}|${filters(true)}`;
+      const r = await api('GET', `/api/guilds/${g}/embassies/authorizations?state=${stateSel.value}&limit=${PAGE}&offset=${offset}${filters(true)}`, undefined, { signal: req.signal });
       if (!req.current()) return;
       if (!r.ok) return listError(holder, key === shown, r);
       await loadNames(g, { user: r.data.items.flatMap((x) => [x.discordUserId, x.reviewerDiscordId, x.revoked?.byDiscordId].filter(Boolean)), player: r.data.items.map((x) => x.playerId) });
@@ -829,7 +836,7 @@
         el('td', {}, badge(t(x.method === 'automatic' ? 'emb_hist_m_auto' : 'emb_hist_m_manual'), ''), x.reviewerDiscordId ? [' ', nameNode(g, 'user', x.reviewerDiscordId)] : null),
         el('td', {}, timeNode(x.grantedAt || x.createdAt)),
         el('td', {}, el('div', { class: 'badges' }, stateBadge(x), x.status === 'active' && x.check.ineligibleStreak > 0 ? badge(t('emb_hist_confirming'), 'warn') : null, x.status === 'active' && x.check.result === 'unknown' ? badge(t('emb_hist_unreadable'), 'warn') : null)),
-        el('td', {}, x.revoked ? [timeNode(x.revoked.at), ' ', el('span', { class: 'muted', text: labelOf('em_revoked', x.revoked.reason) }), x.revoked.cleanup === 'failed' ? [' ', badge(t('emb_hist_cleanup_failed'), 'bad')] : x.revoked.cleanup === 'pending' ? [' ', badge(t('emb_hist_cleanup_pending'), 'warn')] : null] : el('span', { class: 'muted', text: '—' })),
+        el('td', {}, x.revoked ? [timeNode(x.revoked.at), ' ', el('span', { class: 'muted', text: labelOf('em_revoked', x.revoked.reason) }), ' ', el('span', { class: 'muted', text: t('emb_hist_by') }), ' ', x.revoked.byDiscordId ? nameNode(g, 'user', x.revoked.byDiscordId) : el('span', { text: t('au_system') }), x.revoked.cleanup === 'failed' ? [' ', badge(t('emb_hist_cleanup_failed'), 'bad')] : x.revoked.cleanup === 'pending' ? [' ', badge(t('emb_hist_cleanup_pending'), 'warn')] : null] : el('span', { class: 'muted', text: '—' })),
         el('td', {}, canEdit ? el('div', { class: 'row-actions' },
           x.status !== 'revoked' ? el('button', { class: 'btn danger', type: 'button', 'data-act': 'revoke', text: t('emb_hist_revoke'), onclick: () => act(`${x.id}/revoke`, { title: 'emb_hist_revoke', text: 'emb_hist_revoke_msg' }, true) }) : null,
           x.revoked && x.revoked.cleanup === 'failed' ? el('button', { class: 'btn', type: 'button', 'data-act': 'retry-cleanup', text: t('ap_retry'), onclick: () => act(`${x.id}/retry-cleanup`) }) : null) : null)));
@@ -838,7 +845,32 @@
       holder.replaceChildren(rows.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['emb_hist_c_who', 'emb_country', 'emb_hist_c_office', 'emb_hist_c_method', 'emb_hist_c_when', 'emb_status', 'emb_hist_c_ended', ''].map((k) => el('th', { text: k ? t(k) : '' })))), el('tbody', {}, rows))) : el('div', { class: 'empty', text: t('emb_hist_empty') }), el('div', { class: 'row-actions' }, prev, more));
     };
     stateSel.addEventListener('change', () => { offset = 0; load(); }); load();
-    return card;
+    for (const input of [qInput, country, actor, from, to]) input.addEventListener('change', () => { offset = 0; load(); changes.reload(); });
+    return el('div', {}, card, changes.node);
+  }
+
+  function embassyChangesCard(g, query) {
+    const tbody = el('tbody'), note = el('p', { class: 'muted' }); let last = null, turn = 0;
+    const more = el('button', { class: 'btn', type: 'button', text: t('load_more'), hidden: true });
+    const value = (v) => (v === null || v === undefined || v === '' ? el('span', { class: 'muted', text: '—' }) : /^\d{15,25}$/.test(String(v)) ? idChip(String(v), { compact: true }) : el('bdi', { text: Array.isArray(v) ? v.join(', ') : String(v) }));
+    const load = async () => {
+      const mine = ++turn;
+      const r = await api('GET', `/api/guilds/${g}/embassies/changes?${last ? `before=${last}` : ''}${query()}`);
+      if (mine !== turn) return;
+      if (!r.ok || !Array.isArray(r.data.items)) { note.textContent = r.ok ? '' : errText(r); return; }
+      const items = r.data.items;
+      await loadNames(g, { user: items.map((i) => i.actor).filter(Boolean) });
+      if (mine !== turn) return;
+      tbody.append(...items.map((i) => el('tr', {}, el('td', {}, timeNode(i.at)), el('td', {}, i.actor ? nameNode(g, 'user', i.actor) : el('span', { text: t('au_system') })), el('td', { text: actionLabel(i.action) }), el('td', { text: i.countryName || i.countryId || '—' }),
+        el('td', {}, i.changes.map((c) => el('div', {}, el('strong', { text: labelOf('emb_fl', c.field) }), ': ', t('emb_chg_before'), ' ', value(c.before), ' · ', t('emb_chg_after'), ' ', value(c.after)))))));
+      if (items.length) last = items[items.length - 1].id;
+      more.hidden = items.length < 25; note.textContent = tbody.children.length ? '' : t('emb_chg_empty');
+    };
+    more.addEventListener('click', load);
+    const reload = () => { last = null; tbody.replaceChildren(); load(); };
+    load();
+    return { reload, node: el('div', { class: 'card', id: 'em-changes-card' }, el('h3', { text: t('emb_chg_t') }), note,
+      el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['au_when', 'au_actor', 'au_action', 'emb_country', 'emb_chg_what'].map((k) => el('th', { text: t(k) })))), tbody)), el('div', { class: 'row-actions' }, more)) };
   }
 
   // ---------------------------------------------------------------- server templates (Phase 5)
