@@ -112,7 +112,7 @@ Dashboard -> **Verification** -> *Verification log*: a toggle, a channel picker 
 * Retry: transient errors (5xx, network) retry after 30 s, 2 min, 10 min, 30 min, 2 h, 6 h, then the event is `failed` (7 attempts). A Discord rate limit waits for `Retry-After` and delays only that server's queue. Missing permissions / deleted or foreign channel are permanent for that run: the event is `failed`, audited (`verification.log.delivery_failed`, with the missing permission names) and **re-queued automatically when an administrator saves the setting again** (failed events of the last 24 h).
 * The channel is read at delivery time (moving the channel redirects pending events; disabling skips them with `log_disabled`).
 * Isolation: at most 5 events per server and 25 per pass are claimed, servers are processed independently, and one server's broken channel never delays another.
-* Safety: a logging problem can never change a verification. Recording an event never throws, the reply does not wait for delivery and the worker has its own error handling. Retention: finished rows older than 90 days are pruned (pending rows never).
+* Safety: a logging problem can never change a verification. Recording an event never throws, the reply does not wait for delivery and the worker has its own error handling. Retention: kept for good; nothing prunes it (owner decision, 2026-12-27).
 * Audit: `verification.log.set` (setting changed, with the actor), `verification.log.test`, `verification.log.delivery_failed`. The table itself is the history M3 will search.
 * Permissions needed in the log channel: View Channel, Send Messages, Embed Links (the test button reports exactly which one is missing). Mentions in the embed never ping.
 

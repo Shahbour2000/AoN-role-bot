@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, runAsActor, setActor, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
+import { recordDiscordUnavailable } from '@aon/db';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, getRoleLogSettings, listRoleChanges, setRoleLogSettings, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
@@ -153,6 +154,21 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     return fail(reply, 503, 'discord_unavailable', { reason: source === 'oauth' ? 'discord_oauth' : recentBotFailure() ?? 'unknown' });
   };
 
+  // Every answer that tells the person "Discord is unavailable" is also written down, with its reason. One hook, so a new route cannot forget.
+  const failingGuild = new WeakMap<FastifyRequest, string>();          // set by guard(): a server id from the URL is not trusted before that
+  const written = new Map<string, number>();
+  app.addHook('preSerialization', async (req, _reply, payload) => {
+    const p = payload as { error?: unknown; reason?: unknown; discordAvailable?: unknown; discordReason?: unknown } | null;
+    if (p?.error !== 'discord_unavailable' && p?.discordAvailable !== false) return payload;
+    const guildId = failingGuild.get(req) ?? '*';
+    const given = p.reason ?? p.discordReason; const reason = typeof given === 'string' ? given : recentBotFailure() ?? 'unknown';
+    const key = `${guildId}:${reason}`, now = clock().getTime();
+    if (now - (written.get(key) ?? -Infinity) < 15 * 60_000) return payload;
+    written.set(key, now);
+    await recordDiscordUnavailable(db, guildId, reason, req.routeOptions.url ?? '?').catch(() => { written.delete(key); deps.log?.('dashboard: could not record a Discord failure'); });
+    return payload;
+  });
+
   /**
    * Trusted bot administrator: holds one of the server's configured trusted roles. The member's roles are read from Discord by the BOT (never from the
    * browser) and cached for a few seconds; any doubt (no roles configured, member unknown, Discord down) means "not trusted".
@@ -194,6 +210,7 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     if (opts.adminOnly && level !== 'admin') { await fail(reply, 403, 'owner_only'); return null; }
     if (!(await guildExists(db, guildId))) { await fail(reply, 404, 'bot_not_installed'); return null; }
     setActor(s.discordUserId);
+    failingGuild.set(req, guildId);
     return { session: s, guildId, guild: g, level };
   }
 

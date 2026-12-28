@@ -1,5 +1,10 @@
 # Changelog
 
+## Keep the Discord-unavailable reason; keep the verification log for good
+No migration.
+- Every "Discord is unavailable" dashboard answer is recorded in `audit_events` with its reason (throttled).
+- The verification log is no longer pruned after 90 days. Rows already deleted do not come back.
+
 ## A company-code proof moves the account in every server (owner's decision, replaces the suspended-link model)
 - Every server's link of the player moves to the Discord account that proved it; the old account's granted roles are removed. The new account's older row in such a server is ended and logged (`link.merged_by_proof`).
 - Ambassador authorizations move with the person: revoked on the old account (roles and channel access removed), reopened on the new one.
