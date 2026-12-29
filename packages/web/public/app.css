@@ -237,6 +237,7 @@ td input[type="number"] { min-inline-size: 7rem; inline-size: 100%; }
 .dialog.wide { max-inline-size: 600px; }
 .dialog h3 { font-size: 1.15rem; margin-block-end: var(--sp-3); }
 .dialog > p { color: var(--muted); }
+.dialog h3, .dialog li, .dialog td, .dialog .nm bdi { overflow-wrap: anywhere; }
 .dialog ul.affected { margin: var(--sp-3) 0; padding-inline-start: 1.2rem; display: grid; gap: .3rem; }
 .dialog .actions, .dialog > .row { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; margin-block-start: var(--sp-5); }
 .toast { position: fixed; inset-block-end: var(--sp-5); inset-inline: 0; margin-inline: auto; inline-size: fit-content; display: flex; align-items: center; gap: .6rem; background: var(--panel-3); border: 1px solid var(--line-3); padding: .7rem 1.1rem; border-radius: var(--r-md); z-index: 80; max-inline-size: min(92vw, 460px); box-shadow: var(--shadow-2); }
@@ -607,6 +608,8 @@ body.has-map::before {
   table.stack td { display: grid; grid-template-columns: minmax(5.5rem, 8rem) minmax(0, 1fr); gap: .75rem; padding: 0; border: 0; align-items: center; }
   table.stack td[data-label]::before { content: attr(data-label); color: var(--faint); font-size: 11px; font-weight: 500; }
   table.stack td:not([data-label]) { display: flex; flex-wrap: wrap; gap: .5rem; }
+  table.stack .cell-ids, table.stack .cell-ids .nm { min-inline-size: 0; max-inline-size: 100%; }
+  table.stack .cell-ids .nm bdi { white-space: normal; overflow-wrap: anywhere; max-inline-size: 100%; }
   table.stack td:has(> .btn) > .btn { grid-column: 2; }
   table.stack td .row { flex-wrap: wrap; }
   table.stack td .row > .btn, table.stack td > .btn { flex: 1 1 auto; }
@@ -642,6 +645,8 @@ body.has-map::before {
 .proxy-add > .btn, .form-action { margin-block-start: 1.65rem; }                 /* the height of a field label, so the button sits level with the inputs */
 .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: var(--sp-3); align-items: start; }
 .form-row > .field { min-inline-size: 0; } .form-row select, .form-row input { inline-size: 100%; }
+.field > textarea { inline-size: 100%; resize: vertical; }
+#em-review-box { margin-block-start: var(--s4, 16px); }
 .form-action .btn { inline-size: 100%; }
 /* The mapping row keeps its three controls on one line: the button sits level with the inputs and takes its own width (owner, 2026-12-26). */
 .form-row { align-items: end; }

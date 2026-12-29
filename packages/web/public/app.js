@@ -801,10 +801,10 @@
         const res = await api('POST', `/api/guilds/${g}/embassies/panel/publish`, {}); if (res.ok) { toast(t('emb_panel_published')); route(); } else toast(errText(res), true);
       } });
       const saveOnly = el('button', { class: 'btn', type: 'button', text: t('save'), disabled: !canConfigure, onclick: async () => { if (await save()) route(); } });
-      holder.replaceChildren(el('h3', { text: t('emb_panel_t') }), el('p', { class: 'muted hint', text: t('emb_panel_hint') }),
+      holder.replaceChildren(...[el('h3', { text: t('emb_panel_t') }), el('p', { class: 'muted hint', text: t('emb_panel_hint') }),
         el('div', { class: 'form-row' }, field(t('emb_panel_channel'), ch), field(t('emb_panel_title'), title), field(t('emb_panel_button'), btn)), field(t('emb_panel_desc'), desc),
         el('div', { class: 'form-row' }, el('div', { class: 'form-action' }, saveOnly, ' ', publish)), reviewBox,
-        p.published ? el('p', { class: 'muted hint' }, p.published.upToDate ? t('emb_panel_uptodate') : t('emb_panel_stale'), ' ', el('a', { href: p.published.url, target: '_blank', rel: 'noopener noreferrer', text: t('emb_panel_open') })) : null);
+        p.published ? el('p', { class: 'muted hint' }, p.published.upToDate ? t('emb_panel_uptodate') : t('emb_panel_stale'), ' ', el('a', { href: p.published.url, target: '_blank', rel: 'noopener noreferrer', text: t('emb_panel_open') })) : null].filter(keep));
     })();
     return holder;
   }
@@ -1019,15 +1019,15 @@
       } });
       const nick = pv && pv.nickname ? (pv.nickname.action === 'set' ? t('pl_nick_set', { nick: pv.nickname.nick }) : pv.nickname.action === 'skip' ? `${t('nk_skipped')}: ${reasonText(pv.nickname.why)}` : t('nk_unchanged')) : null;
       const notes = [...(d.skipped || []).map((s) => ['skipped', s]), ...(d.blocked || []).map((s) => ['blocked', s])];
-      body.replaceChildren(
+      body.replaceChildren(...[
         d.note ? el('p', { class: 'warn', text: reasonText(d.note) }) : null,
         el('div', { class: 'row' }, el('div', {}, el('h4', { text: t('pl_will_add') }), pv && pv.add.length ? el('ul', {}, pv.add.map(roleLine)) : el('p', { class: 'muted', text: t('pl_nothing') })),
           el('div', {}, el('h4', { text: t('pl_will_remove') }), pv && pv.remove.length ? el('ul', {}, pv.remove.map(roleLine)) : el('p', { class: 'muted', text: t('pl_nothing') }))),
         nick ? el('p', {}, el('strong', { text: `${t('pl_nick')}: ` }), el('bdi', { text: nick })) : null,
         pv && pv.evaluations.length ? el('div', { class: 'scroll' }, el('h4', { text: t('pl_why') }), el('table', {}, el('thead', {}, el('tr', {}, [t('pl_role'), t('pl_verdict'), t('pl_reason')].map((h) => el('th', { text: h })))),
           el('tbody', {}, pv.evaluations.map((e) => el('tr', {}, el('td', {}, nameNode(g, 'role', e.roleId)), el('td', {}, badge(evidenceText(e.evidence), e.evidence === 'qualifies' ? 'ok' : e.evidence === 'unknown' ? 'warn' : '')), el('td', { text: reasonText(e.why) })))))) : null,
-        notes.length ? el('ul', {}, notes.map(([k, s]) => el('li', {}, el('span', { class: 'muted', text: `${k}: ` }), nameNode(g, 'role', s.roleId), ` — ${reasonText(s.why)}`))) : null,
-        el('div', { class: 'row' }, resync));
+        notes.length ? el('ul', {}, notes.map(([k, s]) => el('li', {}, el('span', { class: 'muted', text: `${t(k === 'skipped' ? 'sy_skipped_t' : 'sy_blocked_t')}: ` }), nameNode(g, 'role', s.roleId), ` — ${reasonText(s.why)}`))) : null,
+        el('div', { class: 'row' }, resync)].filter(keep));
     }
     await paint();
   }
@@ -1119,7 +1119,7 @@
       if (!formReady) { auto.checked = d.enabled; interval.value = String(d.intervalHours); formReady = true; }
       startBtn.disabled = d.running; cancelBtn.disabled = !d.running;
       const c = (last && last.counts) || {}; const det = (last && last.details) || {};
-      holder.replaceChildren(...[d.enabled ? null : syncOffNotice(d.lastSuccessAt)].filter(Boolean), el('div', { class: 'card kv', id: 'sync-status' },
+      holder.replaceChildren(...[d.enabled ? null : syncOffNotice(d.lastSuccessAt), el('div', { class: 'card kv', id: 'sync-status' },
         el('span', { text: t('sy_schedule') }), el('span', { text: d.enabled ? t(`sy_every_${d.intervalHours}`) : t('sy_schedule_off') }),
         el('span', { text: t('sy_last_success') }), el('span', { text: ok ? fmtDate(ok.finishedAt || ok.createdAt) : t('sy_never') }),
         el('span', { text: t('sy_next') }), el('span', { text: d.enabled && d.nextSyncAt ? fmtDate(d.nextSyncAt) : t('sy_next_off') }),
@@ -1127,7 +1127,7 @@
         el('span', { text: t('sy_last_result') }), el('span', {}, last ? [badge(jobStatus(last.status), last.status === 'succeeded' ? 'ok' : last.status === 'failed' ? 'bad' : 'warn'), ' ', t('sy_roles_summary', { added: fmtNum(c.rolesAdded ?? 0), removed: fmtNum(c.rolesRemoved ?? 0), processed: fmtNum(c.processed ?? 0), total: fmtNum(c.total ?? 0), skipped: fmtNum(c.skipped ?? 0), failed: fmtNum(c.failed ?? 0) })] : t('sy_never')),
         last && last.error ? [el('span', { text: t('sy_errors_t') }), el('span', { class: 'err', text: last.error })] : null),
         last ? el('div', { class: 'card', id: 'sync-details' }, el('p', { class: 'muted', text: t('sy_keep_note') }), reasonList(t('sy_skipped_t'), det.skippedReasons), reasonList(t('sy_blocked_t'), det.blockedReasons), reasonList(t('sy_lookups_t'), det.lookupFailures), det.nicknames ? nicknameList(det.nicknames) : null,
-          (det.errors && det.errors.length) ? el('div', {}, el('h4', { text: t('sy_errors_t') }), el('ul', {}, det.errors.map((e) => el('li', {}, nameNode(g, 'user', e.discordUserId), `: ${reasonText(e.note)}`)))) : null) : null);
+          (det.errors && det.errors.length) ? el('div', {}, el('h4', { text: t('sy_errors_t') }), el('ul', {}, det.errors.map((e) => el('li', {}, nameNode(g, 'user', e.discordUserId), `: ${reasonText(e.note)}`)))) : null) : null].filter(keep));
       if (jobs.ok) jobsHolder.replaceChildren(jobs.data.jobs.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('status'), '', ''].map((h) => el('th', { text: h })))),
         el('tbody', {}, jobs.data.jobs.map((j) => el('tr', {}, el('td', {}, timeNode(j.createdAt, { absolute: true })), el('td', {}, badge(j.status === 'running' ? t('sy_running') : jobStatus(j.status), j.status === 'succeeded' ? 'ok' : j.status === 'failed' ? 'bad' : 'warn'), ' ', el('span', { class: 'muted', text: jobKind(j.kind) })),
           el('td', { text: j.counts && j.counts.total !== undefined ? t('sy_counts', { processed: j.counts.processed ?? 0, total: j.counts.total, updated: j.counts.updated ?? 0, failed: j.counts.failed ?? 0 }) : '' }), el('td', { class: 'muted', text: j.error || '' })))))) : el('div', { class: 'empty', text: t('sy_none') }));

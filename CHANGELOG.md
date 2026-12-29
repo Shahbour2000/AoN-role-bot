@@ -1,5 +1,13 @@
 # Changelog
 
+## Dashboard: a real-browser pass in Arabic and English, desktop to phone
+No migration, no new text.
+**Fixed**
+- The word "null" was printed on the sync page, the embassies ticket panel and the player details window.
+- On a phone, long player and role names were cut off in the players list and the player details window.
+- The player details window labelled rows "skipped:" / "blocked:" in English, also in Arabic.
+- The description boxes of the embassy ticket panel and review message did not use the full width.
+
 ## Audit log: order and paging
 No migration.
 **Fixed**

@@ -137,3 +137,20 @@ describe('audit log page', () => {
     expect(p.rejections).toEqual([]); p.done();
   });
 });
+
+describe('optional parts of a page are left out, never written as the word "null"', () => {
+  const stray = (root: Node) => { const w = root.ownerDocument!.createTreeWalker(root, 4); const out: string[] = []; for (let n = w.nextNode(); n; n = w.nextNode()) if (/^(null|undefined|false)$/.test((n.textContent ?? '').trim())) out.push((n.parentElement?.id || n.parentElement?.className) ?? '?'); return out; };
+  it.each([['embassies', '#em-review-box'], ['sync', '#sync-status']] as const)('%s page', async (page, ready) => {
+    const { c, l } = await world(); const p = await open(c, l, `#/g/${G1}/${page}`, 'en'); await waitFor(() => p.doc.querySelector(ready), page);
+    expect(stray(p.doc.querySelector('#tab-content')!)).toEqual([]); p.done();
+  });
+  it('player details', async () => {
+    const c = await makeApp({ guilds: [G1], deps: { explainUser: async () => ({ outcome: 'unchanged', added: [], removed: [], blocked: [{ roleId: '800000000000000002', why: 'bot_cannot_assign_role' }], skipped: [], lookups: { profile: 'ok' }, preview: { add: [], remove: [], evaluations: [] } }) } });
+    const l = await login(c, '42', [guildInfo(G1, ADMIN)]); await updateGuildSettings(c.db, G1, { community_type: 'country', country_id: 'eg' }, null);
+    await c.db.query(`INSERT INTO account_links (guild_id, discord_user_id, player_id, player_username, method, status) VALUES ($1,'300000000000000001','p1','Alpha','admin_forced','admin_linked')`, [G1]);
+    const p = await open(c, l, `#/g/${G1}/players`, 'en');
+    click(await waitFor(() => [...p.doc.querySelectorAll('#tab-content button')].find((b) => b.textContent === 'Details'), 'details button'));
+    const box = await waitFor(() => [...p.doc.querySelectorAll('h4')].find((h) => h.textContent === 'Would add')?.parentElement?.parentElement?.parentElement, 'details');
+    expect(stray(box)).toEqual([]); expect(box.textContent).toContain('Roles the bot could not change'); expect(box.textContent).not.toContain('blocked:'); p.done();
+  });
+});

@@ -359,7 +359,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 | Item | Status | Notes |
 |---|---|---|
 | Arabic + English | PARTIAL | key parity tested for bot and dashboard; wording review by a native reader pending |
-| Responsive RTL | UNVERIFIED | jsdom only, no real browser/screenshots |
+| Responsive RTL | PARTIAL | headless Chromium, Arabic and English at 1280 / 768 / 360 px, fake Discord and game, PGlite: the 18 dashboard pages of a country server, the player details window, request steps, the phone drawer, four pages of a party and a unit server, the landing and legal pages. No page scrolls sideways; defects fixed (see CHANGELOG). Open: not tried on a real phone, Safari or Firefox; the table inside the player details window scrolls sideways on a phone; `/terms` and `/privacy` are routed by `vercel.json` only, the Node server does not serve them. Web tests 572 passed in 38 files (PGlite, run in batches), typecheck clean |
 | Multi-server isolation, server-side authorisation, CSRF | COMPLETE (sandbox) | API/auth tests incl. new routes; never pen-tested |
 | Dockerfile / deployment | superseded by Phase 6.5, see the top of this file | at this phase: never built |
 
