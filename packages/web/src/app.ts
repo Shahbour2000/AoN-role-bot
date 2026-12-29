@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, runAsActor, setActor, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
-import { listEmbassyChanges, listVerificationTimeline, recordDiscordUnavailable } from '@aon/db';
+import { listRequestSteps, listRequests, listEmbassyChanges, listVerificationTimeline, recordDiscordUnavailable } from '@aon/db';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, getRoleLogSettings, listRoleChanges, setRoleLogSettings, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
@@ -1079,6 +1079,19 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   const filtersOf = (d: { q?: string | undefined; countryId?: string | undefined; actor?: string | undefined; from?: string | undefined; to?: string | undefined }) => ({
     ...(d.q ? { q: d.q } : {}), ...(d.countryId ? { countryId: d.countryId } : {}), ...(d.actor ? { actor: d.actor } : {}),
     ...(d.from ? { from: new Date(`${d.from}T00:00:00Z`) } : {}), ...(d.to ? { to: new Date(Date.parse(`${d.to}T00:00:00Z`) + 86_400_000) } : {}) });
+  const KIND = z.enum(['citizenship', 'embassy', 'review_attempt', 'link_claim']);
+  app.get('/api/guilds/:guildId/requests', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const q = z.object({ ...embassyFilters, countryId: z.never().optional(), kind: KIND.optional(), offset: z.coerce.number().int().min(0).max(10000).optional() }).safeParse(req.query);
+    if (!q.success) return fail(reply, 422, 'validation');
+    return { items: await listRequests(db, a.guildId, { ...filtersOf(q.data), ...(q.data.kind ? { kind: q.data.kind } : {}), ...(q.data.offset ? { offset: q.data.offset } : {}) }) };
+  });
+  app.get('/api/guilds/:guildId/requests/:kind/:id', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    const p = z.object({ kind: KIND, id: z.string().uuid() }).safeParse(req.params);
+    const steps = p.success ? await listRequestSteps(db, a.guildId, p.data.kind, p.data.id) : null;
+    return steps ? { steps } : fail(reply, 404, 'not_found');
+  });
   app.get('/api/guilds/:guildId/embassies/changes', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;
     const q = z.object({ ...embassyFilters, before: z.coerce.number().int().positive().optional() }).safeParse(req.query);

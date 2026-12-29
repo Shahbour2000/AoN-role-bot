@@ -97,3 +97,21 @@ describe('server templates page', () => {
     const { c, l } = await world({ templates: 'none' }); const p = await open(c, l, `#/g/${G1}/templates`, 'en'); await waitFor(() => p.doc.body.textContent?.includes('not available right now'), 'notice'); p.done();
   });
 });
+
+describe('request log page', () => {
+  it.each(['en', 'ar'] as const)('lists, searches and opens the steps, with no raw keys (%s)', async (lang) => {
+    const { c, l } = await world();
+    const id = (await c.db.query<{ id: string }>(`INSERT INTO applications (guild_id, type, seq, status, applicant_discord_id, player_id, player_username, expires_at)
+      VALUES ($1,'citizenship',3,'pending','300000000000000001','p1','Alpha', now() + interval '1 day') RETURNING id`, [G1])).rows[0]!.id;
+    await c.db.query(`INSERT INTO application_events (application_id, guild_id, action, actor) VALUES ($1,$2,'created','300000000000000001')`, [id, G1]);
+    const p = await open(c, l, `#/g/${G1}/reqlog`, lang);
+    const row = await waitFor(() => p.doc.querySelector('.scroll tbody tr'), 'row');
+    expect(row.textContent).toContain('Alpha');
+    click(row.querySelector('td:last-child button'));                           // the row also holds "copy ID" buttons
+    await waitFor(() => p.doc.querySelector('#rq-steps li'), 'steps');
+    expect(p.doc.body.textContent).not.toMatch(/\brq_[a-z_]+\b/);
+    const q = p.doc.querySelector('#rq-q') as HTMLInputElement; q.value = 'nobody'; q.dispatchEvent(new p.win.Event('change'));
+    await waitFor(() => !p.doc.querySelector('.scroll tbody tr'), 'filtered');
+    expect(p.rejections).toEqual([]); p.done();
+  });
+});

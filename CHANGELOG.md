@@ -1,5 +1,9 @@
 # Changelog
 
+## Logs, part 4: request log
+No migration.
+- A new dashboard tab lists citizenship and embassy applications, locked verification attempts and reviewed link requests together, with search by name or number, type, date and decider filters, and the steps of each.
+
 ## Logs, part 3: embassies
 No migration.
 - The ambassador table shows who revoked, and filters by member or player, country, who acted, and date.

@@ -125,9 +125,9 @@
   }
 
   // ---------------------------------------------------------------- guild shell (sidebar nav, server switcher, page header)
-  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'applications', 'embassies', 'templates', 'card', 'admins', 'sync', 'rolelog', 'audit', 'diag'];
-  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, applications: applicationsPage, embassies: embassiesPage, templates: templatesPage, card: cardPage, admins: adminsPage, sync: syncPage, rolelog: roleLogPage, audit, diag };
-  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'applications', 'embassies', 'templates', 'card', 'admins']], ['nav_ops', ['sync', 'rolelog', 'audit', 'diag']]];
+  const TABS = ['overview', 'setup', 'verify', 'roles', 'proxy', 'builds', 'ranks', 'players', 'applications', 'embassies', 'templates', 'card', 'admins', 'sync', 'rolelog', 'reqlog', 'audit', 'diag'];
+  const PAGES = { overview, setup, verify: verifyPage, roles: rolesPage, proxy: proxyPage, builds: buildsPage, ranks: ranksPage, players, applications: applicationsPage, embassies: embassiesPage, templates: templatesPage, card: cardPage, admins: adminsPage, sync: syncPage, rolelog: roleLogPage, reqlog: requestLogPage, audit, diag };
+  const NAV_GROUPS = [['nav_general', ['overview', 'setup', 'verify']], ['nav_roles', ['roles', 'proxy', 'builds', 'ranks']], ['nav_community', ['players', 'applications', 'embassies', 'templates', 'card', 'admins']], ['nav_ops', ['sync', 'rolelog', 'reqlog', 'audit', 'diag']]];
   const guildName = (g) => (state.guilds || []).find((x) => x.id === g)?.name || t('sw_unknown');
 
   /** Topbar breadcrumb: server › page. On phones only the page title stays (see CSS). */
@@ -1179,6 +1179,45 @@
     show(r.data);
     return [el('div', { class: 'card' }, el('p', { class: 'muted', text: t('rl_note') }), el('div', { class: 'row' }, el('label', { for: 'rl-on' }, on, ' ', t('rl_send')), ch.ok ? sel : el('span', { class: 'err', text: t('vf_channels_unavailable') }), ch.ok ? save : null)),
       el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, [t('au_when'), t('rl_user'), t('rl_role'), t('rl_change'), t('au_actor')].map((h) => el('th', { text: h })))), tbody)), el('div', { class: 'row' }, more)];
+  }
+
+  // ---------------------------------------------------------------- request log
+  async function requestLogPage(g) {
+    const q = el('input', { type: 'search', id: 'rq-q', maxlength: '60' });
+    const kind = el('select', { id: 'rq-kind' }, el('option', { value: '', text: t('rq_all') }), ['citizenship', 'embassy', 'review_attempt', 'link_claim'].map((k) => el('option', { value: k, text: t(`rq_t_${k}`) })));
+    const actor = el('input', { type: 'text', id: 'rq-actor', inputmode: 'numeric', maxlength: '25' });
+    const from = el('input', { type: 'date', id: 'rq-from' }), to = el('input', { type: 'date', id: 'rq-to' });
+    const tbody = el('tbody'), note = el('p', { class: 'muted' }), steps = el('div', { id: 'rq-steps' }); let offset = 0, turn = 0;
+    const more = el('button', { class: 'btn', type: 'button', text: t('load_more'), hidden: true });
+    const statusOf = (i) => (i.kind === 'citizenship' || i.kind === 'embassy' ? t(`ap_st_${i.status}`) : labelOf('rq_st', i.status));
+    const open = async (i) => {
+      const r = await api('GET', `/api/guilds/${g}/requests/${i.kind}/${i.id}`);
+      if (!r.ok) return toast(errText(r), true);
+      await loadNames(g, { user: r.data.steps.map((x) => x.actor).filter(Boolean) });
+      steps.replaceChildren(el('h3', { text: t('rq_steps') }), el('ul', { class: 'timeline' }, r.data.steps.map((x) => el('li', {}, timeNode(x.at), ' ', labelOf('rq_step', x.action), ' ', x.actor ? nameNode(g, 'user', x.actor) : el('span', { class: 'muted', text: t('au_system') })))));
+    };
+    const load = async () => {
+      const mine = ++turn;
+      const query = [['q', q.value.trim()], ['kind', kind.value], ['actor', /^\d{5,25}$/.test(actor.value.trim()) ? actor.value.trim() : ''], ['from', from.value], ['to', to.value], ['offset', offset || '']]
+        .filter((p) => p[1]).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+      const r = await api('GET', `/api/guilds/${g}/requests?${query}`);
+      if (mine !== turn) return;
+      if (!r.ok) { note.textContent = errText(r); return; }
+      const items = r.data.items;
+      await loadNames(g, { user: items.flatMap((i) => [i.discordUserId, i.actor]).filter(Boolean) });
+      if (mine !== turn) return;
+      if (!offset) tbody.replaceChildren();
+      tbody.append(...items.map((i) => el('tr', {}, el('td', { text: i.seq === null ? '—' : `#${i.seq}` }), el('td', { text: t(`rq_t_${i.kind}`) }), el('td', {}, nameNode(g, 'user', i.discordUserId)),
+        el('td', {}, el('bdi', { text: i.playerName || i.playerId || '—' })), el('td', { text: statusOf(i) }), el('td', {}, i.actor ? nameNode(g, 'user', i.actor) : '—'), el('td', {}, timeNode(i.createdAt)),
+        el('td', {}, el('button', { class: 'btn', type: 'button', text: t('rq_steps'), onclick: () => open(i) })))));
+      offset += items.length; more.hidden = items.length < 25; note.textContent = tbody.children.length ? '' : t('rq_none');
+    };
+    for (const input of [q, kind, actor, from, to]) input.addEventListener('change', () => { offset = 0; steps.replaceChildren(); load(); });
+    more.addEventListener('click', load);
+    await load();
+    return [el('div', { class: 'card' }, el('div', { class: 'form-row' }, field(t('rq_q'), q), field(t('rq_type'), kind), field(t('rq_actor'), actor), field(t('rq_from'), from), field(t('rq_to'), to)), note,
+      el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['rq_no', 'rq_type', 'rq_applicant', 'rq_player', 'status', 'au_actor', 'au_when', 'rq_steps'].map((k) => el('th', { text: t(k) })))), tbody)),
+      el('div', { class: 'row-actions' }, more), steps)];
   }
 
   // ---------------------------------------------------------------- audit
