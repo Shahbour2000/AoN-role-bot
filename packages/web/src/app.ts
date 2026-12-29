@@ -1438,8 +1438,9 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     const a = await guard(req, reply); if (!a) return;
     const q = req.query as { limit?: string; before?: string };
     const before = q.before !== undefined ? Number(q.before) : undefined;
-    if (before !== undefined && (!Number.isInteger(before) || before < 1)) return fail(reply, 400, 'invalid_cursor');
-    const rows = await listAudit(db, a.guildId, { limit: Math.min(Number(q.limit) || 50, 200), ...(before !== undefined ? { beforeId: before } : {}) });
+    if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) return fail(reply, 400, 'invalid_cursor');
+    const size = Math.floor(Number(q.limit));                                      // a page size the database would refuse falls back to 50
+    const rows = await listAudit(db, a.guildId, { limit: size >= 1 ? Math.min(size, 200) : 50, ...(before !== undefined ? { beforeId: before } : {}) });
     return { events: rows.map((r) => ({ ...r, targetKind: auditTargetKind(r.action) })), nextBefore: rows.length ? rows[rows.length - 1]!.id : null };
   });
 

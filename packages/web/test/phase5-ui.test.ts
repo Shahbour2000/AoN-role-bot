@@ -115,3 +115,25 @@ describe('request log page', () => {
     expect(p.rejections).toEqual([]); p.done();
   });
 });
+
+describe('audit log page', () => {
+  it.each(['en', 'ar'] as const)('shows labelled entries, loads the rest once, and treats values as text (%s)', async (lang) => {
+    const { c, l } = await world();
+    for (let i = 1; i <= 60; i++) await c.db.query(`INSERT INTO audit_events (guild_id, action, target) VALUES ($1,'link.unlinked',$2)`, [G1, `row-${i}`]);
+    await c.db.query(`INSERT INTO audit_events (guild_id, action, target) VALUES ($1,'log_channel.settings_set','<img src=x onerror=alert(1)>')`, [G1]);
+    const p = await open(c, l, `#/g/${G1}/audit`, lang);
+    const rows = () => [...p.doc.querySelectorAll('.scroll tbody tr')];
+    await waitFor(() => rows().length === 50, 'first page');
+    expect(rows()[0]!.textContent).toContain('<img');                         // shown (the chip shortens long ids), never parsed
+    expect(p.doc.querySelector('.scroll img')).toBeNull();
+    expect(rows()[1]!.textContent).toContain('row-60');
+    const more = [...p.doc.querySelectorAll('button')].find((b) => b.textContent === (lang === 'ar' ? 'عرض المزيد' : 'Load more'))!;
+    expect(more, 'load more button').toBeTruthy();
+    click(more); click(more);
+    await waitFor(() => rows().length > 50, 'second page');
+    const total = (await c.db.query<{ n: string }>('SELECT count(*) AS n FROM audit_events WHERE guild_id=$1', [G1])).rows[0]!.n;
+    expect(rows().length).toBe(Number(total));
+    expect(p.doc.body.textContent).not.toMatch(/\bau_a_[a-z_]+/);
+    expect(p.rejections).toEqual([]); p.done();
+  });
+});

@@ -607,7 +607,8 @@ export async function listAudit(db: Db, guildId: string, o: { limit?: number; be
   const params: unknown[] = [guildId, Math.min(o.limit ?? 50, 200)]; let where = 'guild_id=$1';
   if (o.beforeId !== undefined) { params.push(o.beforeId); where += ` AND id < $${params.length}`; }
   const { rows } = await db.query<{ id: string; actor_discord_id: string | null; action: string; target: string | null; details: unknown; created_at: Date }>(
-    `SELECT id::text, actor_discord_id, action, target, details, created_at FROM audit_events WHERE ${where} ORDER BY id DESC LIMIT $2`, params);
+    // The table name in ORDER BY matters: a bare `id` would mean the text column selected here, and "99" sorts after "100".
+    `SELECT id::text, actor_discord_id, action, target, details, created_at FROM audit_events WHERE ${where} ORDER BY audit_events.id DESC LIMIT $2`, params);
   return rows.map((r) => ({ id: Number(r.id), actor: r.actor_discord_id, action: r.action, target: r.target, details: r.details, createdAt: r.created_at }));
 }
 export interface JobRow { id: string; kind: string; status: string; requestedBy: string | null; counts: Record<string, number>; details: Record<string, unknown>; error: string | null; createdAt: Date; finishedAt: Date | null }

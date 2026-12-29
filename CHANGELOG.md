@@ -1,5 +1,11 @@
 # Changelog
 
+## Audit log: order and paging
+No migration.
+**Fixed**
+- The audit log was ordered by the entry number as text, so once numbers passed 99, 999 and so on, newer entries fell below older ones and "Load more" could skip or repeat entries. The overview's recent activity used the same query. Stored entries were never affected.
+- A negative or fractional page size, or a very large cursor, answered with a server error.
+
 ## Logs, part 4: request log
 No migration.
 - A new dashboard tab lists citizenship and embassy applications, locked verification attempts and reviewed link requests together, with search by name or number, type, date and decider filters, and the steps of each.

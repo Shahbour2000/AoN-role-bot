@@ -351,7 +351,7 @@ Typecheck: 6 packages clean. Real PostgreSQL 16.15. Existing tests changed: 4 bo
 | Item | Status | Notes |
 |---|---|---|
 | Players management | COMPLETE (mock + PGlite) | M5c: search, per-player "what the bot would do and why" (dry run), per-player re-sync |
-| Audit log UI | UNVERIFIED | |
+| Audit log UI | PARTIAL | order, paging, input checks, labels (AR/EN), names as text and server isolation are tested; two defects fixed (see CHANGELOG). Evidence: `web/test/audit-log.test.ts`, `web/test/phase5-ui.test.ts` "audit log page". jsdom only: not looked at in a real browser |
 | Diagnostics | COMPLETE (mock + PGlite) | M5c: last sync, game API stats, missing / unmanageable roles, bot permissions, nickname outcomes |
 | Profile card improvements / customisation / per-player messages | COMPLETE (mock) | M5c: hidden sections, accent colour, footer, admin-written player messages (migration 0019), "Profile card" tab |
 
