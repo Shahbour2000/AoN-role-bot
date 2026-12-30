@@ -604,7 +604,7 @@ describe('searchable entity selectors (setup page)', () => {
     game(c).countriesRes = { status: 'ok', data: Array.from({ length: 45 }, (_, i) => ({ id: `c${i}`, name: `Land ${String(i).padStart(2, '0')}` })) };
     const p = await openSetup(c, l); const input = p.$('.picker-input') as HTMLInputElement; input.dispatchEvent(new p.win.Event('focus'));
     await waitFor(() => optionTexts(p).length === 20, 'page 1'); expect(p.$('.picker-status')!.textContent).toContain('45');
-    const more = p.$$('.picker-actions button').find((b) => b.textContent === 'عرض المزيد') as HTMLButtonElement; expect(more.hidden).toBe(false); click(p, more);
+    const more = p.$$('.picker-foot button').find((b) => b.textContent === 'عرض المزيد') as HTMLButtonElement; expect(more.hidden).toBe(false); click(p, more);
     await waitFor(() => optionTexts(p).length === 40, 'page 2'); click(p, more); await waitFor(() => optionTexts(p).length === 45, 'page 3'); expect(more.hidden).toBe(true);
     type(p, input, 'zzzz'); await waitFor(() => p.$('.picker-status')!.textContent === 'لا نتائج.', 'empty');
   });

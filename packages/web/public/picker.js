@@ -36,12 +36,18 @@
     const more = el('button', { class: 'btn sm', type: 'button', hidden: true, text: t('pk_more') });
     const retry = el('button', { class: 'btn sm', type: 'button', hidden: true, text: t('pk_retry') });
     const chip = el('div', { class: 'picker-selected', hidden: true });
+    // What floats under the box: the rows, and below them "show more" (and, after a failed page, the error and Retry), so the rows cover none of it.
+    const note = el('p', { class: 'picker-note hint', 'aria-hidden': 'true', hidden: true });     // a visible copy; `status` is what gets announced
+    const foot = el('div', { class: 'row picker-foot', hidden: true }, note, more);
+    const actions = el('div', { class: 'row picker-actions' }, retry);
+    const pop = el('div', { class: 'picker-pop' }, list, foot);
+    list.tabIndex = -1;                                                // a scrolling list must not take the Tab that goes to "show more"
     const manualId = el('input', { type: 'text', maxlength: 80, class: 'wide', id: `${id}-manual`, 'aria-label': t('pk_manual_id') });
     const manualBtn = el('button', { class: 'btn sm', type: 'button', text: t('pk_manual_apply') });
     const manualErr = el('p', { class: 'err', hidden: true, role: 'alert', text: t('pk_manual_bad') });
     const manual = el('details', { class: 'picker-manual' }, el('summary', { text: t('pk_manual') }), el('p', { class: 'muted hint', text: t('pk_manual_hint') }), el('div', { class: 'row' }, el('div', { class: 'field' }, el('label', { for: `${id}-manual`, text: t('pk_manual_id') }), manualId), manualBtn), manualErr);
     if (opts.manual === false) manual.hidden = true;          // administrators pick by name; the raw-ID fallback is only offered where a form still needs it
-    const root = el('div', { class: 'picker', 'data-type': opts.type }, el('label', { for: `${id}-in`, text: opts.label }), chip, el('div', { class: 'picker-box' }, input, list), status, el('div', { class: 'row picker-actions' }, more, retry), opts.hint ? el('p', { class: 'muted hint', text: opts.hint }) : null, manual, hidden);
+    const root = el('div', { class: 'picker', 'data-type': opts.type }, el('label', { for: `${id}-in`, text: opts.label }), chip, el('div', { class: 'picker-box' }, input, pop), status, actions, opts.hint ? el('p', { class: 'muted hint', text: opts.hint }) : null, manual, hidden);
 
     const optId = (i) => `${id}-o${i}`;
     const say = (msg) => { status.textContent = msg || ''; };
@@ -62,6 +68,11 @@
       st.active >= 0 && list.children[st.active]?.scrollIntoView?.({ block: 'nearest' });
       more.hidden = !(st.open && !st.loading && st.items.length < st.total);
       retry.hidden = !st.error || st.error === 'country_required';
+      const floating = !list.hidden;
+      pop.classList.toggle('floating', floating);
+      const home = floating ? foot : actions; if (retry.parentNode !== home) home.append(retry);
+      note.hidden = !(floating && st.error); note.textContent = note.hidden ? '' : status.textContent;
+      foot.hidden = !floating || (more.hidden && retry.hidden && note.hidden);
     }
     function describe() {
       if (st.loading) { root.setAttribute('aria-busy', 'true'); return say(t('pk_loading')); }
@@ -129,7 +140,13 @@
     });
     input.addEventListener('focus', openList);
     input.addEventListener('click', openList);
-    input.addEventListener('blur', () => { st.open = false; drawList(); });
+    // The list closes when focus leaves the picker's own controls, not merely the text box.
+    const own = [input, list, more, retry];
+    for (const c of own) c.addEventListener('blur', (e) => { if (!own.includes(e.relatedTarget)) { st.open = false; drawList(); } });
+    for (const b of [more, retry]) {
+      b.addEventListener('mousedown', (e) => e.preventDefault());      // Safari does not focus a clicked button: keep the focus where it is
+      b.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); input.focus(); st.open = false; drawList(); } });
+    }
     input.addEventListener('keydown', (e) => {
       const n = st.items.length;
       if (e.key === 'ArrowDown') { e.preventDefault(); if (!st.open) openList(); else if (n) { st.active = (st.active + 1) % n; drawList(); } }
@@ -139,8 +156,9 @@
       else if (e.key === 'Enter') { if (st.open && st.active >= 0) { e.preventDefault(); choose(st.active); } }
       else if (e.key === 'Escape') { if (st.open) { e.preventDefault(); e.stopPropagation(); st.open = false; drawList(); } else if (input.value) { input.value = ''; if (changeQuery('')) { describe(); drawList(); } } }
     });
-    more.addEventListener('click', () => load(false));
-    retry.addEventListener('click', () => load(st.failedReset));          // a failed "show more" asks for that page again, not for a new list
+    // The request starts first, then the focus goes back to the box: the button is about to be hidden.
+    more.addEventListener('click', () => { load(false); input.focus(); });
+    retry.addEventListener('click', () => { load(st.failedReset); input.focus(); });   // a failed "show more" asks for that page again, not for a new list
     manualBtn.addEventListener('click', () => { const v = manualId.value.trim(); if (!ID_RE.test(v)) { manualErr.hidden = false; return; } manualErr.hidden = true; manualId.value = ''; setValue(v, null, true); });
     // The language-switch restore writes the hidden field: follow it.
     hidden.addEventListener('input', () => { if (hidden.value !== (st.value || '')) { naming.cancel(); st.value = hidden.value || null; st.name = null; drawChip(); if (st.value) resolveName(st.value); } });

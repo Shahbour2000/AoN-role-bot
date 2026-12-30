@@ -391,6 +391,10 @@ details.adv > summary h3 { margin: 0; font-size: 1.02rem; }
 .picker { min-inline-size: 0; max-inline-size: 480px; margin-block: var(--sp-2); }
 .picker-box { position: relative; }
 .picker-input { inline-size: 100%; }
+.picker-pop.floating { position: absolute; inset-inline: 0; z-index: 20; margin-block-start: 6px; background: var(--panel-3); border: 1px solid var(--line-3); border-radius: var(--r-md); box-shadow: var(--shadow-2); }
+.picker-pop .picker-list { position: static; margin: 0; border: 0; box-shadow: none; background: none; }
+.picker-foot { justify-content: flex-end; margin: 0; padding: 6px; border-block-start: 1px solid var(--line-3); }
+.picker-note { flex: 1; margin: 0; color: var(--danger); }
 .picker-list { list-style: none; margin: 6px 0 0; padding: 5px; position: absolute; inset-inline: 0; z-index: 20; max-block-size: 290px; overflow-y: auto; background: var(--panel-3); border: 1px solid var(--line-3); border-radius: var(--r-md); box-shadow: var(--shadow-2); }
 .picker-opt { display: flex; align-items: center; gap: .65rem; padding: .5rem .6rem; border-radius: var(--r-sm); cursor: pointer; min-inline-size: 0; }
 .picker-opt:hover, .picker-opt.active { background: var(--brand-soft); }

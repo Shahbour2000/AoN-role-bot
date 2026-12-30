@@ -1,5 +1,15 @@
 # Changelog
 
+## Entity picker: "Show more" and Retry can be used
+No migration, no new text.
+**Fixed**
+- The open list of countries, parties or units covered "Show more": clicking there chose a row, and Tab did not reach the button, so only the first 20 results could be listed.
+- When loading more failed, the error and Retry were hidden under the list.
+- Retry after a failed first load fetched the list but did not show it.
+
+**Added**
+- `scripts/browser-check/picker_stale.py`: a manual check in Chromium of the picker and of "the newest request wins" on the dashboard lists (needs Python Playwright; not run by CI).
+
 ## Dashboard: a real-browser pass in Arabic and English, desktop to phone
 No migration, no new text.
 **Fixed**
