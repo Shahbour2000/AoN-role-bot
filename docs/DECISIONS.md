@@ -2,6 +2,52 @@
 
 Product decisions taken by the owner, newest first. Each record: date, decision, effect, where it is enforced and tested, what is still open.
 
+## 2026-12-30: server templates are built by the administrator
+
+**Decision (owner).**
+
+* A template is categories, the channels inside each category, and roles.
+* For each role: which channels it sees, and whether it can write in them.
+* The administrator presses Apply once.
+* A template holds no administrative permission. Kick, mute, ban and changing settings are never part of it.
+* The security rule stays as it is.
+
+**Implemented in** `55a244c`. The shape is parsed and compiled in `packages/core/src/access-template.ts`; created roles carry no server permission.
+Apply follows a preview and has no second confirmation window. Details: `docs/SERVER_TEMPLATES.md`.
+**Tested in** `packages/core/test/access-template.test.ts` and `packages/web/test/template-builder.test.ts`.
+
+**Approved wording.** The owner approved these texts as they are.
+
+| Key | Arabic | English |
+|---|---|---|
+| `e_template_invalid` | القالب غير صالح. | The template is not valid. |
+| `e_template_invalid_bad_name` | يوجد اسم فارغ أو غير مسموح به. | A name is empty or not allowed. |
+| `e_template_invalid_duplicate_name` | يوجد اسمان متطابقان. | Two names are the same. |
+| `e_template_invalid_no_channels` | أضف تصنيفًا، وقناة واحدة على الأقل في كل تصنيف. | Add a category, and at least one channel in every category. |
+| `e_template_invalid_too_many` | عدد العناصر أكبر من المسموح: 20 رتبة و10 تصنيفات و50 قناة. | Too many items: the limit is 20 roles, 10 categories and 50 channels. |
+| `tpl_build_above` | لا يوجد قالب جاهز لهذا النوع: ابنِ قالبك في الأعلى. | No ready-made template for this kind: build yours above. |
+| `tpl_confirm` | تطبيق | Apply |
+| `tpl_ed_access_hint` | اختر لكل قناة من يراها ومن يكتب فيها. الرتبة تحصل دائمًا على الأقل على ما يحصل عليه @everyone. ما أنشأه القالب من قبل يبقى كما هو ولا تغيّره تعديلاتك هنا. | For each channel, choose who sees it and who can write in it. A role always gets at least what @everyone gets. What this template already made stays as it is: edits here do not change it. |
+| `tpl_ed_add_category` | إضافة تصنيف | Add category |
+| `tpl_ed_add_channel` | إضافة قناة | Add channel |
+| `tpl_ed_add_role` | إضافة رتبة | Add role |
+| `tpl_ed_cat_name` | اسم التصنيف | Category name |
+| `tpl_ed_categories` | التصنيفات والقنوات | Categories and channels |
+| `tpl_ed_chan_name` | اسم القناة | Channel name |
+| `tpl_ed_role_name` | اسم الرتبة | Role name |
+| `tpl_ed_roles` | الرتب | Roles |
+| `tpl_ed_roles_hint` | الأولى في القائمة هي الأعلى. الرتب تُنشأ دون أي صلاحية على السيرفر. | The first one listed is the highest. Roles are created with no server permission at all. |
+| `tpl_ed_title` | ابنِ قالب هذا السيرفر | Build this server’s template |
+| `tpl_lv_none` | مخفية | Hidden |
+| `tpl_lv_same` | مثل @everyone | Same as @everyone |
+| `tpl_lv_view` | يرى فقط | Can see |
+| `tpl_lv_write` | يرى ويكتب / يتحدث | Can see and write / speak |
+| `tpl_notice_5` | راجع المعاينة أدناه ثم اضغط «تطبيق». التطبيق يغطي هذه المعاينة بعينها فقط. | Review the preview below, then press Apply. It covers exactly this preview. |
+| `tpl_state_custom` | تبنيه أنت | You build it |
+| `tpl_target_bot` | البوت | The bot |
+
+Removed with the second confirmation window: `tpl_confirm_msg`, `tpl_confirm_t`.
+
 ## 2026-12-26: one Citizen role; embassy roles and shared-link removal unchanged
 
 The owner answered the three questions left open on 2026-12-25.
