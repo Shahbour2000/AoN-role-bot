@@ -2,6 +2,38 @@
 
 Product decisions taken by the owner, newest first. Each record: date, decision, effect, where it is enforced and tested, what is still open.
 
+## 2026-12-30: new interface wording does not wait for approval
+
+**Decision (owner).** New interface wording (simple formal Arabic and matching English) is chosen by whoever builds it and recorded here. It is not put to the owner for
+approval, except where a text carries a religious decision or content that needs the owner's opinion.
+
+**Wording recorded under this rule** (audit log action names):
+
+| Key | Arabic | English |
+|---|---|---|
+| `au_a_embassy_panel_posted` | نشر لوحة السفارة | Embassy panel posted |
+| `au_a_embassy_panel_publish_failed` | تعذّر نشر لوحة السفارة | Embassy panel could not be posted |
+| `au_a_embassy_unverified_restored` | إعادة رتبة غير الموثّق | Unverified role restored |
+| `au_a_embassy_unverified_restore_skipped` | لم تُعَد رتبة غير الموثّق | Unverified role not restored |
+| `au_a_embassy_unverified_restore_failed` | تعذّرت إعادة رتبة غير الموثّق | Unverified role could not be restored |
+| `au_a_verification_unverified_removed` | إزالة رتبة غير الموثّق | Unverified role removed |
+| `au_a_verification_unverified_removal_skipped` | لم تُزَل رتبة غير الموثّق | Unverified role not removed |
+| `au_a_verification_unverified_removal_failed` | تعذّرت إزالة رتبة غير الموثّق | Unverified role could not be removed |
+| `au_a_review_attempt_approved` | قبول محاولة مراجعة | Review attempt approved |
+| `au_a_template_completed` | اكتمل القالب | Template completed |
+| `au_a_template_partial` | اكتمل القالب جزئيًا | Template partly completed |
+| `au_a_template_failed` | فشل القالب | Template failed |
+| `au_a_application_citizenship_created` | طلب الجنسية جديد | Citizenship application opened |
+| `au_a_application_citizenship_approved` | قبول طلب الجنسية | Citizenship application approved |
+| `au_a_application_citizenship_rejected` | رفض طلب الجنسية | Citizenship application rejected |
+| `au_a_application_citizenship_expired` | انتهت مهلة طلب الجنسية | Citizenship application expired |
+| `au_a_application_citizenship_cancelled` | إلغاء طلب الجنسية | Citizenship application cancelled |
+| `au_a_application_embassy_created` | طلب السفارة جديد | Embassy application opened |
+| `au_a_application_embassy_approved` | قبول طلب السفارة | Embassy application approved |
+| `au_a_application_embassy_rejected` | رفض طلب السفارة | Embassy application rejected |
+| `au_a_application_embassy_expired` | انتهت مهلة طلب السفارة | Embassy application expired |
+| `au_a_application_embassy_cancelled` | إلغاء طلب السفارة | Embassy application cancelled |
+
 ## 2026-12-30: server templates are built by the administrator
 
 **Decision (owner).**

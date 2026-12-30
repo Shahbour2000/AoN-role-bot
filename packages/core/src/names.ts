@@ -15,10 +15,10 @@ export interface ResolvedName { state: NameState; name?: string; /** secondary t
  */
 export function auditTargetKind(action: string): NameKind | null {
   if (/^(admin_role\.|verification\.unverified_role\.)/.test(action)) return 'role';
-  if (/^(verification\.log\.(set|test|delivery_failed)|verification\.panel_)/.test(action)) return 'channel';
+  if (/^(verification\.log\.(set|test|delivery_failed)|verification\.panel_|embassy\.panel_)/.test(action)) return 'channel';
   if (/^(proxy\.)/.test(action)) return 'country';
-  if (/^(link\.|verification\.(opened|verified|cancelled|expired|locked|api_incomplete))/.test(action)) return 'player';
-  if (/^sync\.roles_changed$/.test(action)) return 'user';
+  if (/^(link\.|application\.|profile_card\.message_|verification\.(opened|verified|cancelled|expired|locked|api_incomplete))/.test(action)) return 'player';
+  if (/^(sync\.(roles|nickname)_changed|players\.resync|verification\.unverified_remov|embassy\.unverified_restore|embassy\.(authorized|revoked|revocation_failed)$)/.test(action)) return 'user';
   return null;
 }
 /** Identifiers are never shown in full inside a sentence; a short tail is enough to tell two apart. */

@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { APPLICATION_TYPES } from '@aon/core';
 
 // Owner's review, item 4: the overview log mixed raw keys such as sync.scheduled.succeeded with translated rows.
 const pub = join(__dirname, '..', 'public');
@@ -48,5 +49,21 @@ describe('audit action labels', () => {
     const js = readFileSync(join(pub, 'app.js'), 'utf8');
     expect(js).toContain("join(' · ')");
     expect(js).toMatch(/au_a_\$\{raw\.replace/);
+  });
+});
+
+// Some actions are put together at run time, which the scan above cannot see: 22 of them had no name and reached the screen as codes.
+describe('audit action labels: actions put together at run time', () => {
+  const win: { I18N?: Record<'ar' | 'en', Record<string, string>> } = {};
+  new Function('window', i18n)(win);
+  const source = ['core', 'db', 'sync', 'web', 'bot'].flatMap((p) => walk(join(__dirname, '..', '..', p, 'src'))).map((f) => readFileSync(f, 'utf8')).join('\n');
+  const written = new Set([...source.matchAll(/(?:\bnote\(|\bpostedAudit\(|kind === 'embassy' \? | : )'((?:verification|embassy)\.(?:panel|unverified)_[a-z_]+)'/g)].map((m) => m[1]!));
+  for (const t of APPLICATION_TYPES) for (const s of ['created', 'approved', 'rejected', 'expired', 'cancelled']) written.add(`application.${t}.${s}`);
+  for (const s of ['completed', 'partial', 'failed']) written.add(`template.${s}`);
+  for (const s of ['approved', 'dismissed']) written.add(`review.attempt_${s}`);
+
+  it('finds them', () => { for (const a of ['embassy.panel_posted', 'verification.panel_publish_failed', 'verification.unverified_removed', 'embassy.unverified_restored']) expect(written).toContain(a); });
+  it.each(['ar', 'en'] as const)('names every one of them (%s)', (lang) => {
+    expect([...written].filter((a) => !win.I18N![lang][`au_a_${a.replace(/[^a-z_]/g, '_')}`])).toEqual([]);
   });
 });

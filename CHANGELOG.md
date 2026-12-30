@@ -1,5 +1,11 @@
 # Changelog
 
+## Audit log: names instead of codes
+No migration. New text in Arabic and English (recorded in `docs/DECISIONS.md`).
+**Fixed**
+- 22 kinds of entry (applications, template results, Unverified-role removal and restore, embassy panel, review approval) showed their internal code, also under recent activity on the overview.
+- The target of application, re-sync, nickname, Unverified-role, embassy authorisation and player-message entries showed a number where a name can be shown.
+
 ## Server templates can be built in the dashboard
 No migration. New text in Arabic and English.
 **Added**

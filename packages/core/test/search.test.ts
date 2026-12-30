@@ -75,6 +75,10 @@ describe('helpers', () => {
     expect(auditTargetKind('link.admin_linked')).toBe('player');
     expect(auditTargetKind('verification.verified')).toBe('player');
     expect(auditTargetKind('sync.roles_changed')).toBe('user');
+    for (const a of ['application.citizenship.approved', 'profile_card.message_set']) expect(auditTargetKind(a), a).toBe('player');
+    for (const a of ['players.resync', 'sync.nickname_changed', 'verification.unverified_removed', 'embassy.unverified_restored', 'embassy.authorized', 'embassy.revoked']) expect(auditTargetKind(a), a).toBe('user');
+    expect(auditTargetKind('embassy.panel_posted')).toBe('channel');
+    for (const a of ['embassy.registered', 'embassy.revocation_requeued', 'template.completed']) expect(auditTargetKind(a), a).toBeNull();
     for (const a of ['mapping.added', 'entity_role.set', 'identity_role.set', 'settings.updated', 'ranks.update', 'diagnostics.api_shape']) expect(auditTargetKind(a), a).toBeNull();   // targets are role KINDS / free text: never looked up
   });
 });
