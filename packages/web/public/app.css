@@ -721,3 +721,13 @@ button.contact-link { background: none; border: 0; padding: 0; }
   .btn.user-pill .who { display: none; }
   .btn.user-pill { padding-inline-end: .25rem; }
 }
+
+/* template builder */
+.tpl-editor > .btn, .tpl-cat > .btn { margin-block-end: var(--sp-3); }
+.tpl-editor .row { margin-block: var(--sp-2); align-items: center; }
+.tpl-editor .row input { flex: 1 1 12rem; min-inline-size: 0; }
+.tpl-cat { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-3); margin: 0 0 var(--sp-3); min-inline-size: 0; }
+.tpl-chan { border-block-start: 1px solid var(--line); padding-block: var(--sp-2); }
+.tpl-access { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: var(--sp-2); }
+.tpl-access label { display: flex; flex-direction: column; gap: 4px; min-inline-size: 0; }
+.tpl-access bdi { overflow-wrap: anywhere; }

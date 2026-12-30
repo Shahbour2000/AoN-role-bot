@@ -1,5 +1,14 @@
 # Changelog
 
+## Server templates can be built in the dashboard
+No migration. New text in Arabic and English.
+**Added**
+- Dashboard → Server templates: build categories, channels and roles, choose for each channel who sees it and who writes, preview, then Apply once. Roles are created with no server permission; no administrative, kick, mute, ban or settings permission can be expressed.
+
+**Changed**
+- "Confirm and create" is now "Apply", without a second confirmation window.
+- The preview also reports a missing bot permission when a channel would only deny it (Discord refuses that too).
+
 ## Entity picker: "Show more" and Retry can be used
 No migration, no new text.
 **Fixed**

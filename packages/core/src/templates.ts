@@ -221,6 +221,8 @@ export type PlanAction = 'create' | 'existing' | 'conflict' | 'blocked';
 export interface PlanItem { position: number; key: string; type: TemplateResourceType; name: string; action: PlanAction; discordId?: string; candidates?: string[]; reason?: string; dependsOn: string[] }
 export interface PermissionChange { key: string; target: string; allow: string[]; deny: string[] }
 export interface TemplatePlan {
+  /** Present when the template was built in the dashboard: what the administrator chose. The executor compiles it again; nothing else stored here is executed. */
+  access?: import('./access-template.js').AccessTemplate;
   kind: TemplateKind; version: number; definitionHash: string; items: PlanItem[];
   counts: Record<PlanAction, number>; missingPermissions: string[]; warnings: string[]; permissionChanges: PermissionChange[];
   /** Keys whose name already exists in the server (not made by this template). */
@@ -283,7 +285,7 @@ export function classifyTemplate(def: TemplateDefinition, snap: DiscordSnapshot,
       for (const o of ows) {
         const target = 'role' in o.target ? `role:${o.target.role}` : 'everyone' in o.target ? 'everyone' : 'bot';
         permissionChanges.push({ key: i.key, target, allow: [...(o.allow ?? [])], deny: [...(o.deny ?? [])] });
-        for (const x of o.allow ?? []) if (!botHas(x)) missing.add(x);
+        for (const x of [...(o.allow ?? []), ...(o.deny ?? [])]) if (!botHas(x)) missing.add(x);     // Discord refuses an overwrite for a permission the bot lacks, denied or allowed
       }
     }
   }

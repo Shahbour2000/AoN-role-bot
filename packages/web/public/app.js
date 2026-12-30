@@ -874,7 +874,47 @@
   }
 
   // ---------------------------------------------------------------- server templates (Phase 5)
-  // The engine and this page are generic. No template is configured yet: every kind shows "not configured" until the owner's definitions are added to the bot.
+  // The administrator builds the template here (categories, channels, roles, who sees and writes): there is no control for any permission. Nothing is created
+  // until a preview is applied, and any edit drops the preview, so what "Apply" runs is always what is on screen.
+  const tplDrafts = new Map();                               // per server: unsent edits survive a re-render (language switch, navigation)
+  const tplKey = (p) => p + Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => n.toString(36)).join('');
+  function templateEditor(draft, onEdit) {
+    const root = el('div', { class: 'tpl-editor' });
+    const roleLabel = (r) => r.name.trim() || t('tpl_type_role');
+    const nameInput = (obj, label, after) => el('input', { type: 'text', maxlength: '100', value: obj.name, 'aria-label': label, placeholder: label, oninput: (e) => { obj.name = e.target.value; after?.(); onEdit(); } });
+    const changed = () => { onEdit(); draw(); };
+    const removeBtn = (what, fn) => el('button', { class: 'btn', type: 'button', 'data-act': 'remove', text: t('remove'), 'aria-label': `${t('remove')}: ${what}`, onclick: () => { fn(); changed(); } });
+    const addBtn = (act, key, fn, full) => el('button', { class: 'btn', type: 'button', 'data-act': act, text: t(key), disabled: full, onclick: () => { fn(); changed(); root.querySelector(`[data-new="${act}"]`)?.focus(); } });
+    const select = (value, options, label, set) => {
+      const s = el('select', { 'aria-label': label, onchange: (e) => { set(e.target.value); onEdit(); } }, options.map(([v, k]) => el('option', { value: v, text: t(k) })));
+      s.value = value; return s;
+    };
+    const LEVELS = [['none', 'tpl_lv_none'], ['view', 'tpl_lv_view'], ['write', 'tpl_lv_write']];
+    const ROLE_LEVELS = [['none', 'tpl_lv_same'], ...LEVELS.slice(1)];         // a role adds to @everyone; it cannot take away
+    let fresh = null;
+    const focusable = (node, obj, act) => { if (obj === fresh) node.dataset.new = act; return node; };
+    function draw() {
+      const roles = draft.roles; const total = draft.categories.reduce((n, c) => n + c.channels.length, 0);
+      root.replaceChildren(
+        el('h4', { text: t('tpl_ed_roles') }), el('p', { class: 'muted hint', text: t('tpl_ed_roles_hint') }),
+        ...roles.map((r, i) => el('div', { class: 'row' }, focusable(nameInput(r, t('tpl_ed_role_name'), () => { for (const n of root.querySelectorAll(`[data-role="${r.key}"]`)) n.textContent = roleLabel(r); }), r, 'add-role'),
+          removeBtn(roleLabel(r), () => { roles.splice(i, 1); for (const c of draft.categories) for (const h of c.channels) delete h.access[r.key]; }))),
+        addBtn('add-role', 'tpl_ed_add_role', () => { fresh = { key: tplKey('r'), name: '' }; roles.push(fresh); }, roles.length >= 20),
+        el('h4', { text: t('tpl_ed_categories') }), el('p', { class: 'muted hint', text: t('tpl_ed_access_hint') }),
+        ...draft.categories.map((c, ci) => el('fieldset', { class: 'tpl-cat' }, el('legend', { text: t('tpl_type_category') }),
+          el('div', { class: 'row' }, focusable(nameInput(c, t('tpl_ed_cat_name')), c, 'add-category'), removeBtn(c.name || t('tpl_type_category'), () => draft.categories.splice(ci, 1))),
+          ...c.channels.map((h, hi) => el('div', { class: 'tpl-chan' },
+            el('div', { class: 'row' }, focusable(nameInput(h, t('tpl_ed_chan_name')), h, `add-channel-${c.key}`), select(h.type, [['text', 'tpl_type_text_channel'], ['voice', 'tpl_type_voice_channel']], t('tpl_c_type'), (v) => { h.type = v; }),
+              removeBtn(h.name || t('tpl_ed_chan_name'), () => c.channels.splice(hi, 1))),
+            el('div', { class: 'tpl-access' }, el('label', {}, el('bdi', { text: '@everyone' }), select(h.everyone, LEVELS, `${h.name} @everyone`, (v) => { h.everyone = v; })),
+              ...roles.map((r) => el('label', {}, el('bdi', { 'data-role': r.key, text: roleLabel(r) }), select(h.access[r.key] ?? 'none', ROLE_LEVELS, `${h.name} ${roleLabel(r)}`, (v) => { h.access[r.key] = v; }))))
+          )),
+          addBtn(`add-channel-${c.key}`, 'tpl_ed_add_channel', () => { fresh = { key: tplKey('h'), name: '', type: 'text', everyone: 'none', access: {} }; c.channels.push(fresh); }, total >= 50))),
+        addBtn('add-category', 'tpl_ed_add_category', () => { fresh = { key: tplKey('c'), name: '', channels: [] }; draft.categories.push(fresh); }, draft.categories.length >= 10));
+    }
+    draw(); return root;
+  }
+
   async function templatesPage(g) {
     const r = await api('GET', `/api/guilds/${g}/templates`);
     if (!r.ok) return [failPanel(errText(r), route)];
@@ -885,10 +925,12 @@
 
     const showPlan = (kind, res) => {
       const p = res.plan; const items = p.items;
+      const nameOf = (key) => items.find((i) => i.key === key)?.name ?? key;
+      const targetOf = (x) => (x.startsWith('role:') ? nameOf(x.slice(5)) : x === 'everyone' ? '@everyone' : x === 'bot' ? t('tpl_target_bot') : x === 'role' ? t('tpl_type_role') : x);
       const needs = items.filter((i) => i.action === 'conflict');
       const counts = Object.entries(p.counts).filter(([, n]) => n > 0).map(([k, n]) => badge(`${t(`tpl_act_${k}`)}: ${n}`, k === 'conflict' || k === 'blocked' ? 'bad' : k === 'create' ? 'ok' : ''));
-      const confirmBtn = el('button', { class: 'btn primary', type: 'button', id: 'tpl-confirm', text: t('tpl_confirm'), disabled: !(res.runnable && res.runId && canEdit), onclick: async () => {
-        if (!(await confirmDialog(t('tpl_confirm_t'), t('tpl_confirm_msg', { n: p.counts.create })))) return;
+      const confirmBtn = el('button', { class: 'btn primary', type: 'button', id: 'tpl-confirm', text: t('tpl_confirm'), disabled: !(res.runnable && res.runId && canEdit), onclick: async (e) => {
+        e.currentTarget.disabled = true;                      // one press: the preview above is what was reviewed, and only its exact hash is accepted
         const rr = await api('POST', `/api/guilds/${g}/templates/runs/${res.runId}/confirm`, { planHash: p.planHash, confirm: true }); if (rr.ok) { toast(t('tpl_queued')); route(); } else toast(errText(rr), true);
       } });
       previewHolder.replaceChildren(el('div', { class: 'card' }, el('h3', { text: `${t('tpl_preview_t')} - ${kindName(kind)} v${p.version}` }),
@@ -900,22 +942,35 @@
         el('div', { class: 'callout', id: 'tpl-notice' }, el('p', { text: t('tpl_notice_t') }), el('ul', {}, ['tpl_notice_1', 'tpl_notice_2', 'tpl_notice_3', 'tpl_notice_4', 'tpl_notice_5'].map((k) => el('li', { text: t(k) })))),
         el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['tpl_c_type', 'tpl_c_name', 'tpl_c_action', 'tpl_c_note'].map((k) => el('th', { text: t(k) })))),
           el('tbody', {}, items.map((i) => el('tr', { 'data-key': i.key }, el('td', { text: t(`tpl_type_${i.type}`) }), el('td', { text: i.name }), el('td', {}, badge(t(`tpl_act_${i.action}`), i.action === 'create' ? 'ok' : i.action === 'existing' ? '' : 'bad')), el('td', { class: 'muted', text: i.reason ? labelOf('tpl_reason', i.reason.split(':')[0]) : '' })))))),
-        p.permissionChanges.length ? el('details', {}, el('summary', { text: t('tpl_perm_changes') }), el('ul', {}, p.permissionChanges.map((c) => el('li', { text: `${c.key} → ${c.target}: +[${permLine(c.allow)}] −[${permLine(c.deny)}]` })))) : null,
+        p.permissionChanges.length ? el('details', {}, el('summary', { text: t('tpl_perm_changes') }), el('ul', {}, p.permissionChanges.map((c) => el('li', { text: `${nameOf(c.key)} → ${targetOf(c.target)}: +[${permLine(c.allow)}] −[${permLine(c.deny)}]` })))) : null,
         el('p', { class: 'muted hint', text: t('tpl_never_delete') }), el('div', { class: 'row-actions' }, confirmBtn)));
       previewHolder.scrollIntoView?.({ block: 'start' });
     };
+
+    // the editor is offered for this server's own kind, to whoever may apply it
+    let editor = null;
+    if (d.available && canEdit && d.applicableKind) {
+      if (!tplDrafts.has(g)) tplDrafts.set(g, d.draft ? structuredClone(d.draft) : { roles: [], categories: [] });
+      const draft = tplDrafts.get(g);
+      const drop = () => { panel.begin(); previewHolder.replaceChildren(); };
+      editor = el('div', { class: 'card', id: 'tpl-builder' }, el('h3', { text: t('tpl_ed_title') }), templateEditor(draft, drop),
+        el('div', { class: 'row-actions' }, el('button', { class: 'btn primary', type: 'button', 'data-act': 'preview-custom', text: t('tpl_preview'), disabled: !!d.active, onclick: async () => {
+          const req = panel.begin(); const rr = await api('POST', `/api/guilds/${g}/templates/${d.applicableKind}/preview`, { template: draft }); if (!req.current()) return; if (rr.ok) showPlan(d.applicableKind, rr.data); else toast(errText(rr), true);
+        } })));
+    }
 
     const kindCards = d.kinds.map((k) => {
       const preview = el('button', { class: 'btn primary', type: 'button', 'data-act': 'preview', text: t('tpl_preview'), disabled: !canEdit || !k.applicable || (k.state !== 'ready' && k.state !== 'draft') || !!d.active, onclick: async () => {
         const req = panel.begin(); const rr = await api('POST', `/api/guilds/${g}/templates/${k.kind}/preview`, {}); if (!req.current()) return; if (rr.ok) showPlan(k.kind, rr.data); else toast(errText(rr), true);
       } });
-      const body = k.state === 'not_configured' ? el('p', { class: 'muted', text: t('tpl_not_configured') })
+      const built = editor && k.applicable && k.state === 'not_configured';      // nothing shipped: this server's template is the one built above
+      const body = k.state === 'not_configured' ? el('p', { class: 'muted', text: t(built ? 'tpl_build_above' : 'tpl_not_configured') })
         : k.state === 'invalid' ? [el('p', { class: 'err', text: t('tpl_invalid') }), el('ul', {}, k.issues.slice(0, 20).map((i) => el('li', { text: `${i.path || '·'}: ${labelOf('tpl_issue', i.code)}` })))]
         : [k.state === 'draft' ? el('p', { class: 'muted', text: t('tpl_draft') }) : null,
           el('p', { class: 'muted', text: t('tpl_summary', { roles: k.definition.roles.length, categories: k.definition.categories.length, channels: k.definition.channels.length }) }),
           el('details', {}, el('summary', { text: t('tpl_view') }), el('ul', {}, [...k.definition.roles.map((x) => `${t('tpl_type_role')}: ${x.name}`), ...k.definition.categories.map((x) => `${t('tpl_type_category')}: ${x.name}`), ...k.definition.channels.map((x) => `${t(`tpl_type_${x.type}_channel`)}: ${x.name}`)].map((x) => el('li', { text: x }))))];
-      return el('div', { class: 'card', id: `tpl-${k.kind}`, 'data-state': k.state }, el('div', { class: 'row' }, el('h3', { text: kindName(k.kind) }), badge(t(`tpl_state_${k.state}`), k.state === 'ready' ? 'ok' : k.state === 'invalid' ? 'bad' : ''), k.applicable ? badge(t('tpl_this_server'), 'ok') : null),
-        body, k.tracked.length ? el('p', { class: 'muted hint', text: t('tpl_tracked', { n: k.tracked.length }) }) : null, !k.applicable ? el('p', { class: 'muted hint', text: t('tpl_other_type') }) : null, el('div', { class: 'row-actions' }, preview));
+      return el('div', { class: 'card', id: `tpl-${k.kind}`, 'data-state': k.state }, el('div', { class: 'row' }, el('h3', { text: kindName(k.kind) }), badge(t(built ? 'tpl_state_custom' : `tpl_state_${k.state}`), k.state === 'ready' ? 'ok' : k.state === 'invalid' ? 'bad' : ''), k.applicable ? badge(t('tpl_this_server'), 'ok') : null),
+        body, k.tracked.length ? el('p', { class: 'muted hint', text: t('tpl_tracked', { n: k.tracked.length }) }) : null, !k.applicable ? el('p', { class: 'muted hint', text: t('tpl_other_type') }) : null, built ? null : el('div', { class: 'row-actions' }, preview));
     });
 
     const activeBlock = d.active ? el('div', { class: 'callout', id: 'tpl-active', role: 'status' }, el('p', { text: t('tpl_active', { kind: kindName(d.active.kind), status: t(`tpl_run_${d.active.status}`) }) }), el('button', { class: 'btn', type: 'button', text: t('tpl_progress'), onclick: () => showRun(d.active.id) })) : null;
@@ -926,14 +981,14 @@
       previewHolder.replaceChildren(el('div', { class: 'card', id: 'tpl-run' }, el('h3', { text: `${kindName(run.kind)} v${run.version}` }), el('div', { class: 'badges' }, badge(t(`tpl_run_${run.status}`), run.status === 'completed' ? 'ok' : run.status === 'failed' || run.status === 'partial' ? 'bad' : 'warn')),
         run.lastError ? el('p', { class: 'err', text: run.lastError }) : null,
         el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['tpl_c_type', 'tpl_c_name', 'tpl_c_action', 'status'].map((k) => el('th', { text: t(k) })))),
-          el('tbody', {}, steps.map((s) => el('tr', {}, el('td', { text: t(`tpl_type_${s.type}`) }), el('td', { text: s.key }), el('td', { text: t(`tpl_step_${s.action}`) }), el('td', {}, badge(t(`tpl_state_s_${s.state}`), s.state === 'done' ? 'ok' : s.state === 'failed' || s.state === 'conflict' ? 'bad' : ''), s.error ? el('span', { class: 'muted', text: ` ${s.error}` }) : null)))))),
+          el('tbody', {}, steps.map((s) => el('tr', {}, el('td', { text: t(`tpl_type_${s.type}`) }), el('td', { text: run.plan?.items.find((i) => i.key === s.key)?.name ?? s.key }), el('td', { text: t(`tpl_step_${s.action}`) }), el('td', {}, badge(t(`tpl_state_s_${s.state}`), s.state === 'done' ? 'ok' : s.state === 'failed' || s.state === 'conflict' ? 'bad' : ''), s.error ? el('span', { class: 'muted', text: ` ${s.error}` }) : null)))))),
         el('details', { open: live }, el('summary', { text: t('tpl_log') }), el('ul', {}, events.map((e) => el('li', { class: e.level === 'error' ? 'err' : '', text: e.message })))),
         el('div', { class: 'row-actions' }, canEdit && (run.status === 'partial' || run.status === 'failed') ? el('button', { class: 'btn primary', type: 'button', 'data-act': 'resume', text: t('tpl_resume'), onclick: () => act('resume', t('tpl_queued')) }) : null,
           canEdit && run.status === 'planned' ? el('button', { class: 'btn', type: 'button', text: t('cancel'), onclick: () => act('cancel', t('saved')) }) : null, live ? el('button', { class: 'btn', type: 'button', text: t('refresh'), onclick: () => showRun(id) }) : null)));
     }
     runsHolder.append(el('div', { class: 'card' }, el('h3', { text: t('tpl_history') }), d.runs.length ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['tpl_c_kind', 'tpl_c_version', 'status', 'tpl_c_when', ''].map((k) => el('th', { text: k ? t(k) : '' })))),
       el('tbody', {}, d.runs.map((x) => el('tr', {}, el('td', { text: kindName(x.kind) }), el('td', { text: `v${x.version}` }), el('td', {}, badge(t(`tpl_run_${x.status}`), x.status === 'completed' ? 'ok' : x.status === 'failed' || x.status === 'partial' ? 'bad' : '')), el('td', {}, timeNode(x.createdAt)), el('td', {}, el('button', { class: 'btn', type: 'button', text: t('pl_details'), onclick: () => showRun(x.id) }))))))) : el('div', { class: 'empty', text: t('tpl_no_runs') })));
-    return [d.available ? null : el('div', { class: 'callout warn', text: t('tpl_unavailable') }), el('p', { class: 'muted hint', text: t('tpl_intro') }), activeBlock, ...kindCards, previewHolder, runsHolder];
+    return [d.available ? null : el('div', { class: 'callout warn', text: t('tpl_unavailable') }), el('p', { class: 'muted hint', text: t('tpl_intro') }), activeBlock, editor, previewHolder, ...kindCards, runsHolder];
   }
 
   // ---------------------------------------------------------------- players

@@ -3,7 +3,7 @@ import { extname, join, normalize } from 'node:path';
 import fastifyCookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
+import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, parseAccessTemplate, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, runAsActor, setActor, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
 import { listRequestSteps, listRequests, listEmbassyChanges, listVerificationTimeline, recordDiscordUnavailable } from '@aon/db';
@@ -580,14 +580,18 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
         tracked: tracked.map((t) => ({ key: t.key, type: t.type, discordId: t.discordId, name: t.name, origin: t.origin, version: t.templateVersion })),
       };
     }));
-    return { kinds, applicableKind: applicable, active: active ? runView(active) : null, runs: runs.map(runView), available: !!deps.templates, canEdit: a.level === 'admin' };
+    // the last dashboard-built template of THIS server, to carry on from (it lives in the run that previewed it)
+    const draft = applicable ? (await listTemplateRuns(db, a.guildId, { kind: applicable, limit: 100 })).find((r) => r.plan.access)?.plan.access ?? null : null;
+    return { kinds, draft, applicableKind: applicable, active: active ? runView(active) : null, runs: runs.map(runView), available: !!deps.templates, canEdit: a.level === 'admin' };
   });
   app.post('/api/guilds/:guildId/templates/:kind/preview', async (req, reply) => {
     const a = await guard(req, reply, { write: true, adminOnly: true }); if (!a) return;
     const t = tplDeps(reply); if (!t) return;
     const kind = (req.params as { kind: string }).kind; if (!isTemplateKind(kind)) return fail(reply, 404, 'not_found');
-    const b = z.object({}).strict().safeParse(req.body ?? {}); if (!b.success) return fail(reply, 422, 'validation');          // a preview takes no choices: templates only ever create new resources
-    const r = await previewTemplate(t.deps, { guildId: a.guildId, kind, actor: a.session.discordUserId });
+    const b = z.object({ template: z.unknown().optional() }).strict().safeParse(req.body ?? {}); if (!b.success) return fail(reply, 422, 'validation');          // the only choice is what to create: templates only ever create new resources
+    const access = b.data.template === undefined ? null : parseAccessTemplate(b.data.template);
+    if (access && !access.ok) return fail(reply, 422, 'template_invalid', { reason: access.issue });
+    const r = await previewTemplate(t.deps, { guildId: a.guildId, kind, actor: a.session.discordUserId, ...(access ? { access: access.template } : {}) });
     if (!r.ok) return fail(reply, r.code === 'discord_unavailable' ? 503 : r.code === 'busy' ? 409 : r.code === 'guild_unknown' ? 404 : 422, r.code);
     return { plan: r.plan, runId: r.run?.id ?? null, runnable: r.runnable, state: r.state };
   });

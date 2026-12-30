@@ -12,6 +12,7 @@ export * from './profile-card-settings.js';
 export * from './applications.js';
 export * from './embassy.js';
 export * from './templates.js';
+export * from './access-template.js';
 export * from './template-definitions.js';
 export * from './countries.js';
 export * from './actor.js';

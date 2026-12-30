@@ -16,7 +16,7 @@
  * What the templates CONTAIN is not decided here (no definitions are shipped); see docs/SERVER_TEMPLATES.md.
  */
 import {
-  EMBASSY_LIFECYCLE, classifyTemplate, orderTemplate, snowflakeTime, type DiscordSnapshot, type PlanItem, type TemplateDefinition, type TemplateKind, type TemplateOverwrite, type TemplatePlan, type TemplateResourceType, type TemplateSource,
+  EMBASSY_LIFECYCLE, classifyTemplate, compileAccessTemplate, entryFor, parseAccessTemplate, orderTemplate, snowflakeTime, type DiscordSnapshot, type PlanItem, type TemplateDefinition, type TemplateKind, type TemplateOverwrite, type TemplatePlan, type TemplateResourceType, type TemplateSource, type AccessTemplate, type TemplateEntry,
 } from '@aon/core';
 import {
   StaleLeaseError, addRunEvent, claimTemplateRun, confirmTemplateRun, createTemplateRun, ensureRunSteps, finishTemplateRun, getActiveTemplateRun, getGuildConfig, getTemplateRun, listRunSteps, listTemplateResources, pauseTemplateRun,
@@ -43,21 +43,24 @@ export type PreviewResult =
   | { ok: true; plan: TemplatePlan; run: TemplateRun | null; runnable: boolean; state: 'ready' | 'draft' }
   | { ok: false; code: 'not_configured' | 'invalid' | 'guild_unknown' | 'wrong_server_type' | 'busy' | 'discord_unavailable' };
 
+/** A dashboard-built template as a registry entry. It is parsed again wherever it comes from (a request or a stored run), so only that shape can ever run. */
+const accessEntry = (kind: TemplateKind, access: unknown): TemplateEntry => { const p = parseAccessTemplate(access); return p.ok ? entryFor(kind, compileAccessTemplate(kind, p.template)) : { kind, state: 'invalid', issues: [] }; };
+
 /**
  * Builds the preview. A `ready` template is saved as a planned run (what the administrator then confirms); a `draft` one is shown but cannot be run, so no run is saved.
  * There are no choices to make: a name clash is reported as a conflict, and `canConfirm` stays false until the server (or the template) no longer clashes.
  */
-export async function previewTemplate(deps: TemplateDeps, a: { guildId: string; kind: TemplateKind; actor: string | null }): Promise<PreviewResult> {
+export async function previewTemplate(deps: TemplateDeps, a: { guildId: string; kind: TemplateKind; actor: string | null; access?: AccessTemplate }): Promise<PreviewResult> {
   const cfg = await getGuildConfig(deps.db, a.guildId); if (!cfg) return { ok: false, code: 'guild_unknown' };
   if (KIND_BY_COMMUNITY[cfg.communityType] !== a.kind) return { ok: false, code: 'wrong_server_type' };       // a Country template can only be applied to a Country server
-  const entry = deps.templates.entry(a.kind);
+  const entry = a.access ? accessEntry(a.kind, a.access) : deps.templates.entry(a.kind);
   if (entry.state === 'not_configured') return { ok: false, code: 'not_configured' };
   if (entry.state === 'invalid') return { ok: false, code: 'invalid' };
   if (await getActiveTemplateRun(deps.db, a.guildId)) return { ok: false, code: 'busy' };
   let snap: DiscordSnapshot;
   try { snap = await deps.gateway.snapshot(a.guildId); } catch { return { ok: false, code: 'discord_unavailable' }; }
   const tracked = trackedOf(await listTemplateResources(deps.db, a.guildId, a.kind));
-  const plan = classifyTemplate(entry.definition, snap, tracked);
+  const plan: TemplatePlan = { ...classifyTemplate(entry.definition, snap, tracked), ...(a.access ? { access: a.access } : {}) };
   if (entry.state === 'draft') return { ok: true, plan, run: null, runnable: false, state: 'draft' };
   const run = await createTemplateRun(deps.db, { guildId: a.guildId, plan, createdBy: a.actor, ...(deps.now ? { now: deps.now() } : {}) });
   return { ok: true, plan, run, runnable: plan.canConfirm, state: 'ready' };
@@ -96,7 +99,7 @@ export async function executeTemplateRun(deps: TemplateDeps, run: TemplateRun): 
   const alive = async () => { if (!(await renewTemplateLease(deps.db, fenced, { now: await nowOf(deps) }))) throw new StaleLeaseError(); };
   const fail = async (error: string): Promise<ExecutionOutcome> => { await ev('error', error); return (await finishTemplateRun(deps.db, fenced, { status: 'failed', summary: {}, error, now: await nowOf(deps) })) ? 'failed' : 'stale'; };
   try {
-    const entry = deps.templates.entry(run.kind);
+    const entry = run.plan.access ? accessEntry(run.kind, run.plan.access) : deps.templates.entry(run.kind);
     if (entry.state !== 'ready' || entry.hash !== run.definitionHash) return await fail('definition_changed');         // the confirmed definition is not the one shipped now: nothing is executed
     const def: TemplateDefinition = entry.definition;
     const order = orderTemplate(def); if (!order.ok) return await fail('definition_invalid');
