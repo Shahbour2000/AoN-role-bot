@@ -1,5 +1,13 @@
 # Changelog
 
+## Verification page: details, timeline and log reasons
+No migration. New text in Arabic and English (recorded in `docs/DECISIONS.md`).
+**Fixed**
+- "Details" opened the card below the whole list, off screen. The page now scrolls to it.
+- Pressing "load more" twice in the attempt timeline showed a page twice.
+- Why a log message was not sent showed as an internal code.
+- The 30-day card counted locked attempts without saying so.
+
 ## Verification panel editor: text direction
 No migration, no new text.
 **Fixed**

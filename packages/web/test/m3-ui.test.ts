@@ -143,3 +143,26 @@ describe('names instead of ids on the other pages', () => {
     expect((read('app.html').match(/<script /g) ?? []).length).toBe(6);
   });
 });
+
+// Both found in a real browser, on a list longer than the screen.
+describe('verification page: long lists', () => {
+  it('a double press on "load more" in the timeline does not repeat a page', async () => {
+    const { c, l } = await boot();
+    for (let i = 0; i < 60; i++) await c.db.query(`INSERT INTO verification_attempts (guild_id, discord_user_id, player_id, player_username, code_hash, status, created_at, expires_at) VALUES ($1,$2,$3,$4,$5,'cancelled',$6,$6)`,
+
+      [G1, `3000000000000000${10 + i}`, `usr_${i}`, `P${i}`, `h${i}`, new Date(T0.getTime() - i * 60_000)]);
+    const p = await open(c, l, `#/g/${G1}/verify`); const lines = () => p.$$('#vt-timeline tbody tr');
+    await waitFor(() => lines().length === 25, 'first page');
+    const more = p.$('#vt-timeline .row button') as HTMLButtonElement; more.click(); more.click();
+    await waitFor(() => lines().length >= 50 && !more.disabled, 'second page'); await new Promise((r) => setTimeout(r, 200));
+    expect(lines()).toHaveLength(50); expect(new Set(lines().map((r) => r.textContent)).size).toBe(50);
+  });
+  it('opening the details of a row brings the card into view, with words for why the log was not sent', async () => {
+    const { c, l } = await boot(); await ev(c, 1, {});
+    const p = await open(c, l, `#/g/${G1}/verify`); await waitFor(() => rows(p).length === 1, 'row');
+    const seen: string[] = []; (p.win.HTMLElement.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = function (this: HTMLElement) { seen.push(this.id); };
+    click(p, rows(p)[0]!.querySelector('button')); await waitFor(() => p.$('#vh-detail-card'), 'detail');
+    expect(seen.filter((id) => id === 'vh-detail')).toHaveLength(2);                  // while loading, and again with the card
+    expect(p.$('#vh-detail-card')!.textContent).toContain('The log is off'); expect(p.$('#vh-detail-card')!.textContent).not.toContain('log_disabled');
+  });
+});

@@ -1299,6 +1299,13 @@
 
   // ---------------------------------------------------------------- verification tickets
   // ---------------------------------------------------------------- verification history: search, filters, pagination, detail (M3)
+  // Why a verification log message was not sent. The server sends a code (with `max_attempts:` in front once it gave up); the page shows words.
+  const LOG_REASONS = ['guild_missing', 'log_disabled', 'no_channel', 'sink_unavailable', 'missing_permissions', 'channel_unavailable', 'rate_limited', 'transient', 'unknown'];
+  const logReason = (code) => {
+    const gaveUp = code.startsWith('max_attempts:'); const c = gaveUp ? code.slice('max_attempts:'.length) : code;
+    const text = t(`vlog_r_${LOG_REASONS.includes(c) ? c : 'unknown'}`); return gaveUp ? t('vlog_r_gave_up', { e: text }) : text;
+  };
+
   function historyCard(g) {
     const f = { q: '', kind: '', from: '', to: '', member: null }; let cursor = null; let shown = 0; let shownKey = null;
     const search = latest(), opened = latest();             // the result list and the detail card are separate questions
@@ -1328,6 +1335,7 @@
     async function openDetail(item) {
       const req = opened.begin();
       detail.replaceChildren(el('p', { class: 'muted', text: t('vh_loading_detail') }));
+      detail.scrollIntoView?.({ block: 'nearest' });
       const r = await api('GET', `/api/guilds/${g}/verification/history/${encodeURIComponent(item.id)}`, undefined, { signal: req.signal });
       if (!req.current()) return;
       if (!r.ok) { detail.replaceChildren(el('p', { class: 'err', text: r.status === 404 ? t('vh_gone') : errText(r) })); return; }
@@ -1344,8 +1352,9 @@
         if (p.syncOutcome) kv.push([t('vh_sync'), el('span', { text: t(`vh_sy_${p.syncOutcome}`) })]);
         if (p.unverified && p.unverified.status !== 'disabled') kv.push([t('vh_unv'), el('span', {}, p.unverified.roleId ? nameNodeOf('role', p.unverified.roleId, names.roles && names.roles[p.unverified.roleId]) : null, ' ', badge(t(`vh_unv_${p.unverified.status}`), p.unverified.status === 'failed' ? 'bad' : p.unverified.status === 'removed' ? 'ok' : ''))]);
       } else if (p.checks !== undefined) kv.push([t('vh_checks'), el('span', { text: fmtNum(p.checks) })]);
-      kv.push([t('vh_col_delivery'), el('span', {}, delivery(it.delivery), it.delivery.error ? el('span', { class: 'muted', text: ` ${it.delivery.error}` }) : null, el('span', { class: 'muted', text: ` · ${t('vh_d_attempts')}: ${fmtNum(it.delivery.attempts)}` }))]);
+      kv.push([t('vh_col_delivery'), el('span', {}, delivery(it.delivery), it.delivery.error ? el('span', { class: 'muted', text: ` ${logReason(it.delivery.error)}` }) : null, el('span', { class: 'muted', text: ` · ${t('vh_d_attempts')}: ${fmtNum(it.delivery.attempts)}` }))]);
       detail.replaceChildren(el('div', { class: 'card kv', id: 'vh-detail-card' }, kv.map(([k, v]) => [el('span', { text: k }), v])), el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', id: 'vh-detail-close', text: t('vh_close'), onclick: closeDetail })));
+      detail.scrollIntoView?.({ block: 'nearest' });
     }
     async function run(append = false) {
       const req = search.begin();
@@ -1388,15 +1397,17 @@
     const tbody = el('tbody'), note = el('p', { class: 'muted' }); let last = null;
     const more = el('button', { class: 'btn', type: 'button', text: t('au_more'), hidden: true });
     const load = async () => {
+      if (more.disabled) return;                                             // a second press would append the same page again
+      more.disabled = true;
       const r = await api('GET', `/api/guilds/${g}/verification/timeline${last ? `?before=${last}` : ''}`);
-      if (!r.ok || !Array.isArray(r.data.items)) { note.textContent = r.ok ? t('error_generic') : errText(r); return; }
+      if (!r.ok || !Array.isArray(r.data.items)) { note.textContent = r.ok ? t('error_generic') : errText(r); more.disabled = false; return; }
       const items = r.data.items;
       await loadNames(g, { user: items.flatMap((i) => [i.discordUserId, i.application && i.application.decidedBy]).filter(Boolean) });
       tbody.append(...items.map((i) => { const ap = i.application; return el('tr', {}, el('td', {}, timeNode(i.createdAt)), el('td', {}, nameNode(g, 'user', i.discordUserId)),
         el('td', {}, nameNode(g, 'player', i.playerId, i.playerUsername)), el('td', {}, badge(t(`vt_at_${i.outcome}`), i.outcome === 'verified' ? 'ok' : i.outcome === 'locked' ? 'bad' : '')),
         el('td', {}, ap ? t(`ap_st_${ap.status}`) : '—'), el('td', {}, ap && ap.decidedBy ? nameNode(g, 'user', ap.decidedBy) : '—'), el('td', {}, el('bdi', { text: (ap && ap.reason) || '' }))); }));
       if (items.length) last = items[items.length - 1].attemptId;
-      more.hidden = items.length < 25; note.textContent = tbody.children.length ? '' : t('vt_none');
+      more.hidden = items.length < 25; more.disabled = false; note.textContent = tbody.children.length ? '' : t('vt_none');
     };
     more.addEventListener('click', load);
     load();
@@ -1423,7 +1434,7 @@
     const rows = d.recent.map((a) => el('tr', {}, el('td', {}, timeNode(a.createdAt)), el('td', {}, nameNode(g, 'user', a.discordUserId)), el('td', {}, nameNode(g, 'player', a.playerId, a.playerUsername)),
       el('td', {}, badge(labelOf('vf_s', a.status), a.status === 'verified' ? 'ok' : a.status === 'pending' ? '' : 'bad')), el('td', { text: fmtNum(a.checkCount) }), el('td', { text: a.lastResult ? labelOf('vf_r', a.lastResult) : '' })));
     return [
-      el('div', { class: 'stats' }, kpi('check', t('vf_verified'), n('verified')), kpi('clock', t('vf_pending'), n('pending')), kpi('close', t('vf_failed'), fmtNum((d.last30d.expired ?? 0) + (d.last30d.cancelled ?? 0) + (d.last30d.locked ?? 0))), kpi('link', t('vf_linked'), fmtNum(d.linkedMembers.total))),
+      el('div', { class: 'stats' }, kpi('check', t('vf_verified'), n('verified')), kpi('clock', t('vf_pending'), n('pending')), kpi('close', t('vf_closed'), fmtNum((d.last30d.expired ?? 0) + (d.last30d.cancelled ?? 0) + (d.last30d.locked ?? 0))), kpi('link', t('vf_linked'), fmtNum(d.linkedMembers.total))),
       el('div', { class: 'card' }, el('h3', { text: t('vf_channel') }), el('p', { class: 'muted', text: t('vf_channel_hint') }),
         ch.ok ? field(t('vf_channel'), sel) : el('p', { class: 'err', text: ch.data && ch.data.reason && errText(ch) !== t('error_generic') ? `${t('vf_channels_unavailable')} ${errText(ch)}` : t('vf_channels_unavailable') }), el('div', { class: 'row' }, ch.ok ? save : [])),
       unverifiedCard(g, d.unverifiedRole, rl),
@@ -1466,7 +1477,7 @@
     const sel = el('select', { id: 'vlog-channel' }, el('option', { value: '', text: t('vf_channel_none') }), (chans || []).map((c) => el('option', { value: c.id, text: `# ${c.name}`, ...(c.id === cur.channelId ? { selected: true } : {}) })));
     if (cur.channelId && chans && !chans.some((c) => c.id === cur.channelId)) sel.append(el('option', { value: cur.channelId, text: channelOptionText(cur.channelId), selected: true }));
     const status = el('p', { class: 'muted', id: 'vlog-status' });
-    const showStatus = () => { const o = cur.outbox || {}; status.textContent = t('vlog_stat', { sent: fmtNum(o.sent || 0), pending: fmtNum(o.pending || 0), failed: fmtNum(o.failed || 0) }) + (o.lastError ? ` · ${t('vlog_last_error', { e: o.lastError })}` : ''); };
+    const showStatus = () => { const o = cur.outbox || {}; status.textContent = t('vlog_stat', { sent: fmtNum(o.sent || 0), pending: fmtNum(o.pending || 0), failed: fmtNum(o.failed || 0) }) + (o.lastError ? ` · ${t('vlog_last_error', { e: logReason(o.lastError) })}` : ''); };
     showStatus();
     const perms = (r) => (r.data && r.data.error === 'bot_missing_permissions' ? t('e_bot_missing_permissions', { perms: (r.data.missing || []).join(', ') || '—' }) : errText(r));
     const save = el('button', { class: 'btn primary', type: 'button', id: 'vlog-save', text: t('save') });

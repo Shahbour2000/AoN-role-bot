@@ -34,6 +34,23 @@ approval, except where a text carries a religious decision or content that needs
 | `au_a_application_embassy_expired` | انتهت مهلة طلب السفارة | Embassy application expired |
 | `au_a_application_embassy_cancelled` | إلغاء طلب السفارة | Embassy application cancelled |
 
+**Also recorded under this rule** (verification page: why a log message was not sent, and the 30-day card that also counts locked attempts):
+
+| Key | Arabic | English |
+|---|---|---|
+| `vlog_r_guild_missing` | السيرفر غير موجود | Server not found |
+| `vlog_r_log_disabled` | السجل متوقف | The log is off |
+| `vlog_r_no_channel` | لم تُحدَّد قناة للسجل | No log channel is set |
+| `vlog_r_sink_unavailable` | البوت غير متصل حاليًا | The bot is not connected right now |
+| `vlog_r_missing_permissions` | تنقص البوت صلاحيات في القناة | The bot lacks permissions in the channel |
+| `vlog_r_channel_unavailable` | القناة غير متاحة | The channel is unavailable |
+| `vlog_r_rate_limited` | ديسكورد يحدّ من سرعة الإرسال | Discord is limiting how fast messages are sent |
+| `vlog_r_transient` | خطأ مؤقت في ديسكورد | Temporary Discord error |
+| `vlog_r_unknown` | خطأ غير معروف | Unknown error |
+| `vlog_r_gave_up` | توقفت المحاولات: {e} | Gave up after several attempts: {e} |
+| `vf_closed` | منتهية أو ملغاة أو مقفلة | Expired, cancelled or locked |
+| `vh_d_skipped` | لم تُرسل | Not sent |
+
 ## 2026-12-30: server templates are built by the administrator
 
 **Decision (owner).**
