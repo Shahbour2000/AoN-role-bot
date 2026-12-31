@@ -2,6 +2,16 @@
 
 Product decisions taken by the owner, newest first. Each record: date, decision, effect, where it is enforced and tested, what is still open.
 
+## 2026-12-31: a server sync reports in the channel, not in the reply
+
+**Decision (builder, under the 2026-12-30 rule).** `/sync all` posts its summary as its own message in the channel the command was used in; the deferred reply only says the result is there.
+
+**Why.** A whole-server sync costs about two game-API calls per linked member at the shared rate limit (42 calls a minute for scheduled work), so a server with roughly 315+ linked members runs past the 15 minutes a Discord interaction token lives. The summary was an `editReply`, so on a large server the administrator got "The application did not respond" and the result was lost.
+
+**Effect.** `packages/bot/src/handlers.ts` (`sync/all`), `packages/bot/src/interactions.ts` (`Invocation.announce`, sent with the bot token through `channel.send`), new text `syncall_result_in_channel` (AR/EN) in `packages/bot/src/messages.ts`. A channel the bot cannot post in, or a failed announcement, still edits the reply as before.
+
+**Tested.** `packages/bot/test/handlers.test.ts`: the summary goes through `announce`, and an interaction token that expires during the run no longer loses it.
+
 ## 2026-12-30: new interface wording does not wait for approval
 
 **Decision (owner).** New interface wording (simple formal Arabic and matching English) is chosen by whoever builds it and recorded here. It is not put to the owner for

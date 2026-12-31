@@ -1,5 +1,26 @@
 # Changelog
 
+## Confirmation buttons answer in time
+No migration, no new text.
+**Fixed**
+- The force-link and self-unlink buttons did their slow work (a database transaction, the game API, Discord role writes) before the first response, so Discord showed "This interaction failed" after 3 seconds while the link or the unlink still happened. Both are acknowledged first now, and the answer edits that acknowledgement.
+- Note: the old name-claim confirmation (`lc:`) can no longer be produced by any command, so its branch is left in place but unreachable.
+
+## A server sync reports even when the run outlives the interaction
+No migration. New text in Arabic and English (recorded in `docs/DECISIONS.md`).
+**Fixed**
+- `/sync all` sent its summary by editing the deferred reply, which Discord stops accepting 15 minutes after the command; on a large server the whole result was lost. The summary is now a message of its own in the channel, and the reply only says where it went.
+
+## The game-API response cache is bounded
+No migration, no new text.
+**Fixed**
+- The HTTP cache kept every URL it had ever fetched for the life of the process. It now holds at most 2000 responses and drops the oldest first.
+
+## Confirmation tokens are capped and cleaned
+No migration, no new text.
+**Fixed**
+- Link, unlink and force-link confirmations stayed in memory until the next command swept them, and an expired one was not removed when it was read. The map is capped at 500 (oldest first) and an expired token is deleted as soon as it is read.
+
 ## Player details on a phone, legal pages, reasons in words
 No migration. New text in Arabic and English (recorded in `docs/DECISIONS.md`).
 **Fixed**
