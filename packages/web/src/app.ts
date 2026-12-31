@@ -1487,7 +1487,8 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   const historyNames = async (guildId: string, items: Awaited<ReturnType<typeof searchVerificationHistory>>['items'], withRoles: boolean) => {
     const users = [...new Set(items.filter((i) => i.discordUserId && !i.discordUsername && !i.discordDisplayName).map((i) => i.discordUserId!))];
     const roles = withRoles ? [...new Set(items.flatMap((i) => [...i.payload.rolesAdded, ...i.payload.rolesRemoved, ...(i.payload.unverified?.roleId ? [i.payload.unverified.roleId] : [])]))] : [];
-    return resolveNames(guildId, { users, roles });
+    const countries = withRoles ? items.flatMap((i) => (i.payload.nationality?.countryId ? [i.payload.nationality.countryId] : [])) : [];
+    return resolveNames(guildId, { users, roles, countries });
   };
   app.get('/api/guilds/:guildId/verification/history', async (req, reply) => {
     const a = await guard(req, reply); if (!a) return;

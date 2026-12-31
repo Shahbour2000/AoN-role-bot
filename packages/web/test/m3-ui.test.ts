@@ -166,3 +166,14 @@ describe('verification page: long lists', () => {
     expect(p.$('#vh-detail-card')!.textContent).toContain('The log is off'); expect(p.$('#vh-detail-card')!.textContent).not.toContain('log_disabled');
   });
 });
+
+describe('verification history detail: what was true at the time', () => {
+  it.each(['en', 'ar'] as const)('shows the recorded role names (also of a deleted role) and the country by name (%s)', async (lang) => {
+    const { c, l } = await boot();
+    await ev(c, 1, { payload: { rolesAdded: ['900001'], rolesRemoved: ['999999'], unverified: { status: 'removed', roleId: '888888' }, roleNames: { '900001': 'Citizen then', '999999': 'Gone role', '888888': 'Newcomer' }, nationality: { kind: 'citizen', countryId: 'eg' } } });
+    const p = await open(c, l, `#/g/${G1}/verify`, lang); await waitFor(() => rows(p).length === 1, 'row');
+    click(p, rows(p)[0]!.querySelector('button')); const card = await waitFor(() => p.$('#vh-detail-card'), 'detail');
+    const text = card.textContent ?? '';
+    for (const s of ['Citizen then', 'Gone role', 'Newcomer', 'Egypt', lang === 'en' ? 'Nationality' : 'الجنسية']) expect(text, s).toContain(s);
+  });
+});

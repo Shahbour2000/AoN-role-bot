@@ -159,6 +159,8 @@ export const HISTORY_MAX_LIMIT = 100;
 export interface PublicHistoryPayload {
   originThisServer?: boolean; displacedLegacy?: boolean; rolesAdded: string[]; rolesRemoved: string[]; rolesBlocked: number;
   syncOutcome?: NonNullable<VerificationEventPayload['syncOutcome']>; unverified?: { status: NonNullable<VerificationEventPayload['unverified']>['status']; roleId?: string; reason?: string }; checks?: number;
+  /** As recorded at the time of the event; absent on older rows. */
+  roleNames?: Record<string, string>; nationality?: NonNullable<VerificationEventPayload['nationality']>;
 }
 export interface VerificationHistoryItem {
   id: string; kind: HistoryKind; createdAt: Date; discordUserId: string | null; discordUsername: string | null; discordDisplayName: string | null; playerId: string | null; playerUsername: string | null;
@@ -191,6 +193,17 @@ export function publicHistoryPayload(raw: unknown): PublicHistoryPayload {
     out.unverified = { status: u['status'] as NonNullable<PublicHistoryPayload['unverified']>['status'] };
     if (typeof u['roleId'] === 'string' && SNOWFLAKE.test(u['roleId'])) out.unverified.roleId = u['roleId'];
     if (typeof u['reason'] === 'string' && /^[A-Za-z0-9_:.-]{1,60}$/.test(u['reason'])) out.unverified.reason = u['reason'];
+  }
+  // Names of the roles this event mentions, and nothing else from the stored map.
+  const stored = p['roleNames'] as Record<string, unknown> | undefined;
+  if (stored && typeof stored === 'object') {
+    const ids = [...out.rolesAdded, ...out.rolesRemoved, ...(out.unverified?.roleId ? [out.unverified.roleId] : [])];
+    const names = ids.flatMap((id) => { const n = stored[id]; const c = typeof n === 'string' ? n.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 100) : ''; return c ? [[id, c] as const] : []; });
+    if (names.length) out.roleNames = Object.fromEntries(names);
+  }
+  const nat = p['nationality'] as Record<string, unknown> | undefined;
+  if (nat && typeof nat === 'object' && (nat['kind'] === 'citizen' || nat['kind'] === 'proxy_citizen')) {
+    out.nationality = { kind: nat['kind'], countryId: typeof nat['countryId'] === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(nat['countryId']) ? nat['countryId'] : null };
   }
   return out;
 }

@@ -1340,17 +1340,18 @@
       if (!req.current()) return;
       if (!r.ok) { detail.replaceChildren(el('p', { class: 'err', text: r.status === 404 ? t('vh_gone') : errText(r) })); return; }
       const it = r.data.item; const names = r.data.names || {}; const p = it.payload;
-      const roleList = (ids) => (ids.length ? el('span', { class: 'chips' }, ids.map((id) => el('span', {}, nameNodeOf('role', id, p.roleNames && p.roleNames[id] ? { state: 'ok', name: p.roleNames[id] } : names.roles && names.roles[id]), ' ', idChip(id, { compact: true })))) : el('span', { class: 'muted', text: t('vh_none') }));
+      const eventRole = (id) => nameNodeOf('role', id, p.roleNames && p.roleNames[id] ? { state: 'ok', name: p.roleNames[id] } : names.roles && names.roles[id]);   // the name at the time wins
+      const roleList = (ids) => (ids.length ? el('span', { class: 'chips' }, ids.map((id) => el('span', {}, eventRole(id), ' ', idChip(id, { compact: true })))) : el('span', { class: 'muted', text: t('vh_none') }));
       const kv = [[t('vh_when'), el('span', { text: fmtDate(it.createdAt) })], [t('vh_col_event'), el('span', { text: labelOf('vh_k', it.kind) })], [t('vh_col_member'), userNode(it, names)], [t('vh_col_player'), playerNode(it)]];
       if (!it.discordUsername && !it.discordDisplayName) kv.push(['', el('span', { class: 'muted', text: t('vh_no_discord_name') })]);
       if (it.kind === 'verified') kv.push([t('vh_link'), el('span', { text: t(p.displacedLegacy ? 'vh_link_new_displaced' : 'vh_link_new') })]);
       if (it.kind === 'activated') kv.push([t('vh_link'), el('span', { text: t(p.originThisServer === true ? 'vh_link_here' : p.originThisServer === false ? 'vh_link_other' : 'vh_link_unknown') })]);
-      if (p.nationality) kv.push([t('vh_nat'), el('span', {}, t(`vh_nat_${p.nationality.kind}`), ' ', el('bdi', { text: p.nationality.countryId || '' }))]);
+      if (p.nationality) kv.push([t('vh_nat'), el('span', {}, t(`vh_nat_${p.nationality.kind}`), ' ', p.nationality.countryId ? nameNodeOf('country', p.nationality.countryId, names.countries && names.countries[p.nationality.countryId]) : null)]);
       if (it.kind !== 'locked') {
         kv.push([t('vh_roles_added'), roleList(p.rolesAdded)], [t('vh_roles_removed'), roleList(p.rolesRemoved)]);
         if (p.rolesBlocked) kv.push([t('vh_roles_blocked'), el('span', { text: fmtNum(p.rolesBlocked) })]);
         if (p.syncOutcome) kv.push([t('vh_sync'), el('span', { text: t(`vh_sy_${p.syncOutcome}`) })]);
-        if (p.unverified && p.unverified.status !== 'disabled') kv.push([t('vh_unv'), el('span', {}, p.unverified.roleId ? nameNodeOf('role', p.unverified.roleId, names.roles && names.roles[p.unverified.roleId]) : null, ' ', badge(t(`vh_unv_${p.unverified.status}`), p.unverified.status === 'failed' ? 'bad' : p.unverified.status === 'removed' ? 'ok' : ''))]);
+        if (p.unverified && p.unverified.status !== 'disabled') kv.push([t('vh_unv'), el('span', {}, p.unverified.roleId ? eventRole(p.unverified.roleId) : null, ' ', badge(t(`vh_unv_${p.unverified.status}`), p.unverified.status === 'failed' ? 'bad' : p.unverified.status === 'removed' ? 'ok' : ''))]);
       } else if (p.checks !== undefined) kv.push([t('vh_checks'), el('span', { text: fmtNum(p.checks) })]);
       kv.push([t('vh_col_delivery'), el('span', {}, delivery(it.delivery), it.delivery.error ? el('span', { class: 'muted', text: ` ${logReason(it.delivery.error)}` }) : null, el('span', { class: 'muted', text: ` · ${t('vh_d_attempts')}: ${fmtNum(it.delivery.attempts)}` }))]);
       detail.replaceChildren(el('div', { class: 'card kv', id: 'vh-detail-card' }, kv.map(([k, v]) => [el('span', { text: k }), v])), el('div', { class: 'row' }, el('button', { class: 'btn', type: 'button', id: 'vh-detail-close', text: t('vh_close'), onclick: closeDetail })));

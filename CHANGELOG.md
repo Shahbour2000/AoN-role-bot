@@ -1,5 +1,11 @@
 # Changelog
 
+## Verification history: role names and nationality as recorded
+No migration, no new text.
+**Fixed**
+- The details of an attempt did not show the nationality, and a role renamed or deleted afterwards lost its name, although both are saved with the event. Events already saved with them now show them.
+- The country is shown by name.
+
 ## Verification page: details, timeline and log reasons
 No migration. New text in Arabic and English (recorded in `docs/DECISIONS.md`).
 **Fixed**

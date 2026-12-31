@@ -240,3 +240,17 @@ describe('query plans use the new indexes (real planner, realistic volume)', () 
     expect(r.items.length).toBeGreaterThan(0); expect(r.items.every((i) => /player3/i.test(i.playerUsername!))).toBe(true); expect(dt).toBeLessThan(2000);
   });
 });
+
+describe('what was recorded at the time of an event reaches the history', () => {
+  it('keeps the names of the roles the event mentions, and the nationality', () => {
+    const p = publicHistoryPayload({ rolesAdded: ['900001'], rolesRemoved: ['900002'], unverified: { status: 'removed', roleId: '900003' },
+      roleNames: { '900001': 'Citizen', '900002': 'Old\u0000name', '900003': 'x'.repeat(200), '900099': 'not mentioned', secret: 's' }, nationality: { kind: 'proxy_citizen', countryId: 'sd', extra: 1 } });
+    expect(p.roleNames).toEqual({ '900001': 'Citizen', '900002': 'Old name', '900003': 'x'.repeat(100) });
+    expect(p.nationality).toEqual({ kind: 'proxy_citizen', countryId: 'sd' });
+  });
+  it('drops anything that is not that shape', () => {
+    const p = publicHistoryPayload({ rolesAdded: ['900001'], roleNames: { '900001': 5 }, nationality: { kind: 'admin', countryId: 'sd' } });
+    expect(p.roleNames).toBeUndefined(); expect(p.nationality).toBeUndefined();
+    expect(publicHistoryPayload({ nationality: { kind: 'citizen', countryId: '<img>' } }).nationality).toEqual({ kind: 'citizen', countryId: null });
+  });
+});
