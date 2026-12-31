@@ -1,5 +1,11 @@
 # Changelog
 
+## Verification panel editor: text direction
+No migration, no new text.
+**Fixed**
+- An Arabic panel previewed in the English dashboard had its words out of order, and an English one in the Arabic dashboard showed its full stop in front. The preview and the text boxes now follow the text.
+- In Arabic, the panel status showed "#" behind the channel name.
+
 ## Audit log: names instead of codes
 No migration. New text in Arabic and English (recorded in `docs/DECISIONS.md`).
 **Fixed**

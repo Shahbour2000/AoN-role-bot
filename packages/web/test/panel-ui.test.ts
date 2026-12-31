@@ -135,3 +135,18 @@ describe('verification page: panel editor (jsdom, real shipped scripts, real API
     expect(block).not.toMatch(/\b(margin|padding)-(left|right)\b|\b(left|right):|text-align:\s*(left|right)/);
   });
 });
+
+// A real browser showed an Arabic panel scrambled inside the English dashboard (and English text with its full stop in front inside the Arabic one).
+describe('verification panel editor: text direction', () => {
+  it.each(['ar', 'en'] as const)('the preview and the boxes follow the text, not the dashboard language (%s)', async (lang) => {
+    const { p } = await boot(lang);
+    for (const s of ['.ep-title', '.ep-desc', '.dc-btn span:last-child']) expect(p.$(`#pn-preview ${s}`)!.getAttribute('dir'), s).toBe('auto');
+    select(p, p.$('#pn-lang'), 'ar'); expect((p.$('#pn-title') as HTMLInputElement).dir).toBe('rtl');          // empty: the Arabic default shows
+    select(p, p.$('#pn-lang'), 'en'); expect((p.$('#pn-desc') as HTMLTextAreaElement).dir).toBe('ltr');
+
+    type(p, p.$('#pn-footer'), 'مرحبًا'); expect((p.$('#pn-footer') as HTMLInputElement).dir).toBe('auto');
+    expect(p.$('#pn-preview .ep-foot')!.getAttribute('dir')).toBe('auto');
+    select(p, p.$('select:has(option[value="700001"])'), '700001');
+    expect(p.$('#pn-dest bdi')!.textContent).toBe('# verify-here');
+  });
+});

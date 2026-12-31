@@ -1498,7 +1498,10 @@
   const PANEL_FIELDS = ['title', 'description', 'footer', 'color', 'thumbnailUrl', 'buttonLabel', 'buttonEmoji', 'buttonStyle', 'language'];
   function panelEditor(g, initial, channels, channelSel, savedChannelId) {
     let data = initial; let colorCustom = data.settings.color !== null; let busy = false; let channelNow = savedChannelId;
-    const lim = data.limits; const chName = (id) => { const c = channels.find((x) => x.id === id); return c ? `# ${c.name}` : id; };
+    const lim = data.limits;
+    const chName = (id) => { const c = channels.find((x) => x.id === id); return c ? `# ${c.name}` : id; };
+    // A sentence that names a channel, with the name isolated: otherwise an Arabic sentence moves "#" behind it.
+    const chLine = (node, key, id) => { const [before, after = ''] = t(key, { ch: '\u0000' }).split('\u0000'); node.replaceChildren(el('span', {}, before, el('bdi', { text: chName(id) }), after)); return node; };
     const mk = (tag, id, v, extra = {}) => el(tag, { id, value: v ?? '', ...extra });
     const inTitle = mk('input', 'pn-title', data.settings.title, { type: 'text', maxlength: lim.title });
     const inDesc = mk('textarea', 'pn-desc', data.settings.description, { rows: 6, maxlength: lim.description });
@@ -1510,7 +1513,12 @@
     const selStyle = el('select', { id: 'pn-style' }, data.styles.map((x) => el('option', { value: x, text: t(`pn_style_${x}`) }))); selStyle.value = data.settings.buttonStyle ?? data.defaults.style;
     const selLang = el('select', { id: 'pn-lang' }, el('option', { value: '', text: t('pn_lang_server') }), el('option', { value: 'ar', text: t('pn_lang_ar') }), el('option', { value: 'en', text: t('pn_lang_en') })); selLang.value = data.settings.language ?? '';
     const defs = () => data.defaults[selLang.value || data.serverLanguage];
-    const sync = () => { const d = defs(); inTitle.placeholder = d.title; inDesc.placeholder = d.description; inLabel.placeholder = d.buttonLabel; };
+    // The panel has its own language: what is typed reads in its own direction, and an empty box (showing the default) in the panel's.
+    const sync = () => {
+      const d = defs(); inTitle.placeholder = d.title; inDesc.placeholder = d.description; inLabel.placeholder = d.buttonLabel;
+      const empty = (selLang.value || data.serverLanguage) === 'ar' ? 'rtl' : 'ltr';
+      for (const n of [inTitle, inDesc, inFooter, inLabel]) n.dir = n.value ? 'auto' : empty;
+    };
 
     const errBox = {}; const wrap = {};
     const pf = (key, label, input, hint) => { errBox[key] = el('p', { class: 'err', role: 'alert', hidden: true }); wrap[key] = el('div', { class: 'pf', 'data-field': key }, el('label', { for: input.id, text: label }), input, hint ? el('p', { class: 'muted hint', text: hint }) : null, errBox[key]); return wrap[key]; };
@@ -1530,16 +1538,16 @@
       const d = defs(); const v = val(); const color = colorCustom ? v.color : HEX(data.defaults.color);
       const thumb = /^https:\/\//.test(v.thumbnailUrl.trim()) ? el('div', { class: 'ep-thumb', 'aria-hidden': 'true', text: t('pn_thumb_ph') }) : null;
       prevBox.replaceChildren(
-        el('div', { class: 'embed-preview', style: `--ep-color:${color}` }, el('div', { class: 'ep-main' }, el('div', { class: 'ep-title', text: v.title.trim() || d.title }), el('div', { class: 'ep-desc', text: v.description.trim() || d.description }), v.footer.trim() ? el('div', { class: 'ep-foot', text: v.footer.trim() }) : null), thumb),
-        el('span', { class: `dc-btn ${v.buttonStyle}` }, v.buttonEmoji ? el('span', { text: emojiNode(v.buttonEmoji) }) : null, el('span', { text: v.buttonLabel.trim() || d.buttonLabel })));
+        el('div', { class: 'embed-preview', style: `--ep-color:${color}` }, el('div', { class: 'ep-main' }, el('div', { class: 'ep-title', dir: 'auto', text: v.title.trim() || d.title }), el('div', { class: 'ep-desc', dir: 'auto', text: v.description.trim() || d.description }), v.footer.trim() ? el('div', { class: 'ep-foot', dir: 'auto', text: v.footer.trim() }) : null), thumb),
+        el('span', { class: `dc-btn ${v.buttonStyle}` }, v.buttonEmoji ? el('span', { text: emojiNode(v.buttonEmoji) }) : null, el('span', { dir: 'auto', text: v.buttonLabel.trim() || d.buttonLabel })));
       const pub = data.published; const dest = channelSel.value || null;
       publishBtn.textContent = pub ? t('pn_update') : t('pn_publish'); repostBtn.hidden = !pub; publishBtn.disabled = busy || !data.canPublish; repostBtn.disabled = busy || !data.canPublish; saveBtn.disabled = busy; resetBtn.disabled = busy;
       statusBox.replaceChildren(...[
-        pub ? badge(t('pn_published_in', { ch: chName(pub.channelId) }), 'ok') : badge(t('pn_not_published'), 'warn'),
+        pub ? chLine(badge('', 'ok'), 'pn_published_in', pub.channelId) : badge(t('pn_not_published'), 'warn'),
         pub ? badge(t(pub.upToDate ? 'pn_up_to_date' : 'pn_outdated'), pub.upToDate ? 'ok' : 'warn') : null,
         dirty() ? badge(t('pn_unsaved'), 'warn') : null,
         pub ? el('a', { class: 'btn', href: pub.url, target: '_blank', rel: 'noopener noreferrer', text: t('pn_open_message') }) : null,
-        el('span', { class: 'muted hint', id: 'pn-dest', text: t('pn_dest', { ch: dest ? chName(dest) : t('pn_dest_none') }) })].filter(keep));
+        dest ? chLine(el('span', { class: 'muted hint', id: 'pn-dest' }), 'pn_dest', dest) : el('span', { class: 'muted hint', id: 'pn-dest', text: t('pn_dest', { ch: t('pn_dest_none') }) })].filter(keep));
     }
     const onEdit = () => { sync(); paint(); };
     [inTitle, inDesc, inFooter, inThumb, inLabel, inEmoji, selStyle, selLang].forEach((n) => { n.addEventListener('input', onEdit); n.addEventListener('change', onEdit); });
