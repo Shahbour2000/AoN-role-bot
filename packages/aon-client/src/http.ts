@@ -24,6 +24,8 @@ export interface HttpClientOptions {
   /** Longest we are willing to wait inside one call for a Retry-After. Longer => return rate_limited. */
   maxInlineWaitMs?: number;
   cacheTtlMs?: number;
+  /** Most responses kept in the in-memory cache (default 2000). The oldest is dropped first, so a large server cannot grow it for the life of the process. */
+  maxCacheEntries?: number;
   userAgent?: string;
   /** Slots of the local window that scheduled callers may NOT use, so interactive callers are never starved by a sync. Default 0. */
   scheduledReserve?: number;
@@ -100,6 +102,7 @@ export class AonHttp {
       maxRetries: opts.maxRetries ?? 2,
       maxInlineWaitMs: opts.maxInlineWaitMs ?? 15_000,
       cacheTtlMs: opts.cacheTtlMs ?? 30_000,
+      maxCacheEntries: Math.max(1, Math.trunc(opts.maxCacheEntries ?? 2_000)),
       baseUrl: opts.baseUrl.replace(/\/+$/, ''),
       userAgent: opts.userAgent ?? 'aon-roles-platform/0.1 (+discord bot)',
       budget: opts.budget ?? null,
@@ -196,6 +199,12 @@ export class AonHttp {
   }
 
   private remember(url: string, value: Fetched<unknown>): Fetched<unknown> {
+    // Bounded: keys are whole URLs (one per player, per entity), so an unbounded map would keep every player this process ever looked at. The oldest
+    // entry goes first; a value that is still inside its TTL and was just evicted is simply fetched again.
+    if (!this.cache.has(url) && this.cache.size >= this.o.maxCacheEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
     this.cache.set(url, { at: this.o.now(), value });
     return value;
   }

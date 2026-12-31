@@ -28,6 +28,15 @@ describe('AonHttp', () => {
     await h.http.get('/game');
     expect(h.calls).toHaveLength(2);
   });
+  it('keeps at most maxCacheEntries responses: the oldest is dropped, a recent one is still served', async () => {
+    const h = harness([{ status: 200, body: { a: 1 } }], { maxCacheEntries: 2 });
+    await h.http.get('/a'); await h.http.get('/b'); await h.http.get('/c');     // /a is now the oldest and is evicted
+    const hits = h.http.stats.cacheHits;
+    await h.http.get('/c');                                                     // still cached
+    expect(h.http.stats.cacheHits).toBe(hits + 1);
+    await h.http.get('/a');                                                     // evicted: fetched again
+    expect(h.calls.filter((u) => u.endsWith('/a'))).toHaveLength(2);
+  });
   it('de-duplicates concurrent identical requests', async () => {
     const h = harness([{ status: 200, body: {} }]);
     await Promise.all([h.http.get('/countries'), h.http.get('/countries'), h.http.get('/countries')]);
