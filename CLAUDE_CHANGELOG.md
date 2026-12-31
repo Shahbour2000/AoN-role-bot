@@ -18,7 +18,7 @@ How to use this file:
 
 ## 2026-12-31 — four review fixes, and one task left for you
 
-**by the reviewer, not by Claude.** Found in an outside audit of `main` at `69f1a42`; the owner approved fixing them. Four branches, one commit each, all merged after CI was green.
+**by the reviewer, not by Claude.** Found in an outside audit of `main` at `69f1a42`; the owner approved fixing them. Four branches, one commit each, merged into `main` only after each branch's CI run was green.
 
 - **`fix/button-defer`** — `bot/src/handlers.ts`: `await inv.deferUpdate?.()` after the token checks and before any work. The force-link (`fl:`) and self-unlink (`ul:`) buttons did a transaction, the game API and Discord writes before their first response, and Discord allows 3 seconds. Test: `bot/test/button-ack.test.ts` (order of calls, stale token, adapter without `deferUpdate`). `bot/test/bot-harness.ts` now records `deferUpdate` and `announce`.
 - **Note for you:** the name-claim branch (`lc:`, `Pending { kind: 'link' }`) is **unreachable**: no command creates a `link` pending entry since `/link` became an alias for verification. It was left in place rather than deleted; removing it is a cleanup you may take.
