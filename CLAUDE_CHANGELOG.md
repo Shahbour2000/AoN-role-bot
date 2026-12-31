@@ -16,6 +16,23 @@ How to use this file:
 
 ---
 
+## 2026-12-31 — four review fixes, and one task left for you
+
+**by the reviewer, not by Claude.** Found in an outside audit of `main` at `69f1a42`; the owner approved fixing them. Four branches, one commit each, merged into `main` only after each branch's CI run was green.
+
+- **`fix/button-defer`** — `bot/src/handlers.ts`: `await inv.deferUpdate?.()` after the token checks and before any work. The force-link (`fl:`) and self-unlink (`ul:`) buttons did a transaction, the game API and Discord writes before their first response, and Discord allows 3 seconds. Test: `bot/test/button-ack.test.ts` (order of calls, stale token, adapter without `deferUpdate`). `bot/test/bot-harness.ts` now records `deferUpdate` and `announce`.
+- **Note for you:** the name-claim branch (`lc:`, `Pending { kind: 'link' }`) is **unreachable**: no command creates a `link` pending entry since `/link` became an alias for verification. It was left in place rather than deleted; removing it is a cleanup you may take.
+- **`fix/syncall-channel-summary`** — `bot/src/handlers.ts` (`sync/all`), `bot/src/interactions.ts` (`Invocation.announce`, sent with the bot token through `channel.send`, so it survives the interaction token), new text `syncall_result_in_channel` (AR/EN). The summary used to be an `editReply`, which Discord refuses 15 minutes after the command; a large server lost the whole result. Tests: `bot/test/handlers.test.ts`.
+- **`fix/http-cache-cap`** — `aon-client/src/http.ts`: `maxCacheEntries` (default 2000), oldest dropped first. Test: `aon-client/test/http.test.ts`.
+- **`fix/pending-token-sweep`** — `bot/src/handlers.ts`: `putPending` caps the map at 500 and drops the oldest; an expired token is deleted when it is read. Memory only, no behaviour change; no test.
+- `docs/DECISIONS.md` records the `/sync all` change. Nothing else in the plan moved, and no migration was added.
+
+**Open task for you (not done by the reviewer): a durable queue for role removal after an identity change.**
+Today `db/src/links-repo.ts:143` and `db/src/global-links-repo.ts:87` clear `managed_role_ids` inside the same transaction that ends the link, and `bot/src/shared.ts:7-16` then removes the roles best-effort: if `assignableRoles` fails, every removal is skipped silently, and a failed role is only logged. Nothing retries and the record of what to remove is gone, so an unlinked member can keep the roles that grant access (also for the displaced and merged cases in `bot/src/verification.ts:146-147` and the dashboard's `onUnlinked` in `bot/src/main.ts:171`).
+Copy the pattern that already exists for embassies: `db/src/embassies-repo.ts:409-419` (`listPendingRevocations`), `recordRevocationResult`, and the worker pass in `sync/embassy-lifecycle.ts`. Suggested shape: a table (guild_id, discord_user_id, role_ids, state, attempts, next_attempt_at) written in the same transaction before `managed_role_ids` is cleared, and a worker pass with a lease and backoff. Acceptance: with Discord returning 500 on the first attempt, the roles are removed on the retry and the dashboard can see the pending row. Needs a migration, so it is a plan item, not a review fix.
+
+---
+
 ## 2026-12-26 — one Citizen role per server
 
 - **What:** `addRoleMapping` refuses a second own-country `citizen` role (`CITIZEN_ALREADY_SET`, with `heldByRoleId`); web answers 409 `citizen_already_set`; new `e_citizen_already_set` text (AR/EN) chosen in `linkedText` (`app.js`). No migration.
