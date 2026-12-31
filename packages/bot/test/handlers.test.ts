@@ -241,11 +241,27 @@ describe('moderation workflow', () => {
     await forceLink(h.db, { guildId: 'A', adminId: 'm', discordUserId: 'u1', playerId: 'p1', username: null }); h.discord.give('A', 'u1');
     h.game.roster = rosterOf('eg', [{ userId: 'p1', role: 'president' }]);
     const c = inv({ group: 'sync', sub: 'all', admin: true, userId: 'mod' }); await handleCommand(h.deps, c.i);
-    expect(c.last().fallback).toMatch(/Server sync succeeded\. Total 1 · updated 1/); expect(c.last().embed?.title).toContain('Server sync');   // M2b: embed + original sentence as fallback
+    // M2b: embed + original sentence as fallback, posted as its own channel message (an interaction token lives 15 minutes; a full sync can exceed it)
+    expect(c.announced).toHaveLength(1);
+    expect(c.announced[0]!.fallback).toMatch(/Server sync succeeded\. Total 1 · updated 1/); expect(c.announced[0]!.embed?.title).toContain('Server sync');
+    expect(c.last().content).toMatch(/result is in this channel/);
     const { startSyncJob } = await import('@aon/db');
     await startSyncJob(h.db, { guildId: 'A', kind: 'all', requestedBy: null });
     const d = inv({ group: 'sync', sub: 'all', admin: true, userId: 'mod' }); await handleCommand(h.deps, d.i);
     expect(d.last().content).toMatch(/already running/);
+  });
+  it('/sync all posts the summary as a channel message, so an expired interaction token cannot lose it', async () => {
+    const h = await botSetup();
+    await addRoleMapping(h.db, { guildId: 'A', kind: 'president', discordRoleId: ROLE.pres, actor: null });
+    const { forceLink } = await import('@aon/db');
+    await forceLink(h.db, { guildId: 'A', adminId: 'm', discordUserId: 'u1', playerId: 'p1', username: null }); h.discord.give('A', 'u1');
+    h.game.roster = rosterOf('eg', [{ userId: 'p1', role: 'president' }]);
+    const c = inv({ group: 'sync', sub: 'all', admin: true, userId: 'mod' });
+    let n = 0; const reply = c.i.reply;
+    c.i.reply = async (r) => { n++; if (n === 1) return reply(r); throw new Error('Unknown interaction'); };   // the token died during the sync
+    await handleCommand(h.deps, c.i).catch(() => undefined);                                                 // the gateway logs it, the member gets no reply
+    expect(c.announced).toHaveLength(1);
+    expect(c.announced[0]!.fallback).toMatch(/Server sync succeeded/);
   });
   it('expired / unknown confirmation tokens are rejected', async () => {
     const h = await botSetup(); const k = click('lc:deadbeef'); await handleButton(h.deps, k.b);

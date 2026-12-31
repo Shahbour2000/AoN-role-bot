@@ -29,6 +29,7 @@ const M = {
     syncall_started: 'Server sync started…',
     syncall_running: 'A server-wide sync is already running.',
     syncall_done: 'Server sync {status}. Total {total} · updated {updated} · unchanged {unchanged} · partial {partial} · failed {failed} · skipped {skipped} · not processed {notProcessed}. Roles added {rolesAdded} · removed {rolesRemoved}.',
+    syncall_result_in_channel: 'The sync finished. The result is in this channel.',
     // ---- shared sync-result embeds (M2b) ----
     se_title_guild: 'Server sync', se_title_member: 'Member sync', se_footer: 'AoN Role Bot',
     se_status: 'Status', se_st_succeeded: 'Succeeded', se_st_succeeded_warn: 'Succeeded with warnings', se_st_failed: 'Failed', se_st_cancelled: 'Cancelled',
@@ -191,6 +192,7 @@ const M = {
     syncall_started: 'بدأت مزامنة السيرفر…',
     syncall_running: 'هناك مزامنة للسيرفر قيد التنفيذ بالفعل.',
     syncall_done: 'مزامنة السيرفر: {status}. الإجمالي {total} · تحديث {updated} · بلا تغيير {unchanged} · جزئي {partial} · فشل {failed} · تخطي {skipped} · لم تُعالج {notProcessed}. رتب أُضيفت {rolesAdded} · أُزيلت {rolesRemoved}.',
+    syncall_result_in_channel: 'انتهت المزامنة. النتيجة في هذه القناة.',
     // ---- shared sync-result embeds (M2b) ----
     se_title_guild: 'مزامنة السيرفر', se_title_member: 'مزامنة العضو', se_footer: 'AoN Role Bot',
     se_status: 'الحالة', se_st_succeeded: 'تمت بنجاح', se_st_succeeded_warn: 'تمت مع تحذيرات', se_st_failed: 'فشلت', se_st_cancelled: 'أُلغيت',

@@ -38,6 +38,8 @@ export interface Invocation {
   defer(opts?: { public?: boolean }): Promise<void>;
   /** Replies (or edits the deferred reply). Always ephemeral. */
   reply(r: Reply): Promise<void>;
+  /** Posts a NEW message in the channel the command was used in. Unlike the interaction reply it does not expire with the interaction token. */
+  announce(r: Reply): Promise<void>;
 }
 export interface ModalSpec { id: string; title: string; fieldId: string; label: string; maxLength: number }
 export interface ButtonInvocation {
@@ -185,7 +187,12 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       const res = await syncGuild(syncDeps(deps), { guildId: inv.guildId, kind: 'all', requestedBy: inv.userId });
       if (!res.ok) return inv.reply({ content: res.code === 'ALREADY_RUNNING' ? t(lang, 'syncall_running') : t(lang, 'syncall_notconfigured') });
       const view: GuildSyncView = { status: res.status, counts: res.counts, details: res.details, ...(res.error ? { error: res.error } : {}) };
-      return inv.reply({ content: '', embed: buildGuildSyncEmbed(lang, view, nowOf(deps)), fallback: guildSyncFallbackText(lang, view) });
+      const card: Reply = { content: '', embed: buildGuildSyncEmbed(lang, view, nowOf(deps)), fallback: guildSyncFallbackText(lang, view) };
+      // A whole-server sync can run longer than the 15 minutes a Discord interaction token lives (two game-API calls per linked member at the shared
+      // rate limit). The summary is therefore posted as its own channel message, which never expires, and the deferred reply only says where it went.
+      // A short run on a channel the bot can post in behaves the same; if the channel refuses, the reply is edited with the card as before.
+      try { await inv.announce(card); return inv.reply({ content: t(lang, 'syncall_result_in_channel') }); }
+      catch { return inv.reply(card); }
     }
     case 'force/link': {
       if (!(await needAdmin())) return;
