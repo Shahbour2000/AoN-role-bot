@@ -54,6 +54,7 @@
   // Modal helper: keeps Tab inside the dialog, Escape cancels, focus returns to where it was.
   function openModal(ov, onCancel, focusEl) {
     const prev = document.activeElement;
+    window.AON.watchTables(ov);                 // a dialog hangs outside the page's content, so its tables need their own watch to stack on a phone
     const close = () => { ov.remove(); document.removeEventListener('keydown', onKey, true); prev?.focus?.(); };
     const onKey = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); onCancel(); return; }

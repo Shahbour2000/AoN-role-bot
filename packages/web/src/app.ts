@@ -1537,6 +1537,9 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
   }
   app.get('/', (_req, reply) => serve(reply, 'landing.html'));
   app.get('/app', (_req, reply) => serve(reply, 'app.html'));
+  // the same clean addresses vercel.json gives the legal pages, for a setup where this server serves the site itself
+  app.get('/terms', (_req, reply) => serve(reply, 'terms.html'));
+  app.get('/privacy', (_req, reply) => serve(reply, 'privacy.html'));
   app.get('/favicon.ico', (_req, reply) => serve(reply, 'brand/favicon.ico'));
   app.get('/static/*', (req, reply) => serve(reply, (req.params as { '*': string })['*']));
   app.setNotFoundHandler((_req, reply) => fail(reply, 404, 'not_found'));

@@ -1,5 +1,12 @@
 # Changelog
 
+## Player details on a phone, legal pages, reasons in words
+No migration. New text in Arabic and English (recorded in `docs/DECISIONS.md`).
+**Fixed**
+- The table in the player details window scrolled sideways on a phone. Tables in dialogs now stack like the others.
+- Why the bot gives or withholds a role showed as an internal code for 33 reasons.
+- `/terms` and `/privacy` answered "not found" when the Node server serves the site itself.
+
 ## Verification history: role names and nationality as recorded
 No migration, no new text.
 **Fixed**

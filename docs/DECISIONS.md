@@ -51,6 +51,46 @@ approval, except where a text carries a religious decision or content that needs
 | `vf_closed` | منتهية أو ملغاة أو مقفلة | Expired, cancelled or locked |
 | `vh_d_skipped` | لم تُرسل | Not sent |
 
+**Also recorded under this rule** (why the bot gives or withholds a role, in the player details window and on the sync page):
+
+Wording chosen and approved here as the rule requires; the reasons are the bot's own codes, now said in words.
+
+| Key | Arabic | English |
+|---|---|---|
+| `rs_build_evaluated_separately` | تُحسب رتب البيلد معًا | Build roles are worked out together |
+| `rs_build_role_not_configured` | لا رتبة مربوطة ببيلد هذا اللاعب | No role is set for this player’s build |
+| `rs_citizenship` | بحسب جنسية اللاعب | Based on the player’s nationality |
+| `rs_proxy_citizenship` | بحسب الجنسية بالوكالة | Based on the proxy nationality |
+| `rs_proxy_country_missing` | لم تُحدَّد دولة الوكالة | No proxy country is set |
+| `rs_membership_conflict` | بيانات العضوية متعارضة | The membership data conflicts |
+| `rs_government_roster` | بحسب قائمة الحكومة | Based on the government list |
+| `rs_government_roster_ministerial` | بحسب المناصب الوزارية في الحكومة | Based on the ministerial offices in the government |
+| `rs_unrecognized_office` | منصب حكومي غير معروف | Unrecognised government office |
+| `rs_raw_role_not_observed` | لم يظهر هذا المنصب في قائمة الحكومة بعد | This office has not appeared in the government list yet |
+| `rs_party_membership` | بحسب عضوية الحزب | Based on party membership |
+| `rs_party_leadership` | بحسب قيادة الحزب | Based on party leadership |
+| `rs_party_president` | رئيس حزب | Party president |
+| `rs_not_party_president` | ليس رئيس حزب | Not a party president |
+| `rs_party_role` | بحسب المنصب في الحزب | Based on the office held in the party |
+| `rs_party_not_in_country` | الحزب لا يتبع هذه الدولة | The party does not belong to this country |
+| `rs_party_leaders_incomplete` | قائمة رؤساء الأحزاب ناقصة | The list of party leaders is incomplete |
+| `rs_not_in_this_party` | ليس عضوًا في هذا الحزب | Not a member of this party |
+| `rs_unit_membership` | بحسب عضوية الوحدة | Based on unit membership |
+| `rs_unit_membership_unknown` | عضوية الوحدة غير معروفة | Unit membership is unknown |
+| `rs_unit_leadership` | بحسب قيادة الوحدة | Based on unit leadership |
+| `rs_unit_leader_replaces_member` | رتبة القائد تحلّ محلّ رتبة العضو | The leader role replaces the member role |
+| `rs_unit_commander` | قائد وحدة | Unit commander |
+| `rs_not_unit_commander` | ليس قائد وحدة | Not a unit commander |
+| `rs_unit_owner` | مالك وحدة | Unit owner |
+| `rs_unit_owners_incomplete` | قائمة مالكي الوحدات ناقصة | The list of unit owners is incomplete |
+| `rs_owns_no_country_unit` | لا يملك وحدة في هذه الدولة | Owns no unit in this country |
+| `rs_unit_not_in_country` | الوحدة لا تتبع هذه الدولة | The unit does not belong to this country |
+| `rs_unit_countries_incomplete` | بيانات دول الوحدات ناقصة | The data on unit countries is incomplete |
+| `rs_foreign_unit` | وحدته تتبع دولة أخرى | Their unit belongs to another country |
+| `rs_no_unit` | ليس في أي وحدة | Not in any unit |
+| `rs_not_in_this_unit` | ليس عضوًا في هذه الوحدة | Not a member of this unit |
+| `rs_rank_retired` | رتبة عسكرية أُلغي ربطها | A military rank role that is no longer set up |
+
 ## 2026-12-30: server templates are built by the administrator
 
 **Decision (owner).**

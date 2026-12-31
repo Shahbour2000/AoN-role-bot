@@ -48,6 +48,8 @@ describe('players page (M5c)', () => {
     const details = [...p.doc.querySelectorAll('table tbody button')].find((b) => /Details|التفاصيل/.test(b.textContent!)); click(details);
     const dlg = await waitFor(() => p.doc.querySelector('.dialog.wide table'), 'explain dialog'); const txt = p.doc.querySelector('.dialog.wide')!.textContent!;
     expect(txt).toContain('Treasurer'); expect(txt).toContain('Citizen'); expect(dlg.querySelectorAll('tbody tr')).toHaveLength(2); expect(txt).not.toMatch(RAW_KEY);
+    await waitFor(() => dlg.classList.contains('stack'), 'the table in the dialog stacks on a phone');
+    expect([...dlg.querySelectorAll('tbody tr:first-child td')].every((td) => !!td.getAttribute('data-label'))).toBe(true);
     expect(txt).toMatch(lang === 'ar' ? /أمين صندوق حزب/ : /Party treasurer/); expect(txt).toMatch(lang === 'ar' ? /أطول من 32/ : /longer than 32/);
     click([...p.doc.querySelectorAll('.dialog.wide button')].find((b) => /Re-sync now|مزامنة الآن/.test(b.textContent!)));
     await waitFor(() => synced.length === 1, 'resync called'); expect(synced).toEqual([D.ann]);
