@@ -55,6 +55,13 @@ export function toInvocation(i: ChatInputCommandInteraction): Invocation {
         else await i.reply({ ...body, flags: MessageFlags.Ephemeral });
       });
     },
+    // A message of its own in the same channel, sent with the bot token: it survives the interaction token's 15-minute life, which is what a
+    // whole-server sync needs. Nothing here is ephemeral, so it is only used for a result an administrator asked for in a public channel.
+    announce: async (r) => {
+      const ch = i.channel as { isSendable?: () => boolean; send?: (body: unknown) => Promise<unknown> } | null;
+      if (!ch?.isSendable?.() || !ch.send) throw new Error('channel_not_sendable');
+      await sendWithEmbedFallback(r, async (body) => { await ch.send!(body); });
+    },
   };
 }
 

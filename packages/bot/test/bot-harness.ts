@@ -29,14 +29,14 @@ export async function botSetup(opts: { guilds?: string[]; staff?: boolean } = {}
 }
 
 export function inv(o: Partial<{ guildId: string | null; userId: string; admin: boolean; roles: string[]; group: string; sub: string; str: Record<string, string>; user: Record<string, string>; bool: Record<string, boolean> }> = {}) {
-  const replies: Reply[] = []; const deferred: ({ public?: boolean } | undefined)[] = [];
+  const replies: Reply[] = []; const deferred: ({ public?: boolean } | undefined)[] = []; const announced: Reply[] = [];
   const i: Invocation = {
     guildId: o.guildId === undefined ? 'A' : o.guildId, guildName: 'Guild A', userId: o.userId ?? 'u1', canManageGuild: o.admin ?? false, memberRoleIds: o.roles ?? [],
     group: o.group ?? 'link', sub: o.sub ?? (o.group ?? 'link'),
     str: (n) => o.str?.[n], user: (n) => o.user?.[n], bool: (n) => o.bool?.[n],
-    defer: async (opts) => { deferred.push(opts); }, reply: async (r) => { replies.push(r); },
+    defer: async (opts) => { deferred.push(opts); }, reply: async (r) => { replies.push(r); }, announce: async (r) => { announced.push(r); },
   };
-  return { i, replies, deferred, last: () => replies[replies.length - 1]! };
+  return { i, replies, deferred, announced, last: () => replies[replies.length - 1]! };
 }
 export function click(customId: string, o: { userId?: string; admin?: boolean; roles?: string[]; guildId?: string | null; names?: { username?: string; displayName?: string } } = {}) {
   const updates: Reply[] = []; const calls: string[] = [];
