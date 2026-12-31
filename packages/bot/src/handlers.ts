@@ -288,6 +288,12 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
   if (owner !== inv.userId) return inv.update({ content: t(lang, 'link_not_yours') }); // button pressed by someone else
   if (kind === 'lx') { pending.delete(tk!); return inv.update({ content: '✖' }); }
 
+  // Every button left at this point does slow work before it can answer: a database transaction, the game API and Discord role writes
+  // (force-link, and the member's own unlink across every server). Discord allows a component interaction 3 seconds; without this
+  // acknowledgement the member sees "This interaction failed" while the work still runs and the answer is never shown. `toButtonInvocation`
+  // then sends the answer below as an edit of this acknowledged message.
+  await inv.deferUpdate?.();
+
   if (kind === 'lc' && p.kind === 'link') {
     pending.delete(tk!);
     const cfg = await getGuildConfig(deps.db, inv.guildId);

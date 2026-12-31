@@ -39,9 +39,11 @@ export function inv(o: Partial<{ guildId: string | null; userId: string; admin: 
   return { i, replies, deferred, last: () => replies[replies.length - 1]! };
 }
 export function click(customId: string, o: { userId?: string; admin?: boolean; roles?: string[]; guildId?: string | null; names?: { username?: string; displayName?: string } } = {}) {
-  const updates: Reply[] = [];
-  const b: ButtonInvocation = { guildId: o.guildId === undefined ? 'A' : o.guildId, userId: o.userId ?? 'u1', ...(o.names ? { discordNames: o.names } : {}), canManageGuild: o.admin ?? false, memberRoleIds: o.roles ?? [], customId, update: async (r) => { updates.push(r); } };
-  return { b, last: () => updates[updates.length - 1]! };
+  const updates: Reply[] = []; const calls: string[] = [];
+  const b: ButtonInvocation = { guildId: o.guildId === undefined ? 'A' : o.guildId, userId: o.userId ?? 'u1', ...(o.names ? { discordNames: o.names } : {}), canManageGuild: o.admin ?? false, memberRoleIds: o.roles ?? [], customId,
+    deferUpdate: async () => { calls.push('deferUpdate'); },
+    update: async (r) => { calls.push('update'); updates.push(r); } };
+  return { b, calls, last: () => updates[updates.length - 1]! };
 }
 export const player = (id: string, username: string): Fetched<PlayerIdentity> => ({ status: 'ok', data: { id, username } });
 
