@@ -997,6 +997,17 @@
     const filter = el('select', { 'aria-label': t('status') }, el('option', { value: '', text: t('filter_all') }), ['pending', 'verified', 'admin_linked', 'rejected', 'unlinked'].map((s) => el('option', { value: s, text: t(`st_${s}`) })));
     const search = el('input', { type: 'search', maxlength: 60, placeholder: t('pl_search'), 'aria-label': t('pl_search'), id: 'pl-search' });
     const holder = el('div'); const queueHolder = el('div', { id: 'review-queue' });
+    // Roles the bot still has to take off members whose link ended. Shown only when there are any.
+    const removalHolder = el('div', { id: 'role-removals' });
+    async function loadRemovals() {
+      const r = await api('GET', `/api/guilds/${g}/role-removals`); if (!r.ok) { removalHolder.replaceChildren(el('p', { class: 'err', text: errText(r) })); return; }
+      const items = r.data.items || []; if (!items.length) { removalHolder.replaceChildren(); return; }
+      await loadNames(g, { user: items.map((i) => i.discordUserId), role: items.map((i) => i.roleId) });
+      removalHolder.replaceChildren(el('div', { class: 'card' }, el('h3', { text: t('rm_title') }), el('p', { class: 'muted hint', text: t('rm_hint') }),
+        el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ['rm_member', 'rm_role', 'rm_tries', 'rm_problem'].map((k) => el('th', { text: t(k) })))),
+          el('tbody', {}, items.map((i) => el('tr', {}, el('td', {}, nameNode(g, 'user', i.discordUserId)), el('td', {}, nameNode(g, 'role', i.roleId)), el('td', { text: fmtNum(i.attempts) }),
+            el('td', { text: t(`rm_e_${['missing_permissions', 'discord_error'].includes(i.error) ? i.error : 'waiting'}`) }))))))));
+    }
     const list = latest(), queue = latest(); let shown = null, timer = null;
     async function load() {
       clearTimeout(timer); const req = list.begin(); const q = search.value.trim(); const key = `${filter.value}|${q}`;
@@ -1037,14 +1048,14 @@
               : [el('button', { class: 'btn primary', type: 'button', text: t('rq_link'), onclick: async () => { if (await confirmDialog(t('rq_link'), t('rq_link_confirm', { name: i.username || i.playerId }))) done(await api('POST', `/api/guilds/${g}/review-queue/attempts/${i.id}/approve`, {}), t('saved')); } }),
                 el('button', { class: 'btn', type: 'button', text: t('rq_dismiss'), onclick: async () => done(await api('POST', `/api/guilds/${g}/review-queue/attempts/${i.id}/dismiss`, {}), t('rq_dismiss')) })])))))))); 
     }
-    loadQueue();
+    loadQueue(); loadRemovals();
 
     const fu = el('input', { class: 'wide', inputmode: 'numeric', maxlength: 25 }), fp = el('input', { class: 'wide', maxlength: 40 }), fr = el('input', { class: 'wide', maxlength: 200 }), fx = el('input', { type: 'checkbox' });
     const fb = el('button', { class: 'btn primary', type: 'button', text: t('force_btn'), onclick: async () => {
       const res = await api('POST', `/api/guilds/${g}/links/force`, { discordUserId: fu.value.trim(), playerName: fp.value.trim(), ...(fr.value.trim() ? { reason: fr.value.trim() } : {}), replace: fx.checked });
       if (res.ok) { toast(t('saved')); load(); loadQueue(); } else toast(errText(res), true);
     } });
-    return [queueHolder, el('div', { class: 'row' }, field(t('pl_search'), search), field(t('status'), filter)), holder,
+    return [removalHolder, queueHolder, el('div', { class: 'row' }, field(t('pl_search'), search), field(t('status'), filter)), holder,
       el('div', { class: 'card' }, el('h3', { text: t('force_t') }), el('div', { class: 'row' }, field(t('force_user'), fu), field(t('force_player'), fp), field(t('force_reason'), fr), el('label', {}, fx, ' ', t('force_replace')), fb))];
   }
 

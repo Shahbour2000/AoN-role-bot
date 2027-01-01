@@ -1,3 +1,4 @@
+import { queueRoleRemovals } from './role-removals-repo.js';
 import { audit } from './audit.js';
 import type { Db } from './db.js';
 import { isProof, unlinkGlobalTx, type GlobalMethod, type GlobalUnlinkResult } from './global-links-repo.js';
@@ -149,6 +150,7 @@ export async function unlinkWithRoles(db: Db, a: { guildId: string; actorId: str
       // The administrator has acted on a suspended link: ambassador authorizations here go back to the normal lifecycle.
       await t.query('UPDATE embassy_authorizations SET suspended_at=NULL WHERE guild_id=$1 AND discord_user_id=$2', [a.guildId, a.discordUserId]);
     }
+    for (const r of rows) await queueRoleRemovals(t, a.guildId, a.discordUserId, r.managed_role_ids);
     return rows.map((r) => ({ discordUserId: a.discordUserId, playerId: r.player_id, status: r.status, managedRoleIds: r.managed_role_ids }));
   });
 }

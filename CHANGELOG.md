@@ -1,5 +1,13 @@
 # Changelog
 
+## Roles of an ended link are removed even if Discord fails
+**Contains migration `0031_role_removal_queue.sql` (one new table). The owner approved it. It is applied at startup (`AON_MIGRATIONS=auto`).** New text in Arabic and English.
+**Fixed**
+- After an unlink or a move by proof, a role that could not be removed at once was forgotten. It is now queued with the unlink itself and retried until it is off.
+
+**Added**
+- Players page: roles waiting to be removed, with the number of failed attempts and why.
+
 ## Confirmation buttons answer in time
 No migration, no new text.
 **Fixed**

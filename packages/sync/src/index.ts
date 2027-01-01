@@ -10,3 +10,4 @@ export * from './citizenship.js';
 export * from './embassy.js';
 export * from './embassy-lifecycle.js';
 export * from './templates.js';
+export * from './role-removal.js';

@@ -12,6 +12,11 @@ Product decisions taken by the owner, newest first. Each record: date, decision,
 
 **Tested.** `packages/bot/test/handlers.test.ts`: the summary goes through `announce`, and an interaction token that expires during the run no longer loses it.
 
+## 2026-12-31: migration 0031 (role removal queue) approved
+
+**Decision (owner).** Migration `0031_role_removal_queue.sql` is approved: one new table, nothing existing is changed. It merges once the checks pass, with no further approval.
+**Implemented in** `packages/db/src/role-removals-repo.ts`, `packages/sync/src/role-removal.ts`. **Tested in** `packages/sync/test/role-removal.test.ts`.
+
 ## 2026-12-30: new interface wording does not wait for approval
 
 **Decision (owner).** New interface wording (simple formal Arabic and matching English) is chosen by whoever builds it and recorded here. It is not put to the owner for
@@ -100,6 +105,20 @@ Wording chosen and approved here as the rule requires; the reasons are the bot's
 | `rs_no_unit` | ليس في أي وحدة | Not in any unit |
 | `rs_not_in_this_unit` | ليس عضوًا في هذه الوحدة | Not a member of this unit |
 | `rs_rank_retired` | رتبة عسكرية أُلغي ربطها | A military rank role that is no longer set up |
+
+**Also recorded under this rule** (players page: roles waiting to be removed):
+
+| Key | Arabic | English |
+|---|---|---|
+| `rm_title` | رتب في انتظار الإزالة | Roles waiting to be removed |
+| `rm_hint` | انتهى ربط هؤلاء الأعضاء ولم تُزَل رتبهم بعد. يعيد البوت المحاولة تلقائيًا. | These members’ links ended and these roles are not off yet. The bot keeps trying on its own. |
+| `rm_member` | العضو | Member |
+| `rm_role` | الرتبة | Role |
+| `rm_tries` | المحاولات الفاشلة | Failed attempts |
+| `rm_problem` | الحالة | State |
+| `rm_e_waiting` | في الانتظار | Waiting |
+| `rm_e_missing_permissions` | لا يملك البوت صلاحية إزالتها | The bot is not allowed to remove it |
+| `rm_e_discord_error` | خطأ من ديسكورد، ستُعاد المحاولة | Discord error, will try again |
 
 ## 2026-12-30: server templates are built by the administrator
 

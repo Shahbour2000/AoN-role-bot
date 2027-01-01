@@ -1,3 +1,4 @@
+import { processRoleRemovals } from '@aon/sync';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Client, Events, AuditLogEvent, GatewayIntentBits, REST, Routes } from 'discord.js';
@@ -118,6 +119,9 @@ async function main() {
     void life.track(recordRoleEntry(db, g.id, e, client.user!.id, nameOf).catch((x) => log(`role log failed: ${x instanceof Error ? x.message : x}`)));
   });
   if (mode.workers) {
+    // roles of ended links that could not be taken off at once (and all of them as a second pass: removing an absent role is harmless)
+    const removals = startPeriodic({ name: 'role removal', fn: () => processRoleRemovals({ db, discord, log }), intervalMs: 60_000, log });
+    life.onRelease('role removal worker', () => removals.stop());
     const roleLog = startRoleLogWorker({ db, log, send: async (guildId, channelId, text) => {
       const ch = await client.channels.fetch(channelId);
       if (!ch?.isSendable() || !('guildId' in ch) || ch.guildId !== guildId) throw new Error('channel is not in this server');

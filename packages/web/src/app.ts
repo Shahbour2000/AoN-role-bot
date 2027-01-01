@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { DEFAULT_PANEL_COLOR, EMBASSY_PANEL_DEFAULTS, TEMPLATE_KINDS, isTemplateKind, parseAccessTemplate, MODULES_BY_TYPE, ENTITY_BY_TYPE, PANEL_BUTTON_STYLES, PANEL_DEFAULTS, PANEL_LIMITS, allowedKinds, allowedModules, isKindAllowed, panelFingerprint, resolvePanel, validatePanelInput, type Fetched, IDENTITY_KINDS, isIdentityKind, isProxyKind } from '@aon/core';
 import { DEFAULT_RANKS, PARTY_ROLE_VALUES, SHARED_IDENTITY_KINDS, auditTargetKind, runAsActor, setActor, describeShape, normalizeSearch, validateProfileCardSettings } from '@aon/core';
 import { createNameResolver, type NamesRequest } from './names.js';
-import { listRequestSteps, listRequests, listEmbassyChanges, listVerificationTimeline, recordDiscordUnavailable } from '@aon/db';
+import { listRequestSteps, listRequests, listEmbassyChanges, listVerificationTimeline, listRoleRemovals, recordDiscordUnavailable } from '@aon/db';
 import { InvalidHistoryFilterError, discordUsersKnownToGuild, getVerificationHistoryEvent, playerNamesForGuild, searchVerificationHistory, getRoleLogSettings, listRoleChanges, setRoleLogSettings, audit, getUsableGlobalLinkForUser, getOutboxSummary, requeueFailedEvents, setVerificationLog, PanelChannelIsLogChannelError, setUnverifiedRole, setEntityMemberRole, removeEntityMemberRole, listEntityMemberRoles } from '@aon/db';
 import { partyOptions, unitOptions, type EntityOption, type PartySummary, type PlayerIdentity, type UnitSummary } from '@aon/client';
 import {
@@ -1535,6 +1535,12 @@ export async function buildApp(deps: WebDeps): Promise<FastifyInstance> {
     try { body = await readFile(join(pub, safe)); } catch { return fail(reply, 404, 'not_found'); }   // read FIRST: no content-type is set on a miss
     return reply.header('content-type', type).header('cache-control', 'public, max-age=300').send(body);
   }
+  // roles still waiting to be taken off members whose link ended
+  app.get('/api/guilds/:guildId/role-removals', async (req, reply) => {
+    const a = await guard(req, reply); if (!a) return;
+    return { items: (await listRoleRemovals(db, a.guildId)).map((r) => ({ discordUserId: r.discordUserId, roleId: r.roleId, attempts: r.attempts, error: r.lastError, nextAttemptAt: r.nextAttemptAt })) };
+  });
+
   app.get('/', (_req, reply) => serve(reply, 'landing.html'));
   app.get('/app', (_req, reply) => serve(reply, 'app.html'));
   // the same clean addresses vercel.json gives the legal pages, for a setup where this server serves the site itself

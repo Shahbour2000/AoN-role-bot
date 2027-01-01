@@ -1,3 +1,4 @@
+import { queueRoleRemovals } from './role-removals-repo.js';
 import { audit } from './audit.js';
 import { moveAuthorizationsByProofTx } from './embassies-repo.js';
 import type { Db } from './db.js';
@@ -90,6 +91,7 @@ export async function unlinkGlobalTx(t: Db, a: { by: { discordUserId: string } |
     `WITH target AS (SELECT id, guild_id, managed_role_ids FROM account_links WHERE discord_user_id=$1 AND player_id=$2 AND status IN ('verified','admin_linked','pending') FOR UPDATE)
      UPDATE account_links l SET status='unlinked', reviewed_by=$3, reviewed_at=now(), managed_role_ids='{}' FROM target WHERE l.id=target.id
      RETURNING l.guild_id AS guild_id, target.managed_role_ids AS managed_role_ids`, [g.discord_user_id, g.player_id, a.actorId]);
+  for (const r of rows) await queueRoleRemovals(t, r.guild_id, g.discord_user_id, r.managed_role_ids);
   await audit(t, { guildId: a.auditGuildId, actor: a.actorId, action: a.action, target: g.player_id, details: { discordUserId: g.discord_user_id, method: g.method, ...(a.auditGuildId === '*' ? { guilds: rows.map((r) => r.guild_id) } : {}), reason: a.reason ?? null } });   // a server's log never names another server
   for (const r of rows) if (r.guild_id !== a.auditGuildId) await audit(t, { guildId: r.guild_id, actor: a.actorId, action: a.action, target: g.player_id, details: { discordUserId: g.discord_user_id, global: true } });
   return { discordUserId: g.discord_user_id, playerId: g.player_id, method: g.method, guilds: rows.map((r) => ({ guildId: r.guild_id, managedRoleIds: r.managed_role_ids })) };
@@ -137,6 +139,7 @@ export async function transferProofTx(t: Db, a: { playerId: string; newUserId: s
     } else {
       // managed_role_ids now means what the NEW account holds, so that synchronization reconciles it.
       await t.query('UPDATE account_links SET discord_user_id=$3, suspended_at=NULL, managed_role_ids=$4, last_synced_at=NULL WHERE guild_id=$1 AND id=$2', [r.guild_id, r.id, a.newUserId, a.held.get(r.guild_id) ?? []]);
+      await queueRoleRemovals(t, r.guild_id, r.discord_user_id, r.managed_role_ids);          // the OLD account loses what it held
     }
     await audit(t, { guildId: r.guild_id, actor: a.newUserId, action: r.status === 'pending' ? 'link.merged_by_proof' : 'link.moved_by_proof', target: a.playerId, details });
   }
