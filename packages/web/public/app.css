@@ -429,7 +429,10 @@ details.adv > summary h3 { margin: 0; font-size: 1.02rem; }
 .rolepick .picker-box .rp-search { background: transparent; }
 .rolepick:not(.searching) .picker-box .rp-search::placeholder { color: transparent; }
 
-.rolepick .picker-name { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.rolepick .picker-name { flex: 1 1 8rem; min-inline-size: 0; overflow-wrap: anywhere; }
+/* a long note goes under the name instead of squeezing the name out of the row */
+.rolepick .picker-opt { flex-wrap: wrap; }
+.rolepick .picker-opt .badge { white-space: normal; max-inline-size: 100%; }
 .rolepick .picker-opt.disabled { opacity: .5; cursor: not-allowed; }
 .rolepick .picker-opt.empty { color: var(--muted); justify-content: center; }
 .rolepick .picker-list { max-block-size: 16rem; overflow-y: auto; }

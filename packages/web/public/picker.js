@@ -175,6 +175,9 @@
    */
   const BLOCKED = ['everyone_role', 'integration_managed'];
   const hexOf = (n) => (n ? `#${Number(n).toString(16).padStart(6, '0')}` : '#99aab5');           // colour 0 = no colour: Discord shows grey
+  // The arrow keys move a highlight the list does not follow by itself.
+  const follow = (list, e) => { if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) list.querySelector('.active')?.scrollIntoView?.({ block: 'nearest' }); };
+
   function rolePicker(opts) {
     const id = `rp${++uid}`; const roles = opts.roles || []; const used = opts.usedElsewhere || new Set(); const withNone = opts.withNone !== false;
     let value = opts.value || ''; let q = ''; let open = false; let active = -1;
@@ -186,6 +189,7 @@
     const dot = (r) => el('span', { class: 'role-dot', 'aria-hidden': 'true', style: `background:${hexOf(r.color)}` });
     const input = el('input', { type: 'text', class: 'rp-search', id: `${id}-in`, role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': `${id}-list`, autocomplete: 'off', maxlength: 60, placeholder: t('rp_search') });
     const list = el('ul', { id: `${id}-list`, role: 'listbox', class: 'picker-list', hidden: true, 'aria-label': opts.label || t('rp_placeholder') });
+    list.tabIndex = -1;                                                // Chromium would otherwise Tab into a scrolling list, which closes and drops the focus
     const chip = el('div', { class: 'picker-selected role-chip' });
     const root = el('div', { class: 'picker rolepick' }, el('div', { class: 'picker-box' }, chip, input, list));   // the chosen role is drawn inside the field (owner, 2026-12-26)
     const visible = () => { const n = norm(q).trim(); return roles.filter((r) => !n || norm(r.name).includes(n)); };
@@ -217,6 +221,7 @@
       else if (e.key === 'ArrowUp') { e.preventDefault(); open = true; if (n) active = active <= 0 ? n - 1 : active - 1; paintList(); }
       else if (e.key === 'Enter') { if (open && active >= 0 && items[active] && !blockedOf(items[active]) && !takenOf(items[active])) { e.preventDefault(); set(items[active].id, true); open = false; paintList(); } }
       else if (e.key === 'Escape') { if (open) { e.preventDefault(); e.stopPropagation(); open = false; paintList(); } }
+      follow(list, e);
     });
     Object.defineProperty(root, 'value', { get: () => value, set: (v) => set(v, false) });
     paintChip(); paintList();

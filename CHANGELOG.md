@@ -21,6 +21,13 @@ No migration, no new text.
 **Fixed**
 - Link, unlink and force-link confirmations stayed in memory until the next command swept them, and an expired one was not removed when it was read. The map is capped at 500 (oldest first) and an expired token is deleted as soon as it is read.
 
+## Role picker: names visible, keyboard
+No migration, no new text.
+**Fixed**
+- When a role carried a long warning (for example one the bot cannot manage), its name was squeezed out of the list. The warning now goes under the name.
+- Moving through a long role list with the arrow keys did not scroll it.
+- Tab from the role search lost the focus.
+
 ## Player details on a phone, legal pages, reasons in words
 No migration. New text in Arabic and English (recorded in `docs/DECISIONS.md`).
 **Fixed**
