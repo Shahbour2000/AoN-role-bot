@@ -3,7 +3,7 @@ import { audit } from './audit.js';
 import type { Db, Scoped } from './db.js';
 import { dbNow } from './clock.js';
 
-export type ChannelState = 'none' | 'pending_create' | 'open' | 'kept' | 'pending_delete' | 'deleted' | 'failed';
+export type ChannelState = 'none' | 'pending_create' | 'open' | 'pending_delete' | 'deleted' | 'failed';
 export type NoticeState = 'none' | 'pending' | 'sent' | 'failed';
 export interface Application {
   id: string; guildId: string; type: ApplicationType; seq: number; status: ApplicationStatus;
@@ -164,12 +164,12 @@ export type DecideResult =
   | { ok: false; code: 'ALREADY_DECIDED'; status: ApplicationStatus; decidedBy: string | null }
   | { ok: false; code: 'EXPIRED' };
 /**
- * Channel bookkeeping that follows a terminal transition. An APPROVED application keeps its channel (`kept`): the decision, the granted roles and the
- * game profile stay readable, and an administrator closes the channel by hand when they are done with it (ticket behaviour). A rejected or expired
- * application still queues its channel for deletion, as before.
- * `approvedExpr` is the SQL that is true for an approval in THIS statement (Postgres does not expose the new status by name inside SET).
+ * Channel bookkeeping that follows a terminal transition. An APPROVED application KEEPS its channel: the row stays `open`, which no worker treats as
+ * work (only a pending application's channel is created, checked or repaired), so the decision, the granted roles and the game profile stay readable
+ * until an administrator closes the channel by hand (ticket behaviour). A rejected / expired / cancelled application still queues its channel for
+ * deletion, as before. `approvedExpr` is the SQL that is true for an approval in THIS statement (Postgres does not expose the new status by name in SET).
  */
-const channelAfterTerminal = (approvedExpr: string): string => `CASE WHEN ${approvedExpr} AND channel_state IN ('open','pending_create') THEN 'kept'
+const channelAfterTerminal = (approvedExpr: string): string => `CASE WHEN ${approvedExpr} AND channel_state IN ('open','pending_create') THEN 'open'
   WHEN channel_state IN ('open','pending_create') OR (channel_state='failed' AND review_channel_id IS NOT NULL) THEN 'pending_delete' ELSE channel_state END`;
 
 /**
@@ -300,7 +300,7 @@ export async function requestChannelClose(db: Db, a: { id: string; guildId: stri
   if (!isUuid(a.id)) return false;
   return db.tx(async (t) => {
     const { rows } = await t.query<Row>(`UPDATE applications SET channel_state='pending_delete', channel_attempts=0, channel_next_attempt_at=NULL, updated_at=now()
-      WHERE id=$1 AND guild_id=$2 AND status='approved' AND channel_state='kept' RETURNING *`, [a.id, a.guildId]);
+      WHERE id=$1 AND guild_id=$2 AND status='approved' AND channel_state='open' AND review_channel_id IS NOT NULL RETURNING *`, [a.id, a.guildId]);
     if (!rows[0]) return false;
     await event(t, map(rows[0]), 'channel_close_requested', a.actor);
     return true;

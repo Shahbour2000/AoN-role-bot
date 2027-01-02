@@ -275,7 +275,7 @@ export async function sweepOrphanChannels(deps: ApplicationDeps, guildId: string
       continue;
     }
     // An APPROVED application keeps its channel on purpose (the decision, the roles and the profile stay readable) until an administrator closes it.
-    if (app.channelState === 'kept') continue;
+    if (app.status === 'approved') continue;
     // A rejected / expired / cancelled application owns no channel, whatever its bookkeeping says: this one is an orphan.
     if (!(await safeDelete(deps, guildId, ch.id, 'orphaned review channel'))) continue;
     rep.deleted++;
@@ -290,7 +290,7 @@ export async function sweepOrphanChannels(deps: ApplicationDeps, guildId: string
 export async function closeApprovedChannel(deps: ApplicationDeps, o: { applicationId: string; guildId: string; actorId: string }): Promise<'queued' | 'not_found' | 'not_approved'> {
   const app = await getApplication(deps.db, o.applicationId, o.guildId);
   if (!app) return 'not_found';
-  if (app.status !== 'approved' || app.channelState !== 'kept') return 'not_approved';
+  if (app.status !== 'approved' || app.channelState !== 'open' || !app.reviewChannelId) return 'not_approved';
   return (await requestChannelClose(deps.db, { id: app.id, guildId: app.guildId, actor: o.actorId })) ? 'queued' : 'not_approved';
 }
 

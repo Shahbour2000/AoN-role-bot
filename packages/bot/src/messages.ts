@@ -267,7 +267,7 @@ const M = {
     help_sec_member: 'حسابك', help_sec_admin: 'المشرفون', help_sec_embassy: 'السفارات',
     help_member: '`/verify username:<اسمك>` – توثيق وربط حساب اللعبة (مرة واحدة لكل السيرفرات)\n`/link-status` – حالة الربط\n`/unlink` – فك الربط\n`/profile` – بطاقة لاعبك\n`/sync me` – تحديث رتبك',
     help_admin: '`/sync all` – مزامنة كل الأعضاء المربوطين\n`/force link` – ربط عضو يدوياً\n`/admin verify-panel` – نشر لوحة التوثيق\n`/admin pending` – الطلبات المنتظرة\n`/admin approve | reject | unlink` – قرار أو فك ربط\n`/admin diagnostics` – حالة السيرفر',
-    help_embassy: 'افتح تذكرة سفارة من لوحة السفارات، وأي مشرف يوافق عليها بتتوزع رتب السفير تلقائياً.',,
+    help_embassy: 'افتح تذكرة سفارة من لوحة السفارات، وأي مشرف يوافق عليها بتتوزع رتب السفير تلقائياً.',
     diag: 'السيرفر: {guild}\nالدولة: {country}\nالوحدات: {modules}\nالرتب المربوطة: {mappings} · رتب عسكرية: {ranks}\nحسابات مرتبطة: {links} · معلّقة: {pending}\nطلبات واجهة اللعبة: {sent} (من الذاكرة {hits}، محدودة {rl})\nمزامنة تلقائية: {auto}',
     not_configured_hint: '(غير محدد – اضبطه من لوحة التحكم)',
     link_direct_done: 'تم ربط حسابك بـ **{name}**. تنبيه: الربط يعتمد على اسم المستخدم في اللعبة فقط ولا يثبت أنك تملك هذا الحساب.',

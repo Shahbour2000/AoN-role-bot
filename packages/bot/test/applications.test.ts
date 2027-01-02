@@ -90,7 +90,7 @@ describe('citizenship approval: the review channel and the decision', () => {
     expect(reply.content).toContain('Approved'); expect(h.kicks()).toBe(2);
     await h.work();
     // An approved ticket keeps its channel: the decision, the roles and the profile stay readable until an administrator closes it.
-    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ status: 'approved', decidedBy: 'adm', channelState: 'kept', noticeState: 'sent' });
+    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ status: 'approved', decidedBy: 'adm', channelState: 'open', noticeState: 'sent' });
     expect((await getApplication(h.db, app.id, app.guildId))!.completedAt).not.toBeNull();
     expect((await findLinkForUser(h.db, 'A', 'u1'))?.status).toBe('verified');
     expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);

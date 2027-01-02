@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APPLICATION_RULES } from '@aon/core';
 import {
-  ADMIN_UNFENCED,  cancelApplication, countPendingApplications, createApplication, decideApplication, ensureGuild, expireDueApplications, forceLink, getApplication, getApprovalSettings, listApplicationEvents,
+  ADMIN_UNFENCED,  cancelApplication, requestChannelClose, countPendingApplications, createApplication, decideApplication, ensureGuild, expireDueApplications, forceLink, getApplication, getApprovalSettings, listApplicationEvents,
   listApplications, listAwaitingCompletion, listChannelHealthChecks, listChannelWork, listNoticesDue, markChannelMissing, migrate, recordChannelCreated, recordChannelDeleted, recordChannelFailure,
   recordCompletion, recordNotice, reopenApplication, requeueChannel, requeueCompletion, scheduleChannelCheck, setApprovalSettings, type Db,
 } from '../src/index.js';
@@ -227,7 +227,7 @@ describe('expiry, cancellation, reopening', () => {
 });
 
 describe('review channel bookkeeping', () => {
-  it('create -> open -> decided -> deleted', async () => {
+  it('create -> open -> approved keeps the channel -> an administrator closes it -> deleted', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
     expect((await listChannelWork(db, T0)).map((x) => x.id)).toEqual([a.id]);
@@ -235,7 +235,12 @@ describe('review channel bookkeeping', () => {
     expect(await listChannelWork(db, T0)).toEqual([]);
     expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan1' });
     await decideApplication(db, { id: a.id, guildId: A, decision: 'approved', reviewerId: 'adm', now: at(1) });
-    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'pending_delete', reviewChannelId: 'chan1' });
+    // An approval KEEPS the channel: nothing queues its deletion, and no worker picks it up.
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'approved', channelState: 'open', reviewChannelId: 'chan1' });
+    expect(await listChannelWork(db, at(DAY))).toEqual([]);
+    // The administrator closes it: only then is it queued, and deleted.
+    expect(await requestChannelClose(db, { id: a.id, guildId: A, actor: 'adm' })).toBe(true);
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'pending_delete' });
     await recordChannelDeleted(db, a, ADMIN_UNFENCED);
     expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'deleted' });
     expect(await listChannelWork(db, at(DAY))).toEqual([]);
