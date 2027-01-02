@@ -1,10 +1,10 @@
 import { parseApplicationButtonId } from '@aon/core';
 import { getApplication, hasAdminRole, type Db } from '@aon/db';
-import { noChannelGateway, reconcileApplications, reviewApplication, sweepAllOrphans, type ApplicationDeps, type Completer, type ReviewGateway } from '@aon/sync';
+import { closeApprovedChannel, noChannelGateway, reconcileApplications, reviewApplication, sweepAllOrphans, type ApplicationDeps, type Completer, type ReviewGateway } from '@aon/sync';
 import type { BotDeps, ButtonInvocation, Reply } from './handlers.js';
 import { t, type Lang } from './messages.js';
 import { esc } from './shared.js';
-import { notice } from './cards.js';
+import { label, notice } from './cards.js';
 import { finishCitizenship } from './verification.js';
 import { embassyCompleter as embassyCompleterOf } from '@aon/sync';
 
@@ -19,12 +19,22 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
   if (!parsed || !inv.guildId) return reply(notice(lang, 'info', 'ap_not_found'));
   await inv.deferReply?.();
   const trusted = await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? []);
+  // "Close": the administrator is done with an APPROVED ticket. The channel is kept after a decision (never deleted automatically), and this is the
+  // only way it goes away. Authorization is the same as for a decision, re-checked from what Discord reported for THIS click.
+  if (parsed.action === 'close') {
+    if (!inv.canManageGuild && !trusted) return reply(notice(lang, 'failure', 'ap_not_authorized'));
+    const r = await closeApprovedChannel({ db: deps.db, gateway: deps.reviewGateway ?? noChannelGateway }, { applicationId: parsed.applicationId, guildId: inv.guildId, actorId: inv.userId });
+    if (r === 'queued') { try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ } return reply(notice(lang, 'success', 'ap_channel_closing')); }
+    return reply(r === 'not_found' ? notice(lang, 'info', 'ap_not_found') : notice(lang, 'warning', 'ap_channel_not_closable'));
+  }
   const decision = parsed.action === 'approve' ? 'approved' : 'rejected';
   const r = await reviewApplication(deps.db, { applicationId: parsed.applicationId, guildId: inv.guildId, decision, reviewerId: inv.userId, canManageGuild: inv.canManageGuild, hasTrustedRole: trusted, ...(deps.now ? { now: deps.now() } : {}),      // the DATABASE clock decides "expired?" unless a test injects one
     ...(deps.embassyGateway ? { context: { game: deps.game, embassyGateway: deps.embassyGateway } } : {}) });          // embassy approvals re-check the applicant against the game right now
   if (r.ok) {
     try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
-    return reply(notice(lang, decision === 'approved' ? 'success' : 'info', decision === 'approved' ? 'ap_done_approved' : 'ap_done_rejected', decision === 'approved' ? { name: esc(r.application.playerUsername ?? r.application.playerId) } : {}));
+    return reply(notice(lang, decision === 'approved' ? 'success' : 'info', decision === 'approved' ? 'ap_done_approved' : 'ap_done_rejected',
+      decision === 'approved' ? { name: esc(r.application.playerUsername ?? r.application.playerId) } : {},
+      decision === 'approved' ? { fields: [{ label: label(lang, 'next'), value: t(lang, 'ap_channel_kept'), inline: false }] } : {}));
   }
   switch (r.code) {
     case 'NOT_AUTHORIZED': return reply(notice(lang, 'failure', 'ap_not_authorized'));

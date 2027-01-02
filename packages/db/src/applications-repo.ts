@@ -3,7 +3,7 @@ import { audit } from './audit.js';
 import type { Db, Scoped } from './db.js';
 import { dbNow } from './clock.js';
 
-export type ChannelState = 'none' | 'pending_create' | 'open' | 'pending_delete' | 'deleted' | 'failed';
+export type ChannelState = 'none' | 'pending_create' | 'open' | 'kept' | 'pending_delete' | 'deleted' | 'failed';
 export type NoticeState = 'none' | 'pending' | 'sent' | 'failed';
 export interface Application {
   id: string; guildId: string; type: ApplicationType; seq: number; status: ApplicationStatus;
@@ -163,8 +163,14 @@ export type DecideResult =
   | { ok: false; code: 'NOT_FOUND' | 'SELF_REVIEW' }
   | { ok: false; code: 'ALREADY_DECIDED'; status: ApplicationStatus; decidedBy: string | null }
   | { ok: false; code: 'EXPIRED' };
-/** Channel bookkeeping that follows ANY terminal transition: a live (or possibly live) review channel is queued for deletion. */
-const CHANNEL_AFTER_TERMINAL = `CASE WHEN channel_state IN ('open','pending_create') OR (channel_state='failed' AND review_channel_id IS NOT NULL) THEN 'pending_delete' ELSE channel_state END`;
+/**
+ * Channel bookkeeping that follows a terminal transition. An APPROVED application keeps its channel (`kept`): the decision, the granted roles and the
+ * game profile stay readable, and an administrator closes the channel by hand when they are done with it (ticket behaviour). A rejected or expired
+ * application still queues its channel for deletion, as before.
+ * `approvedExpr` is the SQL that is true for an approval in THIS statement (Postgres does not expose the new status by name inside SET).
+ */
+const channelAfterTerminal = (approvedExpr: string): string => `CASE WHEN ${approvedExpr} AND channel_state IN ('open','pending_create') THEN 'kept'
+  WHEN channel_state IN ('open','pending_create') OR (channel_state='failed' AND review_channel_id IS NOT NULL) THEN 'pending_delete' ELSE channel_state END`;
 
 /**
  * THE only way to approve or reject. One row lock decides the race: of two reviewers clicking at once exactly one wins and the other gets
@@ -186,7 +192,7 @@ export async function decideApplication(db: Db, a: { id: string; guildId: string
     if (r.applicant_discord_id === a.reviewerId) return { ok: false, code: 'SELF_REVIEW' };
     const { rows } = await t.query<Row>(
       `UPDATE applications SET status=$2, decided_at=$3, decided_by=$4, decision_reason=$5, notice_state='pending', channel_attempts=0, channel_next_attempt_at=NULL, updated_at=$3,
-         channel_state = ${CHANNEL_AFTER_TERMINAL}
+         channel_state = ${channelAfterTerminal("$2='approved'")}
        WHERE id=$1 AND guild_id=$6 RETURNING *`, [a.id, a.decision, now, a.reviewerId, clip(a.reason, APPLICATION_RULES.reasonMaxLength), a.guildId]);
     const app = map(rows[0]!);
     await event(t, app, a.decision, a.reviewerId, a.reason ? { reason: clip(a.reason, APPLICATION_RULES.reasonMaxLength) } : {});
@@ -196,7 +202,7 @@ export async function decideApplication(db: Db, a: { id: string; guildId: string
 }
 
 async function expireRowTx(t: Db, app: Application, now: Date): Promise<void> {
-  await t.query(`UPDATE applications SET status='expired', decided_at=$2, notice_state='pending', channel_attempts=0, channel_next_attempt_at=NULL, updated_at=$2, channel_state = ${CHANNEL_AFTER_TERMINAL} WHERE id=$1 AND guild_id=$3 AND status='pending'`, [app.id, now, app.guildId]);
+  await t.query(`UPDATE applications SET status='expired', decided_at=$2, notice_state='pending', channel_attempts=0, channel_next_attempt_at=NULL, updated_at=$2, channel_state = ${channelAfterTerminal('false')} WHERE id=$1 AND guild_id=$3 AND status='pending'`, [app.id, now, app.guildId]);
   await event(t, app, 'expired', null, {});
   await audit(t, { guildId: app.guildId, actor: null, action: `application.${app.type}.expired`, target: app.playerId, details: { applicationId: app.id, seq: app.seq } });
 }
@@ -216,7 +222,7 @@ export async function cancelApplication(db: Db, a: { id: string; guildId: string
   const now = await dbNow(db, a.now);
   if (!isUuid(a.id)) return false;
   return db.tx(async (t) => {
-    const { rows } = await t.query<Row>(`UPDATE applications SET status='cancelled', decided_at=$4, channel_attempts=0, channel_next_attempt_at=NULL, updated_at=$4, channel_state = ${CHANNEL_AFTER_TERMINAL}
+    const { rows } = await t.query<Row>(`UPDATE applications SET status='cancelled', decided_at=$4, channel_attempts=0, channel_next_attempt_at=NULL, updated_at=$4, channel_state = ${channelAfterTerminal('false')}
       WHERE id=$1 AND guild_id=$2 AND applicant_discord_id=$3 AND status='pending' RETURNING *`, [a.id, a.guildId, a.applicantDiscordId, now]);
     if (!rows[0]) return false;
     const app = map(rows[0]);
@@ -286,6 +292,21 @@ export async function requeueChannel(db: Db, id: string, guildId: string, actor:
     return true;
   });
 }
+/**
+ * An administrator closed the ticket of an APPROVED application: queue its channel for deletion (the reconciler makes the Discord call).
+ * Refused for anything that is not an approved application with a kept channel, so a wrong id can never remove a channel in use.
+ */
+export async function requestChannelClose(db: Db, a: { id: string; guildId: string; actor: string | null }): Promise<boolean> {
+  if (!isUuid(a.id)) return false;
+  return db.tx(async (t) => {
+    const { rows } = await t.query<Row>(`UPDATE applications SET channel_state='pending_delete', channel_attempts=0, channel_next_attempt_at=NULL, updated_at=now()
+      WHERE id=$1 AND guild_id=$2 AND status='approved' AND channel_state='kept' RETURNING *`, [a.id, a.guildId]);
+    if (!rows[0]) return false;
+    await event(t, map(rows[0]), 'channel_close_requested', a.actor);
+    return true;
+  });
+}
+
 /** The channel (or its message) was deleted by hand while the application is still open: recreate it. The row, not the channel, is the truth. */
 export async function markChannelMissing(db: Db, app: Scoped, fence: Fence): Promise<void> {
   await db.tx(async (t) => {

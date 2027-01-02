@@ -108,7 +108,8 @@ export class DiscordReviewGateway implements ReviewGateway {
       if (!ch || !inGuild(ch, guildId) || !ch.isTextBased() || !('send' in ch)) throw new GatewayError('not_found', 'review channel is not a text channel');
       const user = await this.client.users.fetch(data.applicantDiscordId).catch(() => null);
       const m = renderReviewMessage(lang, data, { discordUsername: user?.username ?? null });
-      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(m.buttons.map((b) => new ButtonBuilder().setCustomId(b.id).setLabel(b.label).setStyle(b.style === 'success' ? ButtonStyle.Success : ButtonStyle.Danger)));
+      const styleOf = { success: ButtonStyle.Success, danger: ButtonStyle.Danger, secondary: ButtonStyle.Secondary } as const;
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(m.buttons.map((b) => new ButtonBuilder().setCustomId(b.id).setLabel(b.label).setStyle(styleOf[b.style])));
       const msg = await ch.send({ embeds: [m.embed], components: [row], allowedMentions: { parse: [] } });
       return { id: msg.id };
     });

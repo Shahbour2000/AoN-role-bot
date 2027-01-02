@@ -84,8 +84,8 @@ export function canReview(c: ReviewerContext): ReviewerDecision {
 }
 
 /** Button ids. Only the application id travels in the button; type, server and applicant are always re-read from the database. */
-export type ApplicationAction = 'approve' | 'reject';
-const BUTTON_RE = /^ap:(approve|reject):([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;   // prefix and action are case-sensitive: only the uuid may vary
+export type ApplicationAction = 'approve' | 'reject' | 'close';
+const BUTTON_RE = /^ap:(approve|reject|close):([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;   // prefix and action are case-sensitive: only the uuid may vary
 export const applicationButtonId = (action: ApplicationAction, applicationId: string): string => `ap:${action}:${applicationId.toLowerCase()}`;
 export function parseApplicationButtonId(id: string): { action: ApplicationAction; applicationId: string } | null {
   const m = BUTTON_RE.exec(id);

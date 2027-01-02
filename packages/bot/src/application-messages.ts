@@ -9,7 +9,7 @@ import { esc } from './shared.js';
 export const playerProfileUrl = (playerId: string): string => `https://app.ageofnations.world/player/${encodeURIComponent(playerId)}`;
 const ts = (d: Date, style: 'F' | 'R'): string => `<t:${Math.floor(d.getTime() / 1000)}:${style}>`;
 
-export interface ReviewMessage { content: string; embed: EmbedJson; buttons: { id: string; label: string; style: 'success' | 'danger' }[] }
+export interface ReviewMessage { content: string; embed: EmbedJson; buttons: { id: string; label: string; style: 'success' | 'danger' | 'secondary' }[] }
 
 /**
  * The message an administrator decides from. Everything shown is public game data plus the applicant's Discord mention; no secret, no code, no hash.
@@ -56,7 +56,12 @@ export function renderReviewMessage(lang: Lang, d: ReviewMessageData, o: { disco
   return {
     content: '',   // nobody is pinged: reviewers already see the channel, and the applicant is mentioned inside the embed only
     embed,
-    buttons: [{ id: applicationButtonId('approve', d.applicationId), label: t(lang, 'ap_btn_approve'), style: 'success' }, { id: applicationButtonId('reject', d.applicationId), label: t(lang, 'ap_btn_reject'), style: 'danger' }],
+    // Approve / Reject decide; Close only appears once the decision exists, and removes the ticket channel (the administrator's own action).
+    buttons: [
+      { id: applicationButtonId('approve', d.applicationId), label: t(lang, 'ap_btn_approve'), style: 'success' },
+      { id: applicationButtonId('reject', d.applicationId), label: t(lang, 'ap_btn_reject'), style: 'danger' },
+      { id: applicationButtonId('close', d.applicationId), label: t(lang, 'ap_btn_close'), style: 'secondary' },
+    ],
   };
 }
 
