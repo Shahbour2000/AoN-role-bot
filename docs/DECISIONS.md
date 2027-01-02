@@ -120,6 +120,12 @@ Wording chosen and approved here as the rule requires; the reasons are the bot's
 | `rm_e_missing_permissions` | لا يملك البوت صلاحية إزالتها | The bot is not allowed to remove it |
 | `rm_e_discord_error` | خطأ من ديسكورد، ستُعاد المحاولة | Discord error, will try again |
 
+**Also recorded under this rule** (bot administrators page: nothing chosen yet):
+
+| Key | Arabic | English |
+|---|---|---|
+| `ad_pick_role` | اختر رتبة أولاً. | Choose a role first. |
+
 ## 2026-12-30: server templates are built by the administrator
 
 **Decision (owner).**

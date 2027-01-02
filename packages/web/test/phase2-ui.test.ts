@@ -133,6 +133,12 @@ describe('Bot administrators page', () => {
     expect(row.textContent).toContain('Sudan citizen'); expect(row.querySelector<HTMLElement>('.role-dot')!.style.getPropertyValue('background')).toBe('rgb(26, 188, 156)');
     click(p, row.querySelector('button.danger')); const dlg = await waitFor(() => p.$('.overlay .dialog'), 'dialog'); click(p, dlg.querySelector('button.danger')); await waitFor(() => p.$('#ad-none'), 'removed');
   });
+  it.each(['en', 'ar'] as const)('speaks about a role, not a country, and does not warn that the bot cannot manage a trusted role (%s)', async (lang) => {
+    const { c, l } = await boot(); const p = await open(c, l, `#/g/${G1}/admins`, lang); await waitFor(() => p.$('#ad-info'), 'page');
+    click(p, p.$('#ad-add')); expect(toast(p)).toContain(lang === 'en' ? 'Choose a role first.' : 'اختر رتبة أولاً.');
+    const above = roleOpt(p.$('#ad-addcard')!, '900003'); expect(dis(above)).toBe(false);
+    expect(above.textContent).not.toContain(lang === 'en' ? 'cannot manage' : 'لا يستطيع البوت');
+  });
   it('@everyone cannot even be selected; the server also refuses it if forced', async () => {
     const { c, l } = await boot(); const p = await open(c, l, `#/g/${G1}/admins`); await waitFor(() => p.$('#ad-info'), 'page'); expect(dis(roleOpt(p.$('#ad-addcard')!, G1))).toBe(true);
     const r = await c.app.inject({ method: 'POST', url: `/api/guilds/${G1}/admin-roles`, cookies: l.cookies, headers: { origin: BASE, 'x-csrf-token': l.csrf }, payload: { roleId: G1 } }); expect(r.statusCode).toBe(422);

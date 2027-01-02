@@ -1726,8 +1726,9 @@
     const listCard = el('div', { class: 'card', id: 'ad-list' }, el('h3', { text: t('ad_current') }), el('div', { class: 'proxy-list' }, rows.length ? rows : [el('p', { class: 'muted', id: 'ad-none', text: t('ad_none') })]));
     let addCard = el('div', { class: 'callout', role: 'note', id: 'ad-viewonly' }, el('p', { text: t('ad_view_only') }));
     if (d.canManage) {
-      const pick = roleSelect(roles, '', true, new Set(list.map((r) => r.roleId)), t('ad_add')); const add = el('button', { class: 'btn primary', type: 'button', id: 'ad-add', text: t('ad_add') });
-      add.addEventListener('click', async () => { if (!pick.value) { toast(t('px_pick_both'), true); return; } add.disabled = true; const x = await api('POST', `/api/guilds/${g}/admin-roles`, { roleId: pick.value }); add.disabled = false; if (x.ok) { toast(t('ad_added')); route(); } else toast(errText(x), true); });
+      // A trusted role is only looked at, never given or taken by the bot: whether the bot could manage it does not matter here.
+      const pick = roleSelect(roles.map((r) => ({ ...r, manageable: true })), '', true, new Set(list.map((r) => r.roleId)), t('ad_add')); const add = el('button', { class: 'btn primary', type: 'button', id: 'ad-add', text: t('ad_add') });
+      add.addEventListener('click', async () => { if (!pick.value) { toast(t('ad_pick_role'), true); return; } add.disabled = true; const x = await api('POST', `/api/guilds/${g}/admin-roles`, { roleId: pick.value }); add.disabled = false; if (x.ok) { toast(t('ad_added')); route(); } else toast(errText(x), true); });
       addCard = el('div', { class: 'card', id: 'ad-addcard' }, el('div', { class: 'proxy-add' }, el('div', { class: 'field' }, el('label', { text: t('ad_add') }), pick), el('span', { class: 'muted', text: t('ad_max', { n: d.max }) }), add));
     }
     return [!rl.ok ? el('div', { class: 'notice', text: errText(rl) }) : null, intro, listCard, addCard];

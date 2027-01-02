@@ -1,5 +1,11 @@
 # Changelog
 
+## Bot administrators page: the right words
+No migration. One new text in Arabic and English (recorded in `docs/DECISIONS.md`).
+**Fixed**
+- Pressing Add with no role chosen asked to choose a country.
+- A role above the bot's own was marked "the bot cannot manage it". The bot never gives or takes a trusted role, so the mark is gone here.
+
 ## Role fields line up
 No migration, no new text.
 **Fixed**
