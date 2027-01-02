@@ -9,6 +9,8 @@ import { noChannelGateway, recordVerificationEvent, removeUnverifiedRole, reques
 import type { VerificationEventPayload } from '@aon/db';
 import type { BotDeps, Reply } from './handlers.js';
 import { t, type Lang } from './messages.js';
+import { cardReply, label, notice, noticeText } from './cards.js';
+import { playerProfileUrl } from './application-messages.js';
 import { describeSync, esc, gameFailure, removeGrantedRoles, syncDeps } from './shared.js';
 import { buildUserSyncEmbed } from './sync-embed.js';
 
@@ -68,7 +70,12 @@ async function logEvent(c: VerifyCtx, e: Parameters<typeof recordVerificationEve
 /** Reply = the message text + (when a sync result exists) the shared sync card; the full original text is the plain fallback. */
 const withCard = (c: VerifyCtx, lang: Lang, key: 'vt_ok' | 'vt_already_linked', params: Record<string, string | number>, o: Outcome): Reply => {
   const full = t(lang, key, { ...params, sync: o.text });
-  return o.sync ? { content: t(lang, key, { ...params, sync: '' }).trimEnd(), embed: buildUserSyncEmbed(lang, o.sync, nowOf(c.deps)), fallback: full } : { content: full };
+  const fields = [
+    { label: label(lang, 'player'), value: `**${String(params['name'] ?? '')}**` },
+    { label: label(lang, 'profile'), value: `[${t(lang, 'ap_open_profile')}](${playerProfileUrl(String(params['id'] ?? ''))})` },
+    { label: label(lang, 'roles'), value: o.text || '—', inline: false },
+  ];
+  return { ...notice(lang, 'success', key, { ...params, sync: '' }, { fields }), fallback: full };
 };
 
 /** Opens a ticket (`/verify`, the panel button, or `/link`). A member who is already verified just gets this server's roles. */
@@ -77,19 +84,21 @@ export async function openTicket(c: VerifyCtx, username: string | undefined): Pr
   const global = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId);      // another server's unproven assertion is not an identity here
   if (global) {
     const ens = await ensureGuildLink(c.deps.db, { guildId: c.guildId, discordUserId: c.userId, explicit: true });   // explicit use of the bot in this server: no second verification
-    if (ens.status === 'approval_required') return requestApproval(c, lang, global);                  // this server asks an administrator first: identity stays global, citizenship waits
-    if (ens.status === 'held_by_suspended') return { content: t(lang, 'vt_old_link_here') };
+    if (ens.status === 'approval_required') return requestApproval(c, lang, global, 'ap_sent', {      // this server asks an administrator first: identity stays global, citizenship waits
+      onCreated: (a) => logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: global.playerId, playerUsername: global.username, payload: { approvalPending: true, requestSeq: a.seq, method: global.method } }),
+    });
+    if (ens.status === 'held_by_suspended') return notice(lang, 'warning', 'vt_old_link_here');
     const sn = await syncNote(c, lang); await afterVerified(c, sn);                                     // an existing global link activated in THIS server uses this server's setting
     // Logged only when this server's link was actually created now (repeated /verify by an already activated member is not an event).
     if (ens.status === 'created') await logEvent(c, { guildId: c.guildId, kind: 'activated', discordUserId: c.userId, playerId: global.playerId, playerUsername: global.username, payload: { ...payloadOf(sn), ...(global.verifiedInGuild === null ? {} : { originThisServer: global.verifiedInGuild === c.guildId }) } });
     return withCard(c, lang, 'vt_already_linked', { name: esc(global.username ?? global.playerId), id: global.playerId }, sn);
   }
   const open = await getPendingAttemptForUser(c.deps.db, c.guildId, c.userId, now);
-  if (open && !username) return { content: t(lang, 'vt_existing', { name: esc(open.playerUsername ?? open.playerId) }), buttons: ticketButtons(lang, open.id) };
-  if (!username?.trim()) return { content: t(lang, 'vt_failed_generic') };
+  if (open && !username) return { ...notice(lang, 'info', 'vt_existing', { name: esc(open.playerUsername ?? open.playerId) }), buttons: ticketButtons(lang, open.id) };
+  if (!username?.trim()) return notice(lang, 'failure', 'vt_failed_generic');
   const res = await c.deps.game.playerByName(username);
   const fail = gameFailure(lang, res);
-  if (fail || res.status !== 'ok') return { content: fail ?? t(lang, 'api_down') };
+  if (fail || res.status !== 'ok') return noticeText(lang, 'failure', fail ?? t(lang, 'api_down'));
   return create(c, lang, res.data.id, res.data.username);
 }
 
@@ -97,12 +106,18 @@ async function create(c: VerifyCtx, lang: Lang, playerId: string, username: stri
   const r = await createAttempt(c.deps.db, { guildId: c.guildId, discordUserId: c.userId, playerId, username, replace, now: nowOf(c.deps) });
   if (!r.ok) {
     if (r.code === 'ALREADY_LINKED_SELF') return openTicket(c, undefined);
-    if (r.code === 'USER_LINKED_OTHER') { const g = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId); return { content: t(lang, 'vt_user_linked_other', { name: esc(g?.username ?? g?.playerId ?? '?') }) }; }
+    if (r.code === 'USER_LINKED_OTHER') { const g = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId); return notice(lang, 'warning', 'vt_user_linked_other', { name: esc(g?.username ?? g?.playerId ?? '?') }); }
     // The other account is never named.
-    if (r.code === 'PLAYER_LINKED_OTHER') return { content: t(lang, 'vt_replace_ask', { name: esc(username ?? playerId) }), buttons: [{ id: `vr:${playerId}:${(username ?? '').slice(0, 60)}`, label: t(lang, 'vt_replace_btn'), primary: true }] };
-    return { content: t(lang, 'vt_rate_limited') };
+    if (r.code === 'PLAYER_LINKED_OTHER') return { ...notice(lang, 'warning', 'vt_replace_ask', { name: esc(username ?? playerId) }), buttons: [{ id: `vr:${playerId}:${(username ?? '').slice(0, 60)}`, label: t(lang, 'vt_replace_btn'), primary: true }] };
+    return notice(lang, 'warning', 'vt_rate_limited');
   }
-  return { content: t(lang, 'vt_instructions', { name: esc(username ?? playerId), id: playerId, code: r.code, exp: `<t:${Math.floor(r.expiresAt.getTime() / 1000)}:R>` }), buttons: ticketButtons(lang, r.attemptId) };
+  const exp = `<t:${Math.floor(r.expiresAt.getTime() / 1000)}:R>`;
+  return { ...cardReply(lang, { tone: 'info', title: t(lang, 'card_title_ticket'), body: t(lang, 'vt_instructions', { name: esc(username ?? playerId), id: playerId, code: r.code, exp }),
+    fields: [
+      { label: label(lang, 'account'), value: `**${esc(username ?? playerId)}**\n\`${playerId}\`` },
+      { label: label(lang, 'profile'), value: `[${t(lang, 'ap_open_profile')}](${playerProfileUrl(playerId)})` },
+      { label: label(lang, 'expires'), value: exp },
+    ] }), buttons: ticketButtons(lang, r.attemptId) };
 }
 
 /** The "replace it" button: same verification, with the member's consent to move the proof recorded on the attempt. */
@@ -116,43 +131,46 @@ export async function checkTicket(c: VerifyCtx, attemptId: string): Promise<Repl
   const lang = await langOf(c); const now = nowOf(c.deps);
   const gate = await beginCheck(c.deps.db, { attemptId, discordUserId: c.userId, guildId: c.guildId, now });
   if (!gate.ok) {
-    if (gate.code === 'TOO_SOON') return { content: t(lang, 'vt_too_soon', { s: Math.ceil((gate.retryAfterMs ?? 0) / 1000) }), buttons: ticketButtons(lang, attemptId) };
+    if (gate.code === 'TOO_SOON') return { ...notice(lang, 'warning', 'vt_too_soon', { s: Math.ceil((gate.retryAfterMs ?? 0) / 1000) }), buttons: ticketButtons(lang, attemptId) };
     if (gate.code === 'LOCKED') { const at = await getAttempt(c.deps.db, c.guildId, attemptId); if (at) await logEvent(c, { guildId: c.guildId, kind: 'locked', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { checks: at.checkCount } }); }
-    return { content: t(lang, gate.code === 'EXPIRED' ? 'vt_expired' : gate.code === 'LOCKED' ? 'vt_locked' : 'vt_gone') };
+    return notice(lang, gate.code === 'EXPIRED' || gate.code === 'LOCKED' ? 'warning' : 'info', gate.code === 'EXPIRED' ? 'vt_expired' : gate.code === 'LOCKED' ? 'vt_locked' : 'vt_gone');
   }
   const at = gate.attempt;
   const res = await c.deps.game.playerCompanies(at.playerId);
   if (res.status !== 'ok') {
-    if (res.status === 'not_found') { await endCheck(c.deps.db, at, 'player_missing'); return { content: t(lang, 'vt_player_missing'), buttons: ticketButtons(lang, at.id) }; }
+    if (res.status === 'not_found') { await endCheck(c.deps.db, at, 'player_missing'); return { ...notice(lang, 'failure', 'vt_player_missing'), buttons: ticketButtons(lang, at.id) }; }
     if (res.status === 'incomplete') {
       await endCheck(c.deps.db, at, 'incomplete_data');
       await audit(c.deps.db, { guildId: c.guildId, actor: c.userId, action: 'verification.api_incomplete', target: at.playerId, details: { attemptId: at.id, missing: res.missing.slice(0, 5) } });   // visible in the dashboard audit: tells an operator the response shape is not what the bot expects
-      return { content: t(lang, 'vt_incomplete'), buttons: ticketButtons(lang, at.id) };
+      return { ...notice(lang, 'warning', 'vt_incomplete'), buttons: ticketButtons(lang, at.id) };
     }
     await endCheck(c.deps.db, at, 'api_down');
-    return { content: t(lang, 'vt_api_down'), buttons: ticketButtons(lang, at.id) };
+    return { ...notice(lang, 'warning', 'vt_api_down'), buttons: ticketButtons(lang, at.id) };
   }
   const match = findCodeInCompanies(at.id, at.codeHash, res.data.companies);
   if (!match.found) {
     await endCheck(c.deps.db, at, 'code_not_found');
-    return { content: t(lang, 'vt_not_found', { left: Math.max(0, VERIFICATION.maxChecks - at.checkCount) }), buttons: ticketButtons(lang, at.id) };
+    return { ...notice(lang, 'warning', 'vt_not_found', { left: Math.max(0, VERIFICATION.maxChecks - at.checkCount) }), buttons: ticketButtons(lang, at.id) };
   }
   const done = await completeVerification(c.deps.db, { attemptId: at.id, discordUserId: c.userId, guildId: c.guildId, companyId: match.companyId, now: nowOf(c.deps) });
   if (!done.ok) {
-    if (done.code === 'PLAYER_LINKED_OTHER') return { content: t(lang, 'vt_player_taken') };
-    if (done.code === 'USER_LINKED_OTHER') { const g = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId); return { content: t(lang, 'vt_user_linked_other', { name: esc(g?.username ?? g?.playerId ?? '?') }) }; }
-    return { content: t(lang, done.code === 'EXPIRED' ? 'vt_expired' : 'vt_gone') };
+    if (done.code === 'PLAYER_LINKED_OTHER') return notice(lang, 'failure', 'vt_player_taken');
+    if (done.code === 'USER_LINKED_OTHER') { const g = await getUsableGlobalLinkForUser(c.deps.db, c.guildId, c.userId); return notice(lang, 'warning', 'vt_user_linked_other', { name: esc(g?.username ?? g?.playerId ?? '?') }); }
+    return notice(lang, done.code === 'EXPIRED' ? 'warning' : 'info', done.code === 'EXPIRED' ? 'vt_expired' : 'vt_gone');
   }
   if (done.displaced) for (const g of done.displaced.guilds) await removeGrantedRoles(c.deps, g.guildId, g.discordUserId ?? done.displaced.discordUserId, g.managedRoleIds);   // the unproven claimant loses what that claim granted
   if (done.replacedOwn) for (const g of done.replacedOwn.guilds) await removeGrantedRoles(c.deps, g.guildId, done.replacedOwn.discordUserId, g.managedRoleIds);
   if (done.held) {
     await logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf({ text: '', ok: false, sync: null, unverified: null }) } });
-    return { content: t(lang, 'vt_old_link_here') };
+    return notice(lang, 'warning', 'vt_old_link_here');
   }
   if (done.approvalRequired) {
     // The proof is recorded (global identity); THIS server's citizenship waits for an administrator. No server link, no roles, no Unverified-role removal yet.
-    await logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf({ text: '', ok: false, sync: null, unverified: null }), displacedLegacy: !!done.displaced && !isProof(done.displaced.method) } });
-    return requestApproval(c, lang, { playerId: at.playerId, username: at.playerUsername, method: 'company_verified' }, 'vt_ok_pending');
+    // ONE log entry says exactly that: linked, waiting for approval, with the request number an administrator will see in the review channel.
+    return requestApproval(c, lang, { playerId: at.playerId, username: at.playerUsername, method: 'company_verified' }, 'vt_ok_pending', {
+      onCreated: (a) => logEvent(c, { guildId: c.guildId, kind: 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id,
+        payload: { approvalPending: true, requestSeq: a.seq, method: 'company_verified', displacedLegacy: !!done.displaced && !isProof(done.displaced.method) } }),
+    });
   }
   const sn = await syncNote(c, lang); await afterVerified(c, sn);
   await logEvent(c, { guildId: c.guildId, kind: done.alreadyLinked ? 'activated' : 'verified', discordUserId: c.userId, playerId: at.playerId, playerUsername: at.playerUsername, attemptId: at.id, payload: { ...payloadOf(sn), ...(done.alreadyLinked ? {} : { displacedLegacy: !!done.displaced && !isProof(done.displaced.method) }) } });
@@ -163,25 +181,26 @@ export async function checkTicket(c: VerifyCtx, attemptId: string): Promise<Repl
 export async function newCode(c: VerifyCtx, attemptId: string): Promise<Reply> {
   const lang = await langOf(c);
   const old = await getAttempt(c.deps.db, c.guildId, attemptId);
-  if (!old || old.discordUserId !== c.userId) return { content: t(lang, 'vt_gone') };
+  if (!old || old.discordUserId !== c.userId) return notice(lang, 'info', 'vt_gone');
   return create(c, lang, old.playerId, old.playerUsername);
 }
 export async function closeTicket(c: VerifyCtx, attemptId: string): Promise<Reply> {
   const lang = await langOf(c);
-  return { content: t(lang, (await cancelAttempt(c.deps.db, { attemptId, discordUserId: c.userId, guildId: c.guildId, now: nowOf(c.deps) })) ? 'vt_closed' : 'vt_gone') };
+  return notice(lang, 'info', (await cancelAttempt(c.deps.db, { attemptId, discordUserId: c.userId, guildId: c.guildId, now: nowOf(c.deps) })) ? 'vt_closed' : 'vt_gone');
 }
 
 /** Opens (or finds) this member's citizenship application and answers in the member's language. Never throws a raw error at the member. */
-async function requestApproval(c: VerifyCtx, lang: Lang, who: { playerId: string; username: string | null; method: string }, sentKey: 'ap_sent' | 'vt_ok_pending' = 'ap_sent'): Promise<Reply> {
+async function requestApproval(c: VerifyCtx, lang: Lang, who: { playerId: string; username: string | null; method: string }, sentKey: 'ap_sent' | 'vt_ok_pending' = 'ap_sent', o: { onCreated?: (a: { seq: number }) => Promise<void> } = {}): Promise<Reply> {
   const r = await requestCitizenship({ db: c.deps.db, gateway: c.deps.reviewGateway ?? noChannelGateway, now: () => nowOf(c.deps) },
     { guildId: c.guildId, discordUserId: c.userId, playerId: who.playerId, playerUsername: who.username, method: who.method });
   if (r.status === 'created') {
     try { c.deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
+    try { await o.onCreated?.(r.application); } catch (e) { c.deps.log?.(`verification log (waiting for approval) not recorded: ${(e as Error).message}`); }
     const days = Math.max(1, Math.ceil((r.application.expiresAt.getTime() - nowOf(c.deps).getTime()) / 86_400_000));
-    return { content: t(lang, sentKey, { n: r.application.seq, days, name: esc(who.username ?? who.playerId) }) };
+    return notice(lang, 'success', sentKey, { n: r.application.seq, days, name: esc(who.username ?? who.playerId) });
   }
-  if (r.status === 'duplicate') return { content: t(lang, 'ap_waiting', { n: r.application.seq }) };
-  return { content: t(lang, 'vt_failed_generic') };
+  if (r.status === 'duplicate') return notice(lang, 'info', 'ap_waiting', { n: r.application.seq });
+  return notice(lang, 'failure', 'vt_failed_generic');
 }
 
 /** For `/link-status`, `/sync me`, `/profile`: the sentence that explains why a member without a link here is not a citizen yet (null = no open request). */
@@ -205,6 +224,6 @@ export async function finishCitizenship(c: VerifyCtx, a: { playerId: string; use
   const sn = await syncNote(c, lang);
   if (!sn.sync) return { ok: false, error: 'sync_unavailable' };
   await afterVerified(c, sn);
-  if (ens.status === 'created') await logEvent(c, { guildId: c.guildId, kind: 'activated', discordUserId: c.userId, playerId: global.playerId, playerUsername: global.username, payload: { ...payloadOf(sn), ...(global.verifiedInGuild === null ? {} : { originThisServer: global.verifiedInGuild === c.guildId }) } });
+  if (ens.status === 'created') await logEvent(c, { guildId: c.guildId, kind: 'activated', discordUserId: c.userId, playerId: global.playerId, playerUsername: global.username, payload: { ...payloadOf(sn), approvalApproved: true, ...(global.verifiedInGuild === null ? {} : { originThisServer: global.verifiedInGuild === c.guildId }) } });
   return sn.ok ? { ok: true } : { ok: false, error: 'roles_blocked' };       // blocked roles are an administrator's job to fix; retried a few times, never silently "done"
 }

@@ -28,7 +28,7 @@ describe('role change log', () => {
 
   it('the switch stops sending, never recording, and turning it on does not send old rows', async () => {
     const db = await world(); const sent: string[] = [];
-    const flush = () => deliverRoleLog(db, async (_g, _c, text) => { sent.push(text); }, () => undefined);
+    const flush = () => deliverRoleLog(db, async (_g, _c, body) => { sent.push(body.embed?.title ?? body.content); }, () => undefined);
     await recordRoleEntry(db, 'A', entry('1', ADMIN, null), BOT, names);
     await setRoleLogSettings(db, 'A', { enabled: true, channelId: '700000' }, ADMIN);
     await flush(); expect(sent).toEqual([]);
@@ -55,7 +55,7 @@ describe('catch-up after downtime', () => {
     expect(Date.now() - rows[0]!.createdAt.getTime()).toBeGreaterThan(3_500_000);
     expect((await roleLogWatermarks(db)).get('A')).toBe(fresh);
     const sent: string[] = [];
-    await deliverRoleLog(db, async (_g, _c, text) => { sent.push(text); }, () => undefined);
+    await deliverRoleLog(db, async (_g, _c, body) => { sent.push(body.embed?.title ?? body.content); }, () => undefined);
     expect(sent).toEqual([]);
   });
 });

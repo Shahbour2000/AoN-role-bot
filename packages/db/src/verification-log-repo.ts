@@ -25,6 +25,12 @@ export interface VerificationEventPayload {
   unverified?: { status: 'disabled' | 'absent' | 'removed' | 'skipped' | 'failed'; roleId?: string; reason?: string };
   checks?: number;                                // locked: how many checks were used
   method?: string;
+  /** First of the two entries for a server that approves new citizens: the member is linked, THIS server waits for an administrator. */
+  approvalPending?: boolean;
+  /** Second entry, written when an administrator approved and the roles were granted. */
+  approvalApproved?: boolean;
+  /** The citizenship request number the administrators decide on (with approvalPending). */
+  requestSeq?: number;
   /** Names as they were at the time: a role renamed or deleted later keeps its name in the log. */
   roleNames?: Record<string, string>;
   nationality?: { kind: 'citizen' | 'proxy_citizen'; countryId: string | null };

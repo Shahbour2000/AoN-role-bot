@@ -1,5 +1,9 @@
 import { actorFromReason } from '@aon/core';
 import { claimRoleDeliveries, getGuildConfig, markRoleDelivered, pruneRoleChanges, recordRoleChange, type Db, type RoleChangeRow } from '@aon/db';
+import { buildCard } from './cards.js';
+import { esc } from './shared.js';
+import { t, type Lang } from './messages.js';
+import type { EmbedJson } from './profile-card.js';
 
 /** The parts of a Discord "member role update" audit log entry that the log needs. */
 export interface RoleEntry { id: string; targetId: string | null; executorId: string | null; reason: string | null; changes: readonly { key: string; new?: unknown }[] }
@@ -47,11 +51,30 @@ export function roleLine(r: RoleChangeRow, lang: 'ar' | 'en'): string {
 }
 
 /** `send` must refuse a channel that is not in `guildId`. */
-export type SendLine = (guildId: string, channelId: string, text: string) => Promise<void>;
+export type SendLine = (guildId: string, channelId: string, body: { content: string; embed?: EmbedJson }) => Promise<void>;
+
+/**
+ * One role change as a card: who, which role, in or out, and by whom. `roleLine` below stays the plain-text fallback (and the wording the
+ * tests and the audit trail already use), so nothing about the record changes when the presentation does.
+ */
+export function roleLogCard(r: RoleChangeRow, lang: Lang): { content: string; embed: EmbedJson } {
+  const who = esc(r.userName ?? r.userId);
+  const role = r.roleName ?? r.roleId;
+  const by = r.actorId ? esc(r.actorName ?? r.actorId) : t(lang, 'rl_system');
+  const embed = buildCard(lang, {
+    tone: r.added ? 'success' : 'neutral', title: t(lang, r.added ? 'rl_title_added' : 'rl_title_removed'),
+    fields: [
+      { label: t(lang, 'rl_f_member'), value: `**${who}**\n\`${r.userId}\``, inline: false },
+      { label: t(lang, 'rl_f_role'), value: `**${esc(role)}**` },
+      { label: t(lang, 'rl_f_actor'), value: by },
+    ],
+  });
+  return { content: '', embed };
+}
 export async function deliverRoleLog(db: Db, send: SendLine, log: (m: string) => void): Promise<void> {
   for (const r of await claimRoleDeliveries(db)) {
     try {
-      await send(r.guildId, r.channelId!, roleLine(r, (await getGuildConfig(db, r.guildId))?.language === 'ar' ? 'ar' : 'en'));
+      await send(r.guildId, r.channelId!, roleLogCard(r, (await getGuildConfig(db, r.guildId))?.language === 'ar' ? 'ar' : 'en'));
       await markRoleDelivered(db, r.guildId, r.id);
     } catch (e) { log(`role log delivery failed: ${e instanceof Error ? e.message : 'unknown'}`); }
   }

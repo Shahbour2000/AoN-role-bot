@@ -6,6 +6,8 @@ import { getProfileCardSettings, getProfileMessage,
   getPendingAttemptForUser, audit, type Db, hasAdminRole } from '@aon/db';
 import { publishVerificationPanel, syncGuild, syncOneUser, type DiscordGateway, type PanelPublisher, type GameData, type GuildSyncDeps, type UserSyncResult } from '@aon/sync';
 import { t, type Lang, type MsgKey } from './messages.js';
+import { helpCard, label, notice, noticeText, cardReply } from './cards.js';
+import { playerProfileUrl } from './application-messages.js';
 import { buildProfileEmbed, type EmbedJson } from './profile-card.js';
 import { confirmReplace, awaitingApprovalNote, checkTicket, closeTicket, newCode, openTicket } from './verification.js';
 import { handleApplicationButton } from './applications.js';
@@ -121,18 +123,18 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
   const nowMs = (deps.now ?? (() => new Date()))().getTime();
   sweep(nowMs);
   const name = inv.group ?? inv.sub;
-  if (name === 'help') { const lang = inv.guildId ? (await getGuildConfig(deps.db, inv.guildId))?.language ?? 'en' : 'en'; return inv.reply({ content: t(lang, 'help') }); }
-  if (!inv.guildId) return inv.reply({ content: t('en', 'guild_only') });
+  if (name === 'help') { const lang = inv.guildId ? (await getGuildConfig(deps.db, inv.guildId))?.language ?? 'en' : 'en'; return inv.reply(helpCard(lang)); }
+  if (!inv.guildId) return inv.reply(notice('en', 'failure', 'guild_only'));
 
   await onGuildInstalled(deps.db, inv.guildId, inv.guildName);
   const cfg = (await getGuildConfig(deps.db, inv.guildId))!;
   const lang = cfg.language;
   // Manage Server / Administrator (as computed by Discord for this interaction) OR a trusted bot-administrator role of this server. Enforced server-side, per call.
-  const needAdmin = async () => { if (inv.canManageGuild || (!!inv.guildId && (await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? [])))) return true; await inv.reply({ content: t(lang, 'not_admin') }); return false; };
+  const needAdmin = async () => { if (inv.canManageGuild || (!!inv.guildId && (await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? [])))) return true; await inv.reply(notice(lang, 'failure', 'not_admin')); return false; };
 
   switch (`${inv.group}/${inv.sub}`) {
     case 'link/link': case 'verify/verify': {   // `/link` is now an alias: it starts verification (a name-only claim is no longer accepted)
-      if (onCooldown(deps, inv.userId, 'verify')) return inv.reply({ content: t(lang, 'cooldown') });
+      if (onCooldown(deps, inv.userId, 'verify')) return inv.reply(notice(lang, 'warning', 'cooldown'));
       await inv.defer();
       return inv.reply(await openTicket({ deps, guildId: inv.guildId, userId: inv.userId, ...(inv.discordNames ? { discordNames: inv.discordNames } : {}) }, inv.str('username')));
     }
@@ -141,31 +143,39 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       await inv.defer();
       const r = await publishVerificationPanel({ db: deps.db, publisher: deps.panelPublisher, ...(deps.now ? { now: deps.now } : {}), ...(deps.log ? { log: deps.log } : {}) }, { guildId: inv.guildId, actorId: inv.userId, source: 'command' });
       const ch = cfg.verificationChannelId ?? '';
-      if (r.ok) return inv.reply({ content: t(lang, r.action === 'edited' ? 'vt_panel_updated' : 'vt_panel_posted', { ch: r.channelId }) });
-      if (r.code === 'no_channel') return inv.reply({ content: t(lang, 'vt_no_channel') });
-      if (r.code === 'busy') return inv.reply({ content: t(lang, 'vt_panel_busy') });
-      if (r.code === 'missing_permissions' && r.missing?.length) return inv.reply({ content: t(lang, 'vt_panel_perms', { ch, perms: r.missing.join(', ') }) });
-      return inv.reply({ content: t(lang, 'vt_panel_failed', { ch }) });
+      if (r.ok) return inv.reply(notice(lang, 'success', r.action === 'edited' ? 'vt_panel_updated' : 'vt_panel_posted', { ch: r.channelId }));
+      if (r.code === 'no_channel') return inv.reply(notice(lang, 'failure', 'vt_no_channel'));
+      if (r.code === 'busy') return inv.reply(notice(lang, 'warning', 'vt_panel_busy'));
+      if (r.code === 'missing_permissions' && r.missing?.length) return inv.reply(notice(lang, 'failure', 'vt_panel_perms', { ch, perms: r.missing.join(', ') }));
+      return inv.reply(notice(lang, 'failure', 'vt_panel_failed', { ch }));
     }
     case 'unlink/unlink': {
       const mine = await findLinkForUser(deps.db, inv.guildId, inv.userId);
       const gl = await getGlobalLinkForUser(deps.db, inv.userId);
-      if (!mine && !gl) return inv.reply({ content: t(lang, 'unlink_self_none') });
+      if (!mine && !gl) return inv.reply(notice(lang, 'info', 'unlink_self_none'));
       const tk = token(); const nm = gl?.username ?? gl?.playerId ?? mine!.username ?? mine!.playerId;
       putPending(tk, { kind: 'unlink', guildId: inv.guildId, userId: inv.userId, name: nm, expires: nowMs + TTL_MS }, nowMs);
-      return inv.reply({ content: t(lang, 'unlink_confirm', { name: esc(nm) }) + (gl ? `\n${t(lang, 'unlink_global_hint')}` : ''), buttons: [{ id: `ul:${tk}`, label: t(lang, 'link_confirm_btn'), primary: true }, { id: `lx:${tk}`, label: t(lang, 'link_cancel_btn') }] });
+      return inv.reply({ ...notice(lang, 'warning', 'unlink_confirm', { name: esc(nm) }, { fields: [
+        { label: label(lang, 'account'), value: `<@${inv.userId}>` },
+        { label: label(lang, 'player'), value: `**${esc(nm)}**` },
+        ...(gl ? [{ label: label(lang, 'next'), value: t(lang, 'unlink_global_hint'), inline: false }] : []),
+      ] }), buttons: [{ id: `ul:${tk}`, label: t(lang, 'link_confirm_btn'), primary: true }, { id: `lx:${tk}`, label: t(lang, 'link_cancel_btn') }] });
     }
     case 'profile/profile': {
       const target = inv.user('user') ?? inv.userId; const mine = target === inv.userId;
       if (mine) await ensureGuildLink(deps.db, { guildId: inv.guildId, discordUserId: inv.userId });
       const link = await findLinkForUser(deps.db, inv.guildId, target);
-      if (!link) return inv.reply({ content: mine ? (await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang)) ?? t(lang, 'profile_not_linked') : t(lang, 'profile_other_not_linked', { user: target }) });
-      if (link.status === 'pending') return inv.reply({ content: t(lang, 'profile_pending') });
-      if (onCooldown(deps, inv.userId, 'profile')) return inv.reply({ content: t(lang, 'cooldown') });
+      if (!link) {
+        if (!mine) return inv.reply(notice(lang, 'info', 'profile_other_not_linked', { user: target }));
+        const note = await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang);
+        return inv.reply(note ? noticeText(lang, 'info', note) : notice(lang, 'info', 'profile_not_linked'));
+      }
+      if (link.status === 'pending') return inv.reply(notice(lang, 'info', 'profile_pending'));
+      if (onCooldown(deps, inv.userId, 'profile')) return inv.reply(notice(lang, 'warning', 'cooldown'));
       await inv.defer({ public: inv.bool('private') !== true });
       const card = await deps.game.playerCard(link.playerId);
-      if (card.profile.status === 'not_found') return inv.reply({ content: t(lang, 'profile_player_missing') });   // the link is kept
-      if (card.profile.status !== 'ok') return inv.reply({ content: t(lang, 'api_down') });
+      if (card.profile.status === 'not_found') return inv.reply(notice(lang, 'warning', 'profile_player_missing'));   // the link is kept
+      if (card.profile.status !== 'ok') return inv.reply(notice(lang, 'failure', 'api_down'));
       const ranksEnabled = cfg.modules.ranks;
       const countryName = card.profile.data.countryId && deps.game.countryName ? await deps.game.countryName(card.profile.data.countryId).catch(() => null) : null;
       const embed = buildProfileEmbed({ lang, countryName, profile: card.profile.data, stats: card.stats.status === 'ok' ? card.stats.data : null, ladder: ranksEnabled ? await getLadder(deps.db, inv.guildId) : [], ranksEnabled, mediaBaseUrl: deps.mediaBaseUrl ?? 'https://app.ageofnations.world', now: (deps.now ?? (() => new Date()))(),
@@ -175,39 +185,52 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
     case 'link-status/link-status': {
       await ensureGuildLink(deps.db, { guildId: inv.guildId, discordUserId: inv.userId });
       const l = await findLinkForUser(deps.db, inv.guildId, inv.userId);
-      if (!l) return inv.reply({ content: (await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang)) ?? t(lang, 'status_none') });
-      const nm = esc(l.username ?? l.playerId);
-      return inv.reply({ content: l.status === 'pending' ? t(lang, 'status_pending', { name: nm, id: l.playerId }) : t(lang, 'status_linked', { name: nm, id: l.playerId, sync: l.lastSyncedAt ? `<t:${Math.floor(l.lastSyncedAt.getTime() / 1000)}:R>` : t(lang, 'never') }) });
+      if (!l) {
+        const note = await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang);
+        return inv.reply(note ? noticeText(lang, 'info', note) : notice(lang, 'info', 'status_none'));
+      }
+      const nm = esc(l.username ?? l.playerId); const pending = l.status === 'pending';
+      const fields = [
+        { label: label(lang, 'account'), value: `<@${inv.userId}>` },
+        { label: label(lang, 'player'), value: `**${nm}**\n\`${l.playerId}\`` },
+        { label: label(lang, 'status'), value: pending ? t(lang, 'card_st_pending') : t(lang, 'card_st_linked') },
+        { label: label(lang, 'profile'), value: `[${t(lang, 'ap_open_profile')}](${playerProfileUrl(l.playerId)})` },
+        ...(pending ? [] : [{ label: label(lang, 'last_sync'), value: l.lastSyncedAt ? `<t:${Math.floor(l.lastSyncedAt.getTime() / 1000)}:R>` : t(lang, 'never') }]),
+      ];
+      return inv.reply(cardReply(lang, { tone: pending ? 'warning' : 'success', title: t(lang, 'card_title_link'), fields }));
     }
     case 'sync/me': {
       await ensureGuildLink(deps.db, { guildId: inv.guildId, discordUserId: inv.userId });
       const l = await findLinkForUser(deps.db, inv.guildId, inv.userId);
-      if (!l) return inv.reply({ content: (await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang)) ?? t(lang, 'sync_need_link') });
-      if (l.status === 'pending') return inv.reply({ content: t(lang, 'sync_need_approval') });
-      if (onCooldown(deps, inv.userId, 'sync')) return inv.reply({ content: t(lang, 'cooldown') });
+      if (!l) {
+        const note = await awaitingApprovalNote({ deps, guildId: inv.guildId, userId: inv.userId }, lang);
+        return inv.reply(note ? noticeText(lang, 'info', note) : notice(lang, 'info', 'sync_need_link'));
+      }
+      if (l.status === 'pending') return inv.reply(notice(lang, 'info', 'sync_need_approval'));
+      if (onCooldown(deps, inv.userId, 'sync')) return inv.reply(notice(lang, 'warning', 'cooldown'));
       await inv.defer();
       const r = await syncOneUser(syncDeps(deps), inv.guildId, inv.userId);
-      if ('error' in r) return inv.reply({ content: r.error === 'BUSY' ? t(lang, 'busy') : t(lang, 'sync_need_link') });
+      if ('error' in r) return inv.reply(notice(lang, r.error === 'BUSY' ? 'warning' : 'info', r.error === 'BUSY' ? 'busy' : 'sync_need_link'));
       return inv.reply({ content: '', embed: buildUserSyncEmbed(lang, r, nowOf(deps)), fallback: describeSync(lang, r) });   // embed card; the original sentence is the fallback
     }
     case 'sync/all': {
       if (!(await needAdmin())) return;
       await inv.defer();
-      await inv.reply({ content: t(lang, 'syncall_started') });
+      await inv.reply(notice(lang, 'info', 'syncall_started'));
       const res = await syncGuild(syncDeps(deps), { guildId: inv.guildId, kind: 'all', requestedBy: inv.userId });
-      if (!res.ok) return inv.reply({ content: res.code === 'ALREADY_RUNNING' ? t(lang, 'syncall_running') : t(lang, 'syncall_notconfigured') });
+      if (!res.ok) return inv.reply(notice(lang, res.code === 'ALREADY_RUNNING' ? 'warning' : 'failure', res.code === 'ALREADY_RUNNING' ? 'syncall_running' : 'syncall_notconfigured'));
       const view: GuildSyncView = { status: res.status, counts: res.counts, details: res.details, ...(res.error ? { error: res.error } : {}) };
       const card: Reply = { content: '', embed: buildGuildSyncEmbed(lang, view, nowOf(deps)), fallback: guildSyncFallbackText(lang, view) };
       // A whole-server sync can run longer than the 15 minutes a Discord interaction token lives (two game-API calls per linked member at the shared
       // rate limit). The summary is therefore posted as its own channel message, which never expires, and the deferred reply only says where it went.
       // A short run on a channel the bot can post in behaves the same; if the channel refuses, the reply is edited with the card as before.
-      try { await inv.announce(card); return inv.reply({ content: t(lang, 'syncall_result_in_channel') }); }
+      try { await inv.announce(card); return inv.reply(notice(lang, 'info', 'syncall_result_in_channel')); }
       catch { return inv.reply(card); }
     }
     case 'force/link': {
       if (!(await needAdmin())) return;
       const target = inv.user('user');
-      if (!target) return inv.reply({ content: t(lang, 'status_none') });
+      if (!target) return inv.reply(notice(lang, 'info', 'status_none'));
       await inv.defer();
       const res = await deps.game.playerByName(inv.str('player') ?? '');
       const fail = gameFailure(lang, res);
@@ -215,46 +238,57 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       const replace = inv.bool('replace') === true;
       const tk = token();
       putPending(tk, { kind: 'force', guildId: inv.guildId, adminId: inv.userId, targetUserId: target, playerId: res.data.id, username: res.data.username, reason: inv.str('reason'), replace, expires: nowMs + TTL_MS }, nowMs);
-      return inv.reply({ content: t(lang, 'force_preview', { user: target, name: res.data.username ?? res.data.id, id: res.data.id, replace: replace ? t(lang, 'force_replace_note') : '' }), buttons: [{ id: `fl:${tk}`, label: t(lang, 'force_btn'), primary: true }, { id: `lx:${tk}`, label: t(lang, 'link_cancel_btn') }] });
+      return inv.reply({ ...notice(lang, 'warning', 'force_preview', { user: target, name: res.data.username ?? res.data.id, id: res.data.id, replace: replace ? t(lang, 'force_replace_note') : '' }, { fields: [
+        { label: label(lang, 'account'), value: `<@${target}>` },
+        { label: label(lang, 'player'), value: `**${esc(res.data.username ?? res.data.id)}**\n\`${res.data.id}\`` },
+        { label: label(lang, 'profile'), value: `[${t(lang, 'ap_open_profile')}](${playerProfileUrl(res.data.id)})` },
+        ...(replace ? [{ label: label(lang, 'next'), value: t(lang, 'force_replace_note'), inline: false }] : []),
+      ] }), buttons: [{ id: `fl:${tk}`, label: t(lang, 'force_btn'), primary: true }, { id: `lx:${tk}`, label: t(lang, 'link_cancel_btn') }] });
     }
     case 'admin/pending': {
       if (!(await needAdmin())) return;
       const rows = await listPendingLinks(deps.db, inv.guildId);
-      if (!rows.length) return inv.reply({ content: t(lang, 'pending_none') });
-      return inv.reply({ content: [t(lang, 'pending_header'), ...rows.map((p) => `<@${p.discordUserId}> → **${p.username ?? p.playerId}** (\`${p.playerId}\`)${p.conflict ? ' ⚠️' : ''}`)].join('\n') });
+      if (!rows.length) return inv.reply(notice(lang, 'info', 'pending_none'));
+      return inv.reply(cardReply(lang, { tone: 'info', title: t(lang, 'card_title_requests'),
+        fields: rows.slice(0, 20).map((p) => ({ label: `<@${p.discordUserId}>`, value: `**${esc(p.username ?? p.playerId)}**\n\`${p.playerId}\`${p.conflict ? ' ⚠️' : ''}`, inline: false })),
+        body: rows.length > 20 ? t(lang, 'pending_more', { n: rows.length - 20 }) : t(lang, 'card_title_requests') }));
     }
     case 'admin/approve': case 'admin/reject': {
       if (!(await needAdmin())) return;
       const target = inv.user('user');
       const row = target ? (await listPendingLinks(deps.db, inv.guildId, 200)).find((p) => p.discordUserId === target) : undefined;
-      if (!target || !row) return inv.reply({ content: t(lang, 'review_not_found') });
+      if (!target || !row) return inv.reply(notice(lang, 'info', 'review_not_found'));
       const link = await findLinkForUser(deps.db, inv.guildId, target);
-      if (!link) return inv.reply({ content: t(lang, 'review_not_found') });
+      if (!link) return inv.reply(notice(lang, 'info', 'review_not_found'));
       const approve = inv.sub === 'approve';
       const out = await reviewLink(deps.db, { guildId: inv.guildId, linkId: link.id, reviewerId: inv.userId, approve, ...(inv.str('reason') ? { reason: inv.str('reason')! } : {}) });
-      if (!out.ok) return inv.reply({ content: out.code === 'PLAYER_ALREADY_LINKED' ? t(lang, 'review_player_linked') : out.code === 'USER_ALREADY_LINKED' ? t(lang, 'review_user_linked') : t(lang, 'review_not_found') });
-      return inv.reply({ content: t(lang, approve ? 'approve_done' : 'reject_done') });
+      if (!out.ok) return inv.reply(notice(lang, 'failure', out.code === 'PLAYER_ALREADY_LINKED' ? 'review_player_linked' : out.code === 'USER_ALREADY_LINKED' ? 'review_user_linked' : 'review_not_found'));
+      return inv.reply(notice(lang, approve ? 'success' : 'info', approve ? 'approve_done' : 'reject_done'));
     }
     case 'admin/unlink': {
       if (!(await needAdmin())) return;
       const target = inv.user('user');
       const removed = target ? await unlinkWithRoles(deps.db, { guildId: inv.guildId, actorId: inv.userId, discordUserId: target }) : [];
       if (target && removed.length) await removeGrantedRoles(deps, inv.guildId, target, removed.flatMap((r) => r.managedRoleIds));
-      return inv.reply({ content: t(lang, removed.length ? 'unlink_done' : 'unlink_none') });
+      return inv.reply(notice(lang, removed.length ? 'success' : 'info', removed.length ? 'unlink_done' : 'unlink_none'));
     }
     case 'admin/diagnostics': {
       if (!(await needAdmin())) return;
       const [maps, ladder, links, pend] = await Promise.all([listRoleMappings(deps.db, inv.guildId), getLadder(deps.db, inv.guildId), listActiveLinks(deps.db, inv.guildId), listPendingLinks(deps.db, inv.guildId, 1000)]);
       const s = deps.httpStats?.();
       const mods = Object.entries(cfg.modules).filter(([, v]) => v).map(([k]) => k).join(', ') || '—';
-      return inv.reply({ content: t(lang, 'diag', {
-        guild: cfg.name || inv.guildName, country: cfg.countryId ?? t(lang, 'not_configured_hint'), modules: mods,
-        mappings: maps.length, ranks: ladder.filter((r) => r.discordRoleId).length, links: links.length, pending: pend.length,
-        sent: s?.requestsSent ?? 0, hits: s?.cacheHits ?? 0, rl: s?.rateLimited ?? 0, auto: cfg.autoSyncEnabled ? `${cfg.syncIntervalMinutes / 60} h` : 'off',
-      }) });
+      return inv.reply(cardReply(lang, { tone: 'info', title: t(lang, 'card_title_diagnostics'), fields: [
+        { label: label(lang, 'server'), value: esc(cfg.name || inv.guildName) },
+        { label: label(lang, 'language'), value: lang === 'ar' ? 'العربية' : 'English' },
+        { label: t(lang, 'diag_f_modules'), value: mods, inline: false },
+        { label: label(lang, 'status'), value: `**${t(lang, 'card_st_linked')}:** ${links.length} · **${t(lang, 'card_st_pending')}:** ${pend.length}`, inline: false },
+        { label: label(lang, 'roles'), value: `**${maps.length}** ${t(lang, 'diag_f_mapped')} · **${ladder.filter((r) => r.discordRoleId).length}** ${t(lang, 'diag_f_ranks')}`, inline: false },
+        { label: t(lang, 'diag_f_api'), value: t(lang, 'diag_f_api_value', { sent: s?.requestsSent ?? 0, hits: s?.cacheHits ?? 0, rl: s?.rateLimited ?? 0 }), inline: false },
+        { label: label(lang, 'next'), value: t(lang, 'diag_f_auto', { auto: cfg.autoSyncEnabled ? `${cfg.syncIntervalMinutes / 60} h` : t(lang, 'diag_auto_off') }), inline: false },
+      ] }));
     }
     default:
-      return inv.reply({ content: t(lang, 'help') });
+      return inv.reply(helpCard(lang));
   }
 }
 
@@ -265,7 +299,7 @@ export async function handleModal(deps: BotDeps, inv: ModalInvocation): Promise<
 }
 
 async function handleVerificationButton(deps: BotDeps, inv: ButtonInvocation, kind: string, id: string | undefined, lang: Lang): Promise<void> {
-  if (!inv.guildId) return inv.update({ content: t(lang, 'guild_only') });
+  if (!inv.guildId) return inv.update(notice(lang, 'failure', 'guild_only'));
   const ctx = { deps, guildId: inv.guildId, userId: inv.userId, ...(inv.discordNames ? { discordNames: inv.discordNames } : {}) };
   if (kind === 'vt') {                                                  // the public panel button: never edit the panel itself
     const known = (await getUsableGlobalLinkForUser(deps.db, inv.guildId, inv.userId)) ?? (await getPendingAttemptForUser(deps.db, inv.guildId, inv.userId, (deps.now ?? (() => new Date()))()));
@@ -274,7 +308,7 @@ async function handleVerificationButton(deps: BotDeps, inv: ButtonInvocation, ki
     return (inv.reply ?? inv.update)(await openTicket(ctx, undefined));
   }
   await inv.deferUpdate?.();
-  if (!id) return inv.update({ content: t(lang, 'vt_gone') });
+  if (!id) return inv.update(notice(lang, 'info', 'vt_gone'));
   if (kind === 'vr') return inv.update(await confirmReplace(ctx, inv.customId));
   return inv.update(kind === 'vc' ? await checkTicket(ctx, id) : kind === 'vn' ? await newCode(ctx, id) : await closeTicket(ctx, id));
 }
@@ -289,11 +323,11 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
   if (kind === 'em') return handleLegacyEmbassyButton(inv, lang);                                  // the retired /embassy command's button: answered, never acted on
   if (kind === 'ap') return handleApplicationButton(deps, inv, lang);          // approve / reject on a review message (authorization is re-checked inside)
   const p = tk ? pending.get(tk) : undefined;
-  if (!inv.guildId || !p || p.guildId !== inv.guildId || p.expires < nowMs) { if (p && p.expires < nowMs) pending.delete(tk!); return inv.update({ content: t(lang, 'link_expired') }); }
+  if (!inv.guildId || !p || p.guildId !== inv.guildId || p.expires < nowMs) { if (p && p.expires < nowMs) pending.delete(tk!); return inv.update(notice(lang, 'warning', 'link_expired')); }
 
   const owner = p.kind === 'force' ? p.adminId : p.userId;
-  if (owner !== inv.userId) return inv.update({ content: t(lang, 'link_not_yours') }); // button pressed by someone else
-  if (kind === 'lx') { pending.delete(tk!); return inv.update({ content: '✖' }); }
+  if (owner !== inv.userId) return inv.update(notice(lang, 'failure', 'link_not_yours')); // button pressed by someone else
+  if (kind === 'lx') { pending.delete(tk!); return inv.update(notice(lang, 'neutral', 'link_cancelled')); }
 
   // Every button left at this point does slow work before it can answer: a database transaction, the game API and Discord role writes
   // (force-link, and the member's own unlink across every server). Discord allows a component interaction 3 seconds; without this
@@ -307,10 +341,10 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
     const direct = cfg ? !cfg.requireStaffApproval : false;
     const nm = p.username ?? p.playerId;
     const v = await (deps.verifier ?? nameOnlyVerifier).verify({ guildId: inv.guildId, discordUserId: p.userId, playerId: p.playerId, username: p.username });
-    if (!v.ok) return inv.update({ content: t(lang, 'link_verify_failed', { reason: v.reason }) });
+    if (!v.ok) return inv.update(notice(lang, 'failure', 'link_verify_failed', { reason: v.reason }));
     const r = await claimLink(deps.db, { guildId: inv.guildId, discordUserId: p.userId, playerId: p.playerId, username: p.username, direct });
-    if (!r.ok) return inv.update({ content: t(lang, r.code === 'ALREADY_LINKED_SELF' ? 'link_already_self' : r.code === 'PLAYER_ALREADY_LINKED' ? 'link_player_taken' : 'link_dup_pending') });
-    if (!r.direct) return inv.update({ content: t(lang, r.conflict ? 'link_pending_conflict' : 'link_pending', { name: esc(nm) }) });
+    if (!r.ok) return inv.update(notice(lang, 'failure', r.code === 'ALREADY_LINKED_SELF' ? 'link_already_self' : r.code === 'PLAYER_ALREADY_LINKED' ? 'link_player_taken' : 'link_dup_pending'));
+    if (!r.direct) return inv.update(notice(lang, r.conflict ? 'warning' : 'success', r.conflict ? 'link_pending_conflict' : 'link_pending', { name: esc(nm) }));
     // Direct link: active immediately. Refresh the member's roles right away (best effort; failures never undo the link).
     let note = t(lang, 'link_sync_later'); let card: Reply['embed'];
     try {
@@ -323,21 +357,21 @@ export async function handleButton(deps: BotDeps, inv: ButtonInvocation): Promis
   if (kind === 'ul' && p.kind === 'unlink') {
     pending.delete(tk!);
     const global = await unlinkGlobalSelf(deps.db, { discordUserId: p.userId, guildId: inv.guildId });      // ends the link in EVERY server (audited per server)
-    if (global) { let n = 0; for (const g of global.guilds) n += await removeGrantedRoles(deps, g.guildId, p.userId, g.managedRoleIds); return inv.update({ content: t(lang, 'unlink_self_done', { n }) }); }
+    if (global) { let n = 0; for (const g of global.guilds) n += await removeGrantedRoles(deps, g.guildId, p.userId, g.managedRoleIds); return inv.update(notice(lang, 'success', 'unlink_self_done', { n })); }
     const removed = await unlinkWithRoles(deps.db, { guildId: inv.guildId, actorId: p.userId, discordUserId: p.userId, action: 'link.unlinked_self' });   // legacy pending claim only
-    if (!removed.length) return inv.update({ content: t(lang, 'unlink_self_none') });
+    if (!removed.length) return inv.update(notice(lang, 'info', 'unlink_self_none'));
     const n = await removeGrantedRoles(deps, inv.guildId, p.userId, removed.flatMap((x) => x.managedRoleIds));
-    return inv.update({ content: t(lang, 'unlink_self_done', { n }) });
+    return inv.update(notice(lang, 'success', 'unlink_self_done', { n }));
   }
   if (kind === 'fl' && p.kind === 'force') {
-    if (!inv.canManageGuild && !(!!inv.guildId && (await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? [])))) return inv.update({ content: t(lang, 'not_admin') }); // re-checked at click time
+    if (!inv.canManageGuild && !(!!inv.guildId && (await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? [])))) return inv.update(notice(lang, 'failure', 'not_admin')); // re-checked at click time
     pending.delete(tk!);
     const r = await forceLink(deps.db, { guildId: inv.guildId, adminId: p.adminId, discordUserId: p.targetUserId, playerId: p.playerId, username: p.username, replace: p.replace, ...(p.reason ? { reason: p.reason } : {}) });
-    if (!r.ok) return inv.update({ content: t(lang, r.code === 'GLOBAL_CONFLICT' ? 'force_global_conflict' : 'force_conflict') });
+    if (!r.ok) return inv.update(notice(lang, 'failure', r.code === 'GLOBAL_CONFLICT' ? 'force_global_conflict' : 'force_conflict'));
     for (const d of r.displaced) for (const g of d.guilds) await removeGrantedRoles(deps, g.guildId, d.discordUserId, g.managedRoleIds);
-    return inv.update({ content: t(lang, 'force_done', { user: p.targetUserId, name: p.username ?? p.playerId }) });
+    return inv.update(notice(lang, 'success', 'force_done', { user: p.targetUserId, name: p.username ?? p.playerId }));
   }
-  return inv.update({ content: t(lang, 'link_expired') });
+  return inv.update(notice(lang, 'warning', 'link_expired'));
 }
 
 export type { MsgKey };

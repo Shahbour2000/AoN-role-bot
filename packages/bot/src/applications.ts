@@ -4,6 +4,7 @@ import { noChannelGateway, reconcileApplications, reviewApplication, sweepAllOrp
 import type { BotDeps, ButtonInvocation, Reply } from './handlers.js';
 import { t, type Lang } from './messages.js';
 import { esc } from './shared.js';
+import { notice } from './cards.js';
 import { finishCitizenship } from './verification.js';
 import { embassyCompleter as embassyCompleterOf } from '@aon/sync';
 
@@ -15,7 +16,7 @@ import { embassyCompleter as embassyCompleterOf } from '@aon/sync';
 export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocation, lang: Lang): Promise<void> {
   const reply = (r: Reply) => (inv.reply ?? inv.update)(r);
   const parsed = parseApplicationButtonId(inv.customId);
-  if (!parsed || !inv.guildId) return reply({ content: t(lang, 'ap_not_found') });
+  if (!parsed || !inv.guildId) return reply(notice(lang, 'info', 'ap_not_found'));
   await inv.deferReply?.();
   const trusted = await hasAdminRole(deps.db, inv.guildId, inv.memberRoleIds ?? []);
   const decision = parsed.action === 'approve' ? 'approved' : 'rejected';
@@ -23,21 +24,21 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
     ...(deps.embassyGateway ? { context: { game: deps.game, embassyGateway: deps.embassyGateway } } : {}) });          // embassy approvals re-check the applicant against the game right now
   if (r.ok) {
     try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
-    return reply({ content: decision === 'approved' ? t(lang, 'ap_done_approved', { name: esc(r.application.playerUsername ?? r.application.playerId) }) : t(lang, 'ap_done_rejected') });
+    return reply(notice(lang, decision === 'approved' ? 'success' : 'info', decision === 'approved' ? 'ap_done_approved' : 'ap_done_rejected', decision === 'approved' ? { name: esc(r.application.playerUsername ?? r.application.playerId) } : {}));
   }
   switch (r.code) {
-    case 'NOT_AUTHORIZED': return reply({ content: t(lang, 'ap_not_authorized') });
-    case 'SELF_REVIEW': return reply({ content: t(lang, 'ap_self_review') });
-    case 'EXPIRED': return reply({ content: t(lang, 'ap_expired_now') });
-    case 'IDENTITY_CHANGED': return reply({ content: t(lang, 'ap_identity_changed') });
-    case 'NOT_ELIGIBLE': return reply({ content: t(lang, 'ap_not_eligible') });
-    case 'ELIGIBILITY_UNKNOWN': return reply({ content: t(lang, 'ap_eligibility_unknown') });
-    case 'EMBASSY_UNAVAILABLE': return reply({ content: t(lang, 'ap_embassy_unavailable') });
+    case 'NOT_AUTHORIZED': return reply(notice(lang, 'failure', 'ap_not_authorized'));
+    case 'SELF_REVIEW': return reply(notice(lang, 'failure', 'ap_self_review'));
+    case 'EXPIRED': return reply(notice(lang, 'warning', 'ap_expired_now'));
+    case 'IDENTITY_CHANGED': return reply(notice(lang, 'warning', 'ap_identity_changed'));
+    case 'NOT_ELIGIBLE': return reply(notice(lang, 'failure', 'ap_not_eligible'));
+    case 'ELIGIBILITY_UNKNOWN': return reply(notice(lang, 'warning', 'ap_eligibility_unknown'));
+    case 'EMBASSY_UNAVAILABLE': return reply(notice(lang, 'warning', 'ap_embassy_unavailable'));
     case 'ALREADY_DECIDED': {
       const status = t(lang, `ap_st_${r.status}` as 'ap_st_approved');
-      return reply({ content: r.decidedBy ? t(lang, 'ap_already', { status, by: r.decidedBy }) : t(lang, 'ap_already_system', { status }) });
+      return reply(notice(lang, 'info', r.decidedBy ? 'ap_already' : 'ap_already_system', r.decidedBy ? { status, by: r.decidedBy } : { status }));
     }
-    default: return reply({ content: t(lang, 'ap_not_found') });
+    default: return reply(notice(lang, 'info', 'ap_not_found'));
   }
 }
 

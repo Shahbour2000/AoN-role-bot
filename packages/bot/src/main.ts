@@ -122,10 +122,10 @@ async function main() {
     // roles of ended links that could not be taken off at once (and all of them as a second pass: removing an absent role is harmless)
     const removals = startPeriodic({ name: 'role removal', fn: () => processRoleRemovals({ db, discord, log }), intervalMs: 60_000, log });
     life.onRelease('role removal worker', () => removals.stop());
-    const roleLog = startRoleLogWorker({ db, log, send: async (guildId, channelId, text) => {
+    const roleLog = startRoleLogWorker({ db, log, send: async (guildId, channelId, body) => {
       const ch = await client.channels.fetch(channelId);
       if (!ch?.isSendable() || !('guildId' in ch) || ch.guildId !== guildId) throw new Error('channel is not in this server');
-      await ch.send({ content: text, allowedMentions: { parse: [] } });
+      await ch.send({ content: body.content, ...(body.embed ? { embeds: [body.embed] } : {}), allowedMentions: { parse: [] } });
     } });
     life.onRelease('role log worker', () => roleLog.stop());
   }
