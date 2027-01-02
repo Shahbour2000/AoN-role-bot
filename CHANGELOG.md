@@ -1,5 +1,10 @@
 # Changelog
 
+## Plan status: party and unit role cards checked in a browser
+Documentation only: no code, no migration, no new text.
+- The dashboard side of the country-wide party and unit roles was tried in Chromium; no defect found.
+- The plan row for the template permission rule now records the owner's decision.
+
 ## Bot administrators page: the right words
 No migration. One new text in Arabic and English (recorded in `docs/DECISIONS.md`).
 **Fixed**
