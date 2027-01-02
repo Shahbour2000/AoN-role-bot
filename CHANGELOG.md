@@ -1,5 +1,10 @@
 # Changelog
 
+## Role fields line up
+No migration, no new text.
+**Fixed**
+- Every role field sat a little low, with the edge of a second box showing above it and the chosen name off centre.
+
 ## Roles of an ended link are removed even if Discord fails
 **Contains migration `0031_role_removal_queue.sql` (one new table). The owner approved it. It is applied at startup (`AON_MIGRATIONS=auto`).** New text in Arabic and English.
 **Fixed**

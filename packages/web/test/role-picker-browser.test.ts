@@ -34,6 +34,10 @@ describe('pickers with the keyboard', () => {
     key(input, 'ArrowDown'); key(input, 'End');
     expect(followed).toEqual(['A', 'B']);
   });
+  it('the role field has no margin inside its box, so it lines up with the fields beside it', () => {
+    expect(read('app.css')).toMatch(/\.rolepick \.rp-search \{ inline-size: 100%; margin: 0; \}/);
+    expect(read('app.css')).not.toMatch(/\.rp-search \{[^}]*margin-block-start/);
+  });
   it('a long note wraps under the role name', () => {
     const css = read('app.css');
     expect(css).toMatch(/\.rolepick \.picker-opt \{ flex-wrap: wrap; \}/);

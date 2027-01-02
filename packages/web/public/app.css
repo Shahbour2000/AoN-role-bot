@@ -436,7 +436,7 @@ details.adv > summary h3 { margin: 0; font-size: 1.02rem; }
 .rolepick .picker-opt.disabled { opacity: .5; cursor: not-allowed; }
 .rolepick .picker-opt.empty { color: var(--muted); justify-content: center; }
 .rolepick .picker-list { max-block-size: 16rem; overflow-y: auto; }
-.rolepick .rp-search { inline-size: 100%; margin-block-start: var(--sp-2); }
+.rolepick .rp-search { inline-size: 100%; margin: 0; }   /* a margin here shows the box behind the field as a second, shifted box */
 
 /* rows of entities (proxy countries, party / unit roles, admin roles) */
 .proxy-list { display: grid; gap: var(--sp-3); margin-block: var(--sp-3); }
