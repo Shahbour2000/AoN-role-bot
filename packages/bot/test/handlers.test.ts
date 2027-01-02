@@ -77,7 +77,7 @@ describe('/link-status', () => {
     const h = await botSetup();
     const a = inv({ group: 'link-status' }); await handleCommand(h.deps, a.i); expect(a.last().content).toMatch(/no linked account/);
     await forceLink(h.db, { guildId: 'A', adminId: 'm', discordUserId: 'u1', playerId: 'p1', username: 'Alpha' });
-    const b = inv({ group: 'link-status' }); await handleCommand(h.deps, b.i); expect(b.last().content).toContain('Alpha'); expect(b.last().content).not.toContain('p1');
+    const b = inv({ group: 'link-status' }); await handleCommand(h.deps, b.i); const shown = JSON.stringify(b.last()); expect(shown).toContain('Alpha'); expect(shown).not.toContain('p1');   // the answer is a card: the name is a field, the raw id never is
   });
 });
 
@@ -134,7 +134,7 @@ describe('/profile', () => {
   it('can show another linked member; reports a member without a link; asks the caller to link when not linked', async () => {
     const h = await withLink();
     const other = inv({ group: 'profile', userId: 'u2', user: { user: 'u1' } }); await handleCommand(h.deps, other.i); expect(embedOf(other).title).toContain('AbuDujana');
-    const none = inv({ group: 'profile', userId: 'u2', user: { user: 'u9' } }); await handleCommand(h.deps, none.i); expect(none.last().content).toMatch(/<@u9> has no linked account/); expect(none.last().embed).toBeUndefined();
+    const none = inv({ group: 'profile', userId: 'u2', user: { user: 'u9' } }); await handleCommand(h.deps, none.i); expect(none.last().content).toMatch(/<@u9> has no linked account/);   // an error is still a card, so the sentence is the content and the frame is the embed
     const me = inv({ group: 'profile', userId: 'u2' }); await handleCommand(h.deps, me.i); expect(me.last().content).toMatch(/`\/link username:/);
     expect(none.deferred).toEqual([]);                                              // errors are private replies (no public defer)
   });
@@ -202,7 +202,7 @@ describe('moderation workflow', () => {
     expect(h.discord.has('A', 'u1').size).toBe(0);
 
     const list = inv({ group: 'admin', sub: 'pending', admin: true, userId: 'mod' }); await handleCommand(h.deps, list.i);
-    expect(list.last().content).toContain('Alpha');
+    expect(JSON.stringify(list.last())).toContain('Alpha');   // the pending list is a card: the names are fields
     const ap = inv({ group: 'admin', sub: 'approve', admin: true, userId: 'mod', user: { user: 'u1' } }); await handleCommand(h.deps, ap.i);
     expect(ap.last().content).toBe('Approved.');
 

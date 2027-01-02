@@ -82,7 +82,7 @@ describe('sendWithEmbedFallback: a presentation problem never leaves the user wi
   const embed: EmbedJson = { title: 'ok', fields: [{ name: 'a', value: 'b' }] };
   const reply: Reply = { content: 'head', embed, fallback: 'FULL PLAIN TEXT' };
   it('sends the embed when it is valid and accepted', async () => {
-    const sent: unknown[] = []; await sendWithEmbedFallback(reply, async (b) => { sent.push(b); }); expect(sent).toHaveLength(1); expect(sent[0]).toMatchObject({ content: 'head', embeds: [embed], allowedMentions: { parse: [] } });
+    const sent: unknown[] = []; await sendWithEmbedFallback(reply, async (b) => { sent.push(b); }); expect(sent).toHaveLength(1); expect(sent[0]).toMatchObject({ content: '', embeds: [embed], allowedMentions: { parse: [] } });   // an embed carries the words; content stays empty
   });
   it('re-sends the plain text when Discord refuses the embed; an invalid embed is never even attempted', async () => {
     const sent: unknown[] = []; let n = 0; await sendWithEmbedFallback(reply, async (b) => { sent.push(b); if (++n === 1) throw new Error('Invalid Form Body'); });

@@ -133,7 +133,7 @@ describe('the review message and notices', () => {
   it('closed DMs are "blocked", a vanished user too, and anything else is an error the engine retries', async () => {
     const { db } = await botSetup(); const d = fakeDiscord(); const g = new DiscordReviewGateway(d.client, db);
     const n: ApplicationNotice = { guildId: 'G', applicationId: APP, type: 'citizenship', seq: 3, outcome: 'approved', reason: null };
-    expect(await g.sendDirectMessage('u1', n)).toBe('sent'); expect(String(d.calls.dms[0]!['content'])).toContain('**#3**');
+    expect(await g.sendDirectMessage('u1', n)).toBe('sent'); expect(JSON.stringify(d.calls.dms[0])).toContain('#3');   // the DM is a card: the number is in the embed
     d.setDmError(api(50007, 403)); expect(await g.sendDirectMessage('u1', n)).toBe('blocked');
     expect(await g.sendDirectMessage('ghost', n)).toBe('blocked');
     d.setDmError(api(0, 503)); await expect(g.sendDirectMessage('u1', n)).rejects.toMatchObject({ kind: 'transient' });

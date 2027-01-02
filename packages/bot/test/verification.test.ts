@@ -101,7 +101,7 @@ describe('one global link works in every server', () => {
     expect(h.game.companyCalls).toBe(calls);                                                                   // no new ownership check
     expect((await h.db.query('SELECT 1 FROM global_links')).rows.length).toBe(1);
     const v = await send(h, { group: 'verify', guildId: 'B', str: { username: 'Alpha' } }); expect(v.last().content).toContain('already verified');
-    const u = await send(h, { group: 'unlink' }); expect(u.last().content).toContain('every');
+    const u = await send(h, { group: 'unlink' }); expect(u.last().content).toContain('Roles the bot granted you will be removed');
     const k = await press(h, u.last().buttons![0]!.id); expect(k.content).toMatch(/Roles removed: 2/);
     expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(false); expect(h.discord.has('B', 'u1').has(ROLE.pres)).toBe(false);
     expect(await getGlobalLinkForUser(h.db, 'u1')).toBeNull();
