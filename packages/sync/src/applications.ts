@@ -100,9 +100,9 @@ async function provisionClaimed(deps: ApplicationDeps, { app, fence }: Claimed):
     }
     const rec = await recordChannelCreatedFenced(deps.db, app, channelId, fence);
     if (rec === 'decided') {
-      // Decided (or expired) while the channel was being made: it must not outlive the application.
-      await safeDelete(deps, app.guildId, channelId, 'application already decided');
-      await recordChannelDeleted(deps.db, app, fence);
+      // Decided (or expired) while the channel was being made, and it could not be adopted. Nothing is deleted: a decided ticket keeps its channel
+      // until an administrator closes it; the channel carries the application's marker, so the sweep reports it rather than removing it.
+      deps.log?.(`application ${app.id}: channel ${channelId} created after the decision; left in place`);
       return 'skipped';
     }
     if (rec === 'stale') {
@@ -274,24 +274,20 @@ export async function sweepOrphanChannels(deps: ApplicationDeps, guildId: string
       if (app.channelState === 'pending_create' && !app.reviewChannelId && await recordChannelCreated(deps.db, app, ch.id)) { rep.adopted++; }
       continue;
     }
-    // An APPROVED application keeps its channel on purpose (the decision, the roles and the profile stay readable) until an administrator closes it.
-    if (app.status === 'approved') continue;
-    // A rejected / expired / cancelled application owns no channel, whatever its bookkeeping says: this one is an orphan.
-    if (!(await safeDelete(deps, guildId, ch.id, 'orphaned review channel'))) continue;
-    rep.deleted++;
-    if (app.channelState === 'pending_delete') await recordChannelDeleted(deps.db, app, ADMIN_UNFENCED);   // recovery path: refused while a worker holds a live lease on the row
+    // A decided application KEEPS its channel until an administrator closes it (approved, rejected, expired alike). The sweep only reports it.
+    continue;
   }
   return rep;
 }
 /**
- * An administrator closed the ticket of an approved application. Only the ROW changes here; the reconciler deletes the channel, so a Discord failure is
- * retried like every other channel operation and the click is never blocked by it.
+ * An administrator closed a decided ticket. Only the ROW changes here; the reconciler deletes the channel, so a Discord failure is retried like every
+ * other channel operation and the click is never blocked by it.
  */
-export async function closeApprovedChannel(deps: ApplicationDeps, o: { applicationId: string; guildId: string; actorId: string }): Promise<'queued' | 'not_found' | 'not_approved'> {
+export async function closeTicketChannel(deps: ApplicationDeps, o: { applicationId: string; guildId: string; actorId: string }): Promise<'queued' | 'not_found' | 'not_decided'> {
   const app = await getApplication(deps.db, o.applicationId, o.guildId);
   if (!app) return 'not_found';
-  if (app.status !== 'approved' || app.channelState !== 'open' || !app.reviewChannelId) return 'not_approved';
-  return (await requestChannelClose(deps.db, { id: app.id, guildId: app.guildId, actor: o.actorId })) ? 'queued' : 'not_approved';
+  if (app.status === 'pending' || app.channelState !== 'open' || !app.reviewChannelId) return 'not_decided';
+  return (await requestChannelClose(deps.db, { id: app.id, guildId: app.guildId, actor: o.actorId })) ? 'queued' : 'not_decided';
 }
 
 /** Sweeps every server that has (had) review channels recently. Run rarely (hourly): it lists each server's channels. */

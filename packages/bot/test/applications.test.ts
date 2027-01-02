@@ -101,13 +101,13 @@ describe('citizenship approval: the review channel and the decision', () => {
     expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ channelState: 'deleted' });
     expect(h.gw.channels.size).toBe(0);
   });
-  it('reject: no link, no roles, the channel is deleted and the member is told', async () => {
+  it('reject: no link, no roles, the channel is kept and the member is told', async () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
     await h.work(); const app = await theApp(h);
     expect((await press(h, `ap:reject:${app.id}`, { userId: 'adm', admin: true })).content).toContain('Rejected');
     await h.work();
     expect(await findLinkForUser(h.db, 'A', 'u1')).toBeNull(); expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(false);
-    expect(h.gw.channels.size).toBe(0); expect(h.gw.dms).toMatchObject([{ outcome: 'rejected' }]);
+    expect(h.gw.channels.size).toBe(1); expect(h.gw.dms).toMatchObject([{ outcome: 'rejected' }]);   // a rejected ticket keeps its channel too
     expect(await getGlobalLinkForUser(h.db, 'u1')).not.toBeNull();                                      // the identity itself stays proven
     expect((await send(h, { group: 'verify', str: { username: 'Alpha' } })).content).toContain('request **#2**');   // and they may apply again
   });
@@ -160,7 +160,7 @@ describe('citizenship approval: the review channel and the decision', () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
     await h.work(); const app = await theApp(h); h.gw.dmMode = 'blocked';
     await press(h, `ap:approve:${app.id}`, { userId: 'adm', admin: true }); await h.work();
-    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ status: 'approved', noticeState: 'failed', channelState: 'deleted' });
+    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ status: 'approved', noticeState: 'failed', channelState: 'open' });
     expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);
   });
   it('without channel permissions the application is decided from the dashboard path (same rules, no channel)', async () => {

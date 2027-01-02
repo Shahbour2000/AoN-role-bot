@@ -192,7 +192,7 @@ describe('expiry, cancellation, reopening', () => {
     const later = await open(db, 'u2', { now: at(5 * DAY) });
     const first = await expireDueApplications(db, { now: at(8 * DAY) });
     expect(first.map((x) => x.id)).toEqual([early.id]);
-    expect(await getApplication(db, early.id, early.guildId)).toMatchObject({ status: 'expired', channelState: 'pending_delete', noticeState: 'pending' });
+    expect(await getApplication(db, early.id, early.guildId)).toMatchObject({ status: 'expired', channelState: 'open', noticeState: 'pending' });   // an expired ticket keeps its channel
     expect((await getApplication(db, later.id, later.guildId))?.status).toBe('pending');
     expect(await expireDueApplications(db, { now: at(8 * DAY) })).toEqual([]);
     expect((await expireDueApplications(db, { now: at(13 * DAY) })).map((x) => x.id)).toEqual([later.id]);
@@ -245,12 +245,13 @@ describe('review channel bookkeeping', () => {
     expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'deleted' });
     expect(await listChannelWork(db, at(DAY))).toEqual([]);
   });
-  it('decided while the channel was being created: the id is NOT recorded and deletion is queued', async () => {
+  it('decided while the channel was being created: the channel is adopted, never deleted behind the administrator', async () => {
     const db = await world();
     const a = await open(db, 'u1', { wantsChannel: true });
     await decideApplication(db, { id: a.id, guildId: A, decision: 'rejected', reviewerId: 'adm', now: at(1) });
-    expect(await recordChannelCreated(db, a, 'late')).toBe(false);
-    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'pending_delete', reviewChannelId: null });
+    // A decided ticket keeps its channel: the create that was already in flight is recorded instead of being thrown away.
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open' });
+    expect(await listChannelWork(db, at(DAY))).toEqual([]);
   });
   it('an application without a channel stays without one when decided', async () => {
     const db = await world();

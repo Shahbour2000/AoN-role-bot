@@ -1,6 +1,7 @@
 import { applicationButtonId, fillReviewTemplate } from '@aon/core';
 import type { ApplicationNotice, ReviewMessageData } from '@aon/sync';
 import { COLORS, fitEmbed, rtl } from './embed-kit.js';
+import { buildCard } from './cards.js';
 import { t, type Lang } from './messages.js';
 import type { EmbedJson } from './profile-card.js';
 import { esc } from './shared.js';
@@ -65,10 +66,15 @@ export function renderReviewMessage(lang: Lang, d: ReviewMessageData, o: { disco
   };
 }
 
-/** The direct message sent to the applicant when their request was decided or expired. */
-export function renderNotice(lang: Lang, guildName: string, n: ApplicationNotice): string {
+/**
+ * The direct message sent to the applicant when their request was decided or expired. A card like every other answer: the outcome sets the tone, so an
+ * approval, a rejection and an expiry are recognisable at a glance.
+ */
+export function renderNotice(lang: Lang, guildName: string, n: ApplicationNotice): { content: string; embed: EmbedJson } {
   const type = t(lang, n.type === 'citizenship' ? 'ap_type_citizenship' : 'ap_type_embassy');
   const key = n.outcome === 'approved' ? 'ap_dm_approved' : n.outcome === 'rejected' ? 'ap_dm_rejected' : 'ap_dm_expired';
   const reason = n.outcome === 'rejected' && n.reason ? t(lang, 'ap_dm_reason', { reason: n.reason.replace(/[`*_~|>]/g, '').slice(0, 300) }) : '';
-  return rtl(lang, t(lang, key, { type, n: n.seq, guild: esc(guildName), reason }));
+  const text = t(lang, key, { type, n: n.seq, guild: esc(guildName), reason });
+  const tone = n.outcome === 'approved' ? 'success' as const : n.outcome === 'rejected' ? 'failure' as const : 'neutral' as const;
+  return { content: text, embed: buildCard(lang, { tone, title: t(lang, 'ap_dm_title', { type, n: n.seq }), body: text }) };
 }

@@ -165,10 +165,11 @@ describe('rendering', () => {
   });
   it('notices: reason shown only for rejections, markdown stripped, both languages', () => {
     const n = (outcome: ApplicationNotice['outcome'], reason: string | null): ApplicationNotice => ({ guildId: 'G', applicationId: APP, type: 'citizenship', seq: 4, outcome, reason });
-    expect(renderNotice('en', 'Guild *G*', n('approved', 'ignored'))).toContain('approved'); expect(renderNotice('en', 'G', n('approved', 'ignored'))).not.toContain('ignored');
-    expect(renderNotice('en', 'G', n('rejected', 'not a **member** `x`'))).toContain('Reason: not a member x');
-    expect(renderNotice('en', 'G', n('expired', null))).toContain('expired');
-    expect(renderNotice('ar', 'G', n('rejected', 'السبب'))).toContain('رفض');
+    const textOf = (r: { content: string }) => JSON.stringify(r);
+    expect(textOf(renderNotice('en', 'Guild *G*', n('approved', 'ignored')))).toContain('approved'); expect(textOf(renderNotice('en', 'G', n('approved', 'ignored')))).not.toContain('ignored');
+    expect(textOf(renderNotice('en', 'G', n('rejected', 'not a **member** `x`')))).toContain('Reason: not a member x');
+    expect(textOf(renderNotice('en', 'G', n('expired', null)))).toContain('expired');
+    expect(textOf(renderNotice('ar', 'G', n('rejected', 'السبب')))).toContain('رفض');
   });
 });
 

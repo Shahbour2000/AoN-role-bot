@@ -9,6 +9,7 @@ import { GatewayError, type EmbassyChannelSpec, type EmbassyGateway, type Embass
 import { parseEmbassyMarker } from '@aon/core';
 import { mapDiscordError } from './review-gateway.js';
 import { t } from './messages.js';
+import { buildCard } from './cards.js';
 import { esc } from './shared.js';
 
 const wrap = async <T>(fn: () => Promise<T>): Promise<T> => { try { return await fn(); } catch (e) { throw mapDiscordError(e); } };
@@ -96,7 +97,9 @@ export class DiscordEmbassyGateway implements EmbassyGateway {
     const lang = (this.db ? (await getGuildConfig(this.db, n.guildId))?.language : null) ?? 'en';
     const guildName = this.client.guilds.cache.get(n.guildId)?.name ?? (await this.client.guilds.fetch(n.guildId).catch(() => null))?.name ?? '';
     const reason = t(lang, `em_revoked_${n.reason}` as 'em_revoked_office_lost');
-    try { await (await this.client.users.fetch(userId)).send({ content: t(lang, 'em_dm_revoked', { guild: esc(guildName), country: esc(n.countryId), reason }), allowedMentions: { parse: [] } }); return 'sent'; }
+    const text = t(lang, 'em_dm_revoked', { guild: esc(guildName), country: esc(n.countryId), reason });
+    const embed = buildCard(lang, { tone: 'warning', title: t(lang, 'em_dm_title'), body: text });
+    try { await (await this.client.users.fetch(userId)).send({ content: '', embeds: [embed], allowedMentions: { parse: [] } }); return 'sent'; }
     catch (e) { if (e instanceof DiscordAPIError && (e.code === 50007 || e.code === 10013)) return 'blocked'; throw mapDiscordError(e); }
   }
 }

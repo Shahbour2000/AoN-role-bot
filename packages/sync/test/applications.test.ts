@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applicationChannelName, channelMarker, parseChannelMarker } from '@aon/core';
-import { addAdminRole, createApplication, decideApplication, ensureGuild, getApplication, requeueChannel, setApprovalSettings, type Db } from '@aon/db';
+import { addAdminRole, createApplication, decideApplication, requestChannelClose, ensureGuild, getApplication, requeueChannel, setApprovalSettings, type Db } from '@aon/db';
 import { GatewayError, checkOpenChannel, reconcileApplications, sweepOrphanChannels, type ApplicationDeps, type ReviewChannelSpec } from '../src/index.js';
 import { freshDb } from './harness.js';
 import { FakeReview } from './fake-review.js';
@@ -75,13 +75,14 @@ describe('review channel creation', () => {
     expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', reviewChannelId: 'orphan-1' });
     expect(gw.calls.some((c) => c.startsWith('create:'))).toBe(false);
   });
-  it('an application decided while its channel was being created leaves no channel behind', async () => {
+  it('an application decided while its channel was being created keeps that channel (it is adopted, not thrown away)', async () => {
     const { db, gw, deps } = await world();
     const a = await open(db, 'u1');
     gw.hook.onCreate = async () => { await decideApplication(db, { id: a.id, guildId: G, decision: 'rejected', reviewerId: 'adm', now: at(1000) }); };
     await reconcileApplications(deps);
-    expect(gw.channels.size).toBe(0);
-    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'rejected', channelState: 'deleted' });
+    expect(gw.channels.size).toBe(1);
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'rejected', channelState: 'open' });
+    expect((await getApplication(db, a.id, a.guildId))!.reviewChannelId).not.toBeNull();
   });
   it('a rate limit pauses only that server and honours Retry-After', async () => {
     const { db, gw, deps, setNow } = await world();
@@ -103,15 +104,20 @@ describe('review channel creation', () => {
   });
 });
 
-describe('decisions close the channel and notify the applicant', () => {
-  it('approve: channel deleted, DM sent, row keeps the review channel id for history', async () => {
+describe('decisions keep the channel, notify the applicant, and only an administrator removes it', () => {
+  it('approve: the channel is KEPT, the DM is sent, and the row keeps the review channel id', async () => {
     const { db, gw, deps } = await world();
     const a = await open(db, 'u1'); await reconcileApplications(deps);
     await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', reason: 'welcome', now: at(MIN) });
     const s = await reconcileApplications(deps);
-    expect(s.channelsDeleted).toBe(1); expect(s.noticesSent).toBe(1); expect(gw.channels.size).toBe(0);
+    expect(s.channelsDeleted).toBe(0); expect(s.noticesSent).toBe(1); expect(gw.channels.size).toBe(1);
     expect(gw.dms).toEqual([{ guildId: G, applicationId: a.id, type: 'citizenship', seq: 1, outcome: 'approved', reason: 'welcome' }]);
-    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'deleted', noticeState: 'sent', reviewChannelId: 'chan-1' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', noticeState: 'sent', reviewChannelId: 'chan-1' });
+    // The administrator closes it: that is the ONLY path that removes the channel.
+    expect(await requestChannelClose(db, { id: a.id, guildId: G, actor: 'adm' })).toBe(true);
+    const c = await reconcileApplications(deps);
+    expect(c.channelsDeleted).toBe(1); expect(gw.channels.size).toBe(0);
+    expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('deleted');
   });
   it('closed DMs are recorded as failed, not retried, and never block the channel cleanup', async () => {
     const { db, gw, deps } = await world();
@@ -119,7 +125,7 @@ describe('decisions close the channel and notify the applicant', () => {
     await decideApplication(db, { id: a.id, guildId: G, decision: 'rejected', reviewerId: 'adm', now: at(MIN) });
     gw.dmMode = 'blocked';
     const s = await reconcileApplications(deps);
-    expect(s.noticesFailed).toBe(1); expect(gw.channels.size).toBe(0);
+    expect(s.noticesFailed).toBe(1); expect(gw.channels.size).toBe(1);
     expect((await getApplication(db, a.id, a.guildId))!.noticeState).toBe('failed');
     expect((await reconcileApplications(deps)).noticesFailed).toBe(0);
     expect(gw.dms).toHaveLength(0);
@@ -132,20 +138,21 @@ describe('decisions close the channel and notify the applicant', () => {
     for (let i = 0; i < 2; i++) { await reconcileApplications(deps); expect((await getApplication(db, a.id, a.guildId))!.noticeState).toBe('pending'); }
     await reconcileApplications(deps); expect((await getApplication(db, a.id, a.guildId))!.noticeState).toBe('failed');
   });
-  it('an expired application is closed, its channel removed and the applicant told', async () => {
+  it('an expired application keeps its channel and the applicant is told', async () => {
     const { db, gw, deps, setNow } = await world();
     const a = await open(db, 'u1'); await reconcileApplications(deps);
     setNow(at(8 * DAY));
     const s = await reconcileApplications(deps);
-    expect(s.expired).toBe(1); expect(gw.channels.size).toBe(0);
+    expect(s.expired).toBe(1); expect(gw.channels.size).toBe(1);
     expect(gw.dms.map((d) => d.outcome)).toEqual(['expired']);
-    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'expired', channelState: 'deleted', noticeState: 'sent' });
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'expired', channelState: 'open', noticeState: 'sent' });
   });
-  it('a channel that is already gone counts as deleted', async () => {
+  it('a channel that is already gone counts as closed', async () => {
     const { db, gw, deps } = await world();
     const a = await open(db, 'u1'); await reconcileApplications(deps);
     gw.channels.clear();
     await decideApplication(db, { id: a.id, guildId: G, decision: 'rejected', reviewerId: 'adm', now: at(MIN) });
+    await requestChannelClose(db, { id: a.id, guildId: G, actor: 'adm' });
     await reconcileApplications(deps);
     expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('deleted');
   });
@@ -153,6 +160,7 @@ describe('decisions close the channel and notify the applicant', () => {
     const { db, gw, deps, setNow } = await world();
     const a = await open(db, 'u1'); await reconcileApplications(deps);
     await decideApplication(db, { id: a.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: at(MIN) });
+    await requestChannelClose(db, { id: a.id, guildId: G, actor: 'adm' });
     gw.errors['delete'] = [new GatewayError('missing_permission', 'no', undefined, ['ManageChannels'])];
     expect((await reconcileApplications(deps)).channelFailures).toBe(1);
     expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ status: 'approved', channelState: 'pending_delete', channelAttempts: 1 });
@@ -230,7 +238,7 @@ describe('completion after approval survives a crash', () => {
 });
 
 describe('orphan sweep', () => {
-  it('deletes review channels of decided applications, adopts one for a pending application, only reports unknown markers', async () => {
+  it('never deletes the channel of a decided application, adopts one for a pending application, only reports unknown markers', async () => {
     const { db, gw, deps } = await world();
     const done = await open(db, 'u1', { wantsChannel: false });
     await decideApplication(db, { id: done.id, guildId: G, decision: 'approved', reviewerId: 'adm', now: at(MIN) });
@@ -241,11 +249,12 @@ describe('orphan sweep', () => {
     gw.channels.set('c-unknown', { guildId: G, spec: spec('11111111-1111-4111-8111-111111111111'), messages: new Map() });
     gw.channels.set('c-other-guild', { guildId: H, spec: spec(done.id), messages: new Map() });
     const rep = await sweepOrphanChannels(deps, G);
-    expect(rep).toEqual({ deleted: 1, adopted: 1, unknown: ['c-unknown'] });
-    expect([...gw.channels.keys()].sort()).toEqual(['c-other-guild', 'c-pend', 'c-unknown']);
+    // A decided ticket keeps its channel (the administrator closes it), so the sweep adopts and reports, and deletes nothing.
+    expect(rep).toEqual({ deleted: 0, adopted: 1, unknown: ['c-unknown'] });
+    expect([...gw.channels.keys()].sort()).toEqual(['c-done', 'c-other-guild', 'c-pend', 'c-unknown']);
     expect(await getApplication(db, pend.id, pend.guildId)).toMatchObject({ reviewChannelId: 'c-pend', channelState: 'open' });
   });
-  it('a delete that Discord refuses is not counted and is left for the next pass', async () => {
+  it('a channel of a decided application is left alone however often the sweep runs', async () => {
     const { db, gw, deps } = await world();
     const done = await open(db, 'u1', { wantsChannel: false });
     await decideApplication(db, { id: done.id, guildId: G, decision: 'rejected', reviewerId: 'adm', now: at(MIN) });
@@ -253,7 +262,8 @@ describe('orphan sweep', () => {
     gw.errors['delete'] = [new GatewayError('missing_permission', 'no')];
     expect(await sweepOrphanChannels(deps, G)).toEqual({ deleted: 0, adopted: 0, unknown: [] });
     expect(gw.channels.has('c-done')).toBe(true);
-    expect(await sweepOrphanChannels(deps, G)).toEqual({ deleted: 1, adopted: 0, unknown: [] });
+    expect(await sweepOrphanChannels(deps, G)).toEqual({ deleted: 0, adopted: 0, unknown: [] });
+    expect(gw.channels.has('c-done')).toBe(true);
   });
   it('an unreadable server is skipped, not guessed', async () => {
     const { gw, deps } = await world();

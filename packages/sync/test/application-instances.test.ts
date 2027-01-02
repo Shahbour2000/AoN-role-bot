@@ -101,11 +101,11 @@ describe('review channels across instances', () => {
     expect(logs.some((l) => l.includes('carries its marker while'))).toBe(true);
     expect(gw.calls.some((x) => x.startsWith('delete:'))).toBe(false);
   });
-  it('a channel created for an application that was decided meanwhile is deleted by the holder that owns the claim (marker + its own creation = evidence)', async () => {
+  it('a channel created for an application that was decided meanwhile is adopted (a decided ticket keeps its channel)', async () => {
     const { db, gw, insts } = await world(1); const a = await open(db, 'u1');
     gw.hook.onCreate = async () => { await decideApplication(db, { id: a.id, guildId: G, decision: 'rejected', reviewerId: 'adm', now: at(1000) }); };
     await reconcileApplications(insts[0]!);
-    expect(gw.channels.size).toBe(0); expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('deleted');
+    expect(gw.channels.size).toBe(1); expect((await getApplication(db, a.id, a.guildId))!.channelState).toBe('open');
   });
 });
 

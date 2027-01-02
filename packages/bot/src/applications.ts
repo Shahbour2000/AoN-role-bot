@@ -1,6 +1,6 @@
 import { parseApplicationButtonId } from '@aon/core';
 import { getApplication, hasAdminRole, type Db } from '@aon/db';
-import { closeApprovedChannel, noChannelGateway, reconcileApplications, reviewApplication, sweepAllOrphans, type ApplicationDeps, type Completer, type ReviewGateway } from '@aon/sync';
+import { closeTicketChannel, noChannelGateway, reconcileApplications, reviewApplication, sweepAllOrphans, type ApplicationDeps, type Completer, type ReviewGateway } from '@aon/sync';
 import type { BotDeps, ButtonInvocation, Reply } from './handlers.js';
 import { t, type Lang } from './messages.js';
 import { esc } from './shared.js';
@@ -23,7 +23,7 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
   // only way it goes away. Authorization is the same as for a decision, re-checked from what Discord reported for THIS click.
   if (parsed.action === 'close') {
     if (!inv.canManageGuild && !trusted) return reply(notice(lang, 'failure', 'ap_not_authorized'));
-    const r = await closeApprovedChannel({ db: deps.db, gateway: deps.reviewGateway ?? noChannelGateway }, { applicationId: parsed.applicationId, guildId: inv.guildId, actorId: inv.userId });
+    const r = await closeTicketChannel({ db: deps.db, gateway: deps.reviewGateway ?? noChannelGateway }, { applicationId: parsed.applicationId, guildId: inv.guildId, actorId: inv.userId });
     if (r === 'queued') { try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ } return reply(notice(lang, 'success', 'ap_channel_closing')); }
     return reply(r === 'not_found' ? notice(lang, 'info', 'ap_not_found') : notice(lang, 'warning', 'ap_channel_not_closable'));
   }
@@ -34,7 +34,7 @@ export async function handleApplicationButton(deps: BotDeps, inv: ButtonInvocati
     try { deps.onApplicationChange?.(); } catch { /* the worker polls anyway */ }
     return reply(notice(lang, decision === 'approved' ? 'success' : 'info', decision === 'approved' ? 'ap_done_approved' : 'ap_done_rejected',
       decision === 'approved' ? { name: esc(r.application.playerUsername ?? r.application.playerId) } : {},
-      decision === 'approved' ? { fields: [{ label: label(lang, 'next'), value: t(lang, 'ap_channel_kept'), inline: false }] } : {}));
+      { fields: [{ label: label(lang, 'next'), value: t(lang, 'ap_channel_kept'), inline: false }] }));
   }
   switch (r.code) {
     case 'NOT_AUTHORIZED': return reply(notice(lang, 'failure', 'ap_not_authorized'));

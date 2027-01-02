@@ -128,7 +128,8 @@ export class DiscordReviewGateway implements ReviewGateway {
     const guildName = this.client.guilds.cache.get(n.guildId)?.name ?? (await this.client.guilds.fetch(n.guildId).catch(() => null))?.name ?? '';
     try {
       const u = await this.client.users.fetch(userId);
-      await u.send({ content: renderNotice(lang, guildName, n), allowedMentions: { parse: [] } });
+      const notice = renderNotice(lang, guildName, n);
+      await u.send({ content: '', embeds: [notice.embed], allowedMentions: { parse: [] } });
       return 'sent';
     } catch (e) {
       if (e instanceof DiscordAPIError && (e.code === BLOCKED_DM || e.code === 10013)) return 'blocked';       // DMs closed / user gone: normal, recorded, never retried forever

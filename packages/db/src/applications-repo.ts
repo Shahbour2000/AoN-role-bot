@@ -164,13 +164,12 @@ export type DecideResult =
   | { ok: false; code: 'ALREADY_DECIDED'; status: ApplicationStatus; decidedBy: string | null }
   | { ok: false; code: 'EXPIRED' };
 /**
- * Channel bookkeeping that follows a terminal transition. An APPROVED application KEEPS its channel: the row stays `open`, which no worker treats as
- * work (only a pending application's channel is created, checked or repaired), so the decision, the granted roles and the game profile stay readable
- * until an administrator closes the channel by hand (ticket behaviour). A rejected / expired / cancelled application still queues its channel for
- * deletion, as before. `approvedExpr` is the SQL that is true for an approval in THIS statement (Postgres does not expose the new status by name in SET).
+ * Channel bookkeeping that follows a terminal transition. A decided application KEEPS its review channel in EVERY case (approved, rejected, expired,
+ * withdrawn): the decision, the reasons, the granted roles and the game profile stay readable, and the only thing that removes the channel is an
+ * administrator pressing Close. The row stays `open`, which no worker treats as work (only a pending application's channel is created, checked or
+ * repaired). `approvedExpr` is kept for the SQL shape; every terminal status now lands on the same state.
  */
-const channelAfterTerminal = (approvedExpr: string): string => `CASE WHEN ${approvedExpr} AND channel_state IN ('open','pending_create') THEN 'open'
-  WHEN channel_state IN ('open','pending_create') OR (channel_state='failed' AND review_channel_id IS NOT NULL) THEN 'pending_delete' ELSE channel_state END`;
+const channelAfterTerminal = (_terminalExpr: string): string => `CASE WHEN channel_state IN ('open','pending_create') OR (channel_state='failed' AND review_channel_id IS NOT NULL) THEN 'open' ELSE channel_state END`;
 
 /**
  * THE only way to approve or reject. One row lock decides the race: of two reviewers clicking at once exactly one wins and the other gets
@@ -293,14 +292,14 @@ export async function requeueChannel(db: Db, id: string, guildId: string, actor:
   });
 }
 /**
- * An administrator closed the ticket of an APPROVED application: queue its channel for deletion (the reconciler makes the Discord call).
- * Refused for anything that is not an approved application with a kept channel, so a wrong id can never remove a channel in use.
+ * An administrator closed a decided ticket: queue its channel for deletion (the reconciler makes the Discord call). Refused while the application is
+ * still pending, so a wrong id can never remove a channel that is still in use.
  */
 export async function requestChannelClose(db: Db, a: { id: string; guildId: string; actor: string | null }): Promise<boolean> {
   if (!isUuid(a.id)) return false;
   return db.tx(async (t) => {
     const { rows } = await t.query<Row>(`UPDATE applications SET channel_state='pending_delete', channel_attempts=0, channel_next_attempt_at=NULL, updated_at=now()
-      WHERE id=$1 AND guild_id=$2 AND status='approved' AND channel_state='open' AND review_channel_id IS NOT NULL RETURNING *`, [a.id, a.guildId]);
+      WHERE id=$1 AND guild_id=$2 AND status<>'pending' AND channel_state='open' AND review_channel_id IS NOT NULL RETURNING *`, [a.id, a.guildId]);
     if (!rows[0]) return false;
     await event(t, map(rows[0]), 'channel_close_requested', a.actor);
     return true;
@@ -430,6 +429,10 @@ export async function markChannelCreating(db: Db, app: Scoped, fence: number, no
 export async function recordChannelCreatedFenced(db: Db, app: Scoped, channelId: string, fence: number): Promise<'ok' | 'decided' | 'stale'> {
   const ok = (await db.query(`UPDATE applications SET review_channel_id=$2, channel_state='open', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND guild_id=$4 AND channel_fence=$3 AND status='pending' AND channel_state='pending_create' RETURNING id`, [app.id, channelId, fence, app.guildId])).rows.length > 0;
   if (ok) return 'ok';
+  // The decision landed while the create request was in flight. The channel exists, so it is ADOPTED instead of deleted: a decided ticket keeps its
+  // channel until an administrator closes it, and a channel nobody recorded would be an orphan.
+  const adopted = (await db.query(`UPDATE applications SET review_channel_id=$2, channel_state='open', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND guild_id=$4 AND channel_fence=$3 AND channel_state='pending_create' RETURNING id`, [app.id, channelId, fence, app.guildId])).rows.length > 0;
+  if (adopted) return 'ok';
   const r = (await db.query<{ channel_fence: string | number }>('SELECT channel_fence FROM applications WHERE id=$1 AND guild_id=$2', [app.id, app.guildId])).rows[0];
   return r && Number(r.channel_fence) !== fence ? 'stale' : 'decided';
 }
