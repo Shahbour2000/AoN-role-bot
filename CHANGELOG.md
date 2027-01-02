@@ -1,5 +1,14 @@
 # Changelog
 
+## One card style for every answer, and an approved ticket that stays
+No migration. New text in Arabic and English. Branch `feat/cards-and-ticket-channels` (not merged).
+**Added**
+- `cards.ts`: one frame for every answer that is not a data card (tone icon and colour, heading, sentence, fields, footer), with a plain-text fallback. The help menu is now a card with one section per audience; link status, the pending list, diagnostics and the verification ticket are cards with real fields.
+- Role-log entries are cards (member, role, added/removed, by) instead of one text line.
+**Changed**
+- A server that approves new citizens writes TWO verification-log entries: "linked, waiting for administrator approval" (with the request number) and "approved, roles granted". Both, and every other verification-log entry, now carry the player's game profile link.
+- An APPROVED application keeps its review channel. It is removed only when an administrator presses **Close channel** on the review message (rejected and expired tickets still close by themselves). The hourly orphan sweep never deletes a kept channel.
+
 ## Plan status: party and unit role cards checked in a browser
 Documentation only: no code, no migration, no new text.
 - The dashboard side of the country-wide party and unit roles was tried in Chromium; no defect found.

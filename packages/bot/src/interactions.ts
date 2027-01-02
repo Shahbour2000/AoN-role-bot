@@ -33,10 +33,11 @@ export function components(r: Reply) {
  */
 export async function sendWithEmbedFallback(r: Reply, send: (body: { content: string; components: ReturnType<typeof components>; embeds?: NonNullable<Reply['embed']>[]; allowedMentions: { parse: never[] } }) => Promise<unknown>): Promise<void> {
   const base = { components: components(r), allowedMentions: { parse: [] as never[] } };
+  // With an embed the content line is left empty: the card already carries the words (Reply.content repeats them for callers that read the reply).
   if (r.embed && validateEmbed(r.embed).length === 0) {
-    try { await send({ ...base, content: r.content, embeds: [r.embed] }); return; }
+    try { await send({ ...base, content: '', embeds: [r.embed] }); return; }
     catch (e) { if (r.fallback === undefined) throw e; /* fall through to plain text */ }
-  } else if (r.embed && r.fallback === undefined) { await send({ ...base, content: r.content, embeds: [r.embed] }); return; }   // legacy embed replies (profile card) keep their behaviour
+  } else if (r.embed && r.fallback === undefined) { await send({ ...base, content: '', embeds: [r.embed] }); return; }   // legacy embed replies (profile card) keep their behaviour
   await send({ ...base, content: r.fallback ?? r.content });
 }
 

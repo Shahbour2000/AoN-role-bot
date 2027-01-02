@@ -83,17 +83,23 @@ describe('citizenship approval: the review channel and the decision', () => {
     const data = [...ch.messages.values()][0]!; expect(data).toMatchObject({ playerId: 'p1', applicantDiscordId: 'u1', seq: 1 });
   });
 
-  it('approve: the member becomes a citizen with the roles, the channel is deleted and a DM tells them', async () => {
+  it('approve: the member becomes a citizen with the roles, the channel is KEPT and a DM tells them', async () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
     await h.work(); const app = await theApp(h);
     const reply = await press(h, `ap:approve:${app.id}`, { userId: 'adm', admin: true });
     expect(reply.content).toContain('Approved'); expect(h.kicks()).toBe(2);
     await h.work();
-    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ status: 'approved', decidedBy: 'adm', channelState: 'deleted', noticeState: 'sent' });
+    // An approved ticket keeps its channel: the decision, the roles and the profile stay readable until an administrator closes it.
+    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ status: 'approved', decidedBy: 'adm', channelState: 'kept', noticeState: 'sent' });
     expect((await getApplication(h.db, app.id, app.guildId))!.completedAt).not.toBeNull();
     expect((await findLinkForUser(h.db, 'A', 'u1'))?.status).toBe('verified');
     expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);
-    expect(h.gw.channels.size).toBe(0); expect(h.gw.dms).toMatchObject([{ outcome: 'approved', seq: 1, type: 'citizenship' }]);
+    expect(h.gw.channels.size).toBe(1); expect(h.gw.dms).toMatchObject([{ outcome: 'approved', seq: 1, type: 'citizenship' }]);
+    // Closing it is the administrator's own action, and it is the only thing that removes the channel.
+    expect((await press(h, `ap:close:${app.id}`, { userId: 'adm', admin: true })).content).toContain('closed');
+    await h.work();
+    expect(await getApplication(h.db, app.id, app.guildId)).toMatchObject({ channelState: 'deleted' });
+    expect(h.gw.channels.size).toBe(0);
   });
   it('reject: no link, no roles, the channel is deleted and the member is told', async () => {
     const h = await approvalWorld(); h.discord.give('A', 'u1'); await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });

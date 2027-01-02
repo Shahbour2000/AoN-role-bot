@@ -61,9 +61,13 @@ export function cardFallback(lang: Lang, s: CardSpec): string {
   return `${head}${body}${fields}`;
 }
 
-/** A reply that is a card: empty content (nothing is duplicated above the embed) plus the plain-text fallback. */
+/**
+ * A reply that is a card. `content` carries the same words as `fallback` (so anything that reads a reply without rendering it, tests included, sees the
+ * answer), and the adapter sends an empty content line whenever an embed is present, so the message is the card and nothing is printed twice.
+ */
 export function cardReply(lang: Lang, s: CardSpec): Reply {
-  return { content: '', embed: buildCard(lang, s), fallback: cardFallback(lang, s) };
+  const text = cardFallback(lang, s);
+  return { content: text, embed: buildCard(lang, s), fallback: text };
 }
 
 /**
