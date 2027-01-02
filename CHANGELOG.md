@@ -1,5 +1,12 @@
 # Changelog
 
+## The AoN logo, everywhere, with its own frame as the only edge
+No migration. The artwork is the owner's file (`brand/source/aon-role-bot-logo.png`), untouched: every size below is a plain downscale of it. Branch `feat/cards-and-ticket-channels` (not merged).
+**Changed**
+- The site carries the AoN logo instead of the placeholder marks: the hero, the header of the landing and the two legal pages, the dashboard rail and the dashboard's phone header. `scripts/make-brand-assets.py` regenerates every size (PNG + WebP, favicons, apple-touch-icon, the Discord avatar and banner, the OG image) from the two source files.
+- The logo is drawn with nothing of ours around it: no card, padding, radius, border or shadow. The page also clips the artwork to its own thin gold frame, because the file has a few percent of flat black outside that frame which otherwise reads as a card behind the logo. The frame is the only edge.
+- `site.webmanifest` and an OG image so a shared link and an installed app both show the logo.
+
 ## One card style for every answer, and a decided ticket that keeps its channel
 No migration. New text in Arabic and English. Branch `feat/cards-and-ticket-channels` (not merged).
 **Added**

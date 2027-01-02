@@ -1,0 +1,15 @@
+{
+  "name": "AoN Role Bot",
+  "short_name": "AoN Bot",
+  "description": "Age of Nations role management for Discord: verify, link and keep roles in sync.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d0d0e",
+  "theme_color": "#0d0d0e",
+  "icons": [
+    { "src": "/static/brand/mark-64.png", "sizes": "64x64", "type": "image/png" },
+    { "src": "/static/brand/mark-128.png", "sizes": "128x128", "type": "image/png" },
+    { "src": "/static/brand/mark-256.png", "sizes": "256x256", "type": "image/png" },
+    { "src": "/static/brand/logo-full-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
