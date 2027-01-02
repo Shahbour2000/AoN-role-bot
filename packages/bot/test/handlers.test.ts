@@ -77,7 +77,7 @@ describe('/link-status', () => {
     const h = await botSetup();
     const a = inv({ group: 'link-status' }); await handleCommand(h.deps, a.i); expect(a.last().content).toMatch(/no linked account/);
     await forceLink(h.db, { guildId: 'A', adminId: 'm', discordUserId: 'u1', playerId: 'p1', username: 'Alpha' });
-    const b = inv({ group: 'link-status' }); await handleCommand(h.deps, b.i); const shown = JSON.stringify(b.last()); expect(shown).toContain('Alpha'); expect(shown).not.toContain('p1');   // the answer is a card: the name is a field, the raw id never is
+    const b = inv({ group: 'link-status' }); await handleCommand(h.deps, b.i); const shown = JSON.stringify(b.last()).replace(/https?:\/\/[^"\\\s]+/g, '<url>'); expect(shown).toContain('Alpha'); expect(shown).not.toContain('p1');   // a card: the name is a field, and the raw id may appear only inside the profile URL
   });
 });
 
