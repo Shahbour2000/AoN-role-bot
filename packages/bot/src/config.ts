@@ -9,7 +9,8 @@ export function loadConfig(env: Record<string, string | undefined>): BotConfig {
   // `||`, not `??`: a blank line in .env is an empty string, and must mean "use the default".
   const api = env['AON_API_BASE_URL'] || 'https://app.ageofnations.world/api/v1';
   try { if (new URL(api).protocol !== 'https:') problems.push('AON_API_BASE_URL must be https'); } catch { problems.push('AON_API_BASE_URL is not a valid URL'); }
-  const pub = (env['AON_PUBLIC_BASE_URL'] || env['APP_BASE_URL'] || '').trim(); if (pub) { try { if (new URL(pub).protocol !== 'https:') problems.push('AON_PUBLIC_BASE_URL must be https'); } catch { problems.push('AON_PUBLIC_BASE_URL is not a valid URL'); } }
+  // http is allowed only for a local instance, the same rule the web package applies to APP_BASE_URL (a self-hosted container check runs on localhost).
+  const pub = (env['AON_PUBLIC_BASE_URL'] || env['APP_BASE_URL'] || '').trim(); if (pub) { try { const u = new URL(pub); if (u.protocol !== 'https:' && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') problems.push('AON_PUBLIC_BASE_URL must be https (http is allowed only for localhost)'); } catch { problems.push('AON_PUBLIC_BASE_URL is not a valid URL'); } }
   const media = env['AON_MEDIA_BASE_URL']; if (media) { try { if (new URL(media).protocol !== 'https:') problems.push('AON_MEDIA_BASE_URL must be https'); } catch { problems.push('AON_MEDIA_BASE_URL is not a valid URL'); } }
   // The hosting provider's SERVER_PORT wins; PORT is only a fallback (then 8080). A BLANK variable counts as unset (the Dockerfile healthcheck's `||` does the same);
   // a non-blank value must be a whole number written with digits only, 1-65535, and the error names the variable that was read.

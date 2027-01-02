@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ADMIN_UNFENCED, CHANNEL_SETTLE_MS, claimChannelWork, claimChannelWorkById, claimCompletions, claimNotices, createApplication, decideApplication, deferChannelWork, ensureGuild,
   getApplication, markChannelCreating, markNoticeSending, recordChannelCreated, recordChannelCreatedFenced, recordChannelDeleted, recordChannelFailure, recordCompletion, recordMessagePosted,
-  clearChannelIntent, migrate, recordNotice, recordNoticeUnconfirmed, releaseChannelClaim, releaseCompletionClaim, releaseNoticeClaim, requeueUnconfirmedNotice, scheduleChannelCheck, type Db,
+  clearChannelIntent, migrate, recordNotice, recordNoticeUnconfirmed, releaseChannelClaim, releaseCompletionClaim, releaseNoticeClaim, requestChannelClose, requeueUnconfirmedNotice, scheduleChannelCheck, type Db,
 } from '../src/index.js';
 import { MIGRATIONS_DIR, emptyDb, freshDb } from './helpers.js';
 
@@ -119,7 +119,9 @@ describe('channel work claims', () => {
 
 describe('releasing a claim only ever releases YOUR claim', () => {
   it('a stale worker\'s release leaves the newer holder\'s live lease untouched (channel, notice and completion)', async () => {
-    const db = await world(); const a = await open(db, 'u1', { wantsChannel: true }); await approve(db, a.id);
+    // A decided ticket keeps its channel, so approving queues no delete: the channel work fenced here is the one an administrator's Close queues.
+    const db = await world(); const a = await open(db, 'u1', { wantsChannel: true }); await recordChannelCreated(db, a, 'c-1'); await approve(db, a.id);
+    await requestChannelClose(db, { id: a.id, guildId: A, actor: 'adm' });
     const lease = async (col: string) => (await db.query<{ l: Date | null }>(`SELECT ${col}_lease_expires_at AS l FROM applications WHERE id=$1`, [a.id])).rows[0]!.l;
     const ch1 = (await claimChannelWork(db, { owner: 'w1', now: at(MIN) }))[0]!;  const nt1 = (await claimNotices(db, { owner: 'w1', now: at(MIN) }))[0]!;  const cp1 = (await claimCompletions(db, { owner: 'w1', now: at(MIN) }))[0]!;
     const ch2 = (await claimChannelWork(db, { owner: 'w2', now: at(30 * MIN) }))[0]!; const nt2 = (await claimNotices(db, { owner: 'w2', now: at(30 * MIN) }))[0]!; const cp2 = (await claimCompletions(db, { owner: 'w2', now: at(30 * MIN) }))[0]!;
@@ -259,7 +261,7 @@ describe('migration 0024 on top of the exact Phase 5 schema (0023) with represen
     expect(cols.length).toBe(5); expect(cols.every((r) => Number(r.channel_fence) === 0 && Number(r.notice_fence) === 0 && Number(r.completion_fence) === 0 && !r.channel_lease_expires_at && !r.channel_creating_since && !r.notice_sending_since && !r.notice_error)).toBe(true);
     expect((await migrate(db, MIGRATIONS_DIR)).applied).toEqual([]);                             // idempotent
     // the engine now works on the OLD rows, per server
-    const work = await claimChannelWork(db, { owner: 'w', kind: 'work', now: at(MIN) }); expect(work.map((c) => c.app.id).sort()).toEqual([waiting.id, other.id, approved.id, done.id].sort());   // two creates + the two deletes that approving queued
+    const work = await claimChannelWork(db, { owner: 'w', kind: 'work', now: at(MIN) }); expect(work.map((c) => c.app.id).sort()).toEqual([waiting.id, other.id].sort());   // two creates; a decided ticket keeps its channel, so approving queues no delete
     const checks = await claimChannelWork(db, { owner: 'w', kind: 'check', now: at(MIN) }); expect(checks.map((c) => c.app.id)).toEqual([pendingOpen.id]);
     expect((await claimNotices(db, { owner: 'w', now: at(MIN) })).map((c) => c.app.id)).toEqual([approved.id]);                // `done` already has its notice
     expect((await claimCompletions(db, { owner: 'w', now: at(MIN) })).map((c) => c.app.id)).toEqual([approved.id]);

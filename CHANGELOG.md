@@ -1,13 +1,17 @@
 # Changelog
 
-## One card style for every answer, and an approved ticket that stays
+## One card style for every answer, and a decided ticket that keeps its channel
 No migration. New text in Arabic and English. Branch `feat/cards-and-ticket-channels` (not merged).
 **Added**
 - `cards.ts`: one frame for every answer that is not a data card (tone icon and colour, heading, sentence, fields, footer), with a plain-text fallback. The help menu is now a card with one section per audience; link status, the pending list, diagnostics and the verification ticket are cards with real fields.
 - Role-log entries are cards (member, role, added/removed, by) instead of one text line.
+- One event badge per log entry (linked, waiting, approved, rejected, role added / removed, sync), drawn in the bot's own palette and served from `/static/brand/log/`. `scripts/make-log-images.py` regenerates them; the badge is the log card's thumbnail, and no other card carries one.
 **Changed**
 - A server that approves new citizens writes TWO verification-log entries: "linked, waiting for administrator approval" (with the request number) and "approved, roles granted". Both, and every other verification-log entry, now carry the player's game profile link.
-- An APPROVED application keeps its review channel. It is removed only when an administrator presses **Close channel** on the review message (rejected and expired tickets still close by themselves). The hourly orphan sweep never deletes a kept channel.
+- A DECIDED application (approved, rejected, expired or withdrawn) keeps its review channel in every case: nothing closes it automatically. It is removed only when an administrator presses **Close channel** on the review message, and the hourly orphan sweep never deletes a kept channel.
+**Fixed**
+- `AON_PUBLIC_BASE_URL` accepts http for localhost, the rule `APP_BASE_URL` already had, so a self-hosted container check can start the bot.
+- The two application-claim tests that assumed approving queues a channel delete now follow the kept-channel rule.
 
 ## Plan status: party and unit role cards checked in a browser
 Documentation only: no code, no migration, no new text.
