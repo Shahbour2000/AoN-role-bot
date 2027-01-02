@@ -85,12 +85,14 @@ describe('channel work claims', () => {
     await clearChannelIntent(db, a, c1.fence); expect((await getApplication(db, a.id, a.guildId))!.channelCreatingSince).not.toBeNull();      // stale: refused
     await clearChannelIntent(db, a, c2.fence); expect((await getApplication(db, a.id, a.guildId))!.channelCreatingSince).toBeNull();
   });
-  it('an application decided while the channel was being made is reported as `decided`, not `stale`', async () => {
+  it('an application decided while the channel was being made adopts that channel instead of calling the worker stale', async () => {
     const db = await world(); const a = await open(db, 'u1', { wantsChannel: true });
     const c = (await claimChannelWork(db, { owner: 'w1', now: at(MIN) }))[0]!;
     await markChannelCreating(db, a, c.fence, at(MIN));
     await decideApplication(db, { id: a.id, guildId: A, decision: 'rejected', reviewerId: 'adm', now: at(2 * MIN) });
-    expect(await recordChannelCreatedFenced(db, a, 'chan-1', c.fence)).toBe('decided');
+    // A decided ticket keeps its channel: the worker records the one it made, and the row stays 'open' until an administrator closes it.
+    expect(await recordChannelCreatedFenced(db, a, 'chan-1', c.fence)).toBe('ok');
+    expect(await getApplication(db, a.id, a.guildId)).toMatchObject({ channelState: 'open', reviewChannelId: 'chan-1' });
   });
   it('the unfenced recovery path is refused while a worker holds a live lease, and works once nobody does', async () => {
     const db = await world(); const a = await open(db, 'u1', { wantsChannel: true });
