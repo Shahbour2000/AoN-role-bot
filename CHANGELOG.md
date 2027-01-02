@@ -19,6 +19,7 @@ No migration. New text in Arabic and English. Branch `feat/cards-and-ticket-chan
 **Fixed**
 - `AON_PUBLIC_BASE_URL` accepts http for localhost, the rule `APP_BASE_URL` already had, so a self-hosted container check can start the bot.
 - The two application-claim tests that assumed approving queues a channel delete now follow the kept-channel rule.
+- A channel whose creation was in flight when the ticket was decided is ADOPTED and recorded (`review_channel_id`), instead of being left as an orphan the sweep has to find: the adoption no longer requires the row to still be `pending_create`, which the decision had already changed.
 
 ## Plan status: party and unit role cards checked in a browser
 Documentation only: no code, no migration, no new text.

@@ -431,7 +431,7 @@ export async function recordChannelCreatedFenced(db: Db, app: Scoped, channelId:
   if (ok) return 'ok';
   // The decision landed while the create request was in flight. The channel exists, so it is ADOPTED instead of deleted: a decided ticket keeps its
   // channel until an administrator closes it, and a channel nobody recorded would be an orphan.
-  const adopted = (await db.query(`UPDATE applications SET review_channel_id=$2, channel_state='open', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND guild_id=$4 AND channel_fence=$3 AND channel_state='pending_create' RETURNING id`, [app.id, channelId, fence, app.guildId])).rows.length > 0;
+  const adopted = (await db.query(`UPDATE applications SET review_channel_id=$2, channel_state='open', channel_attempts=0, channel_next_attempt_at=NULL, channel_error=NULL, channel_creating_since=NULL, updated_at=now() WHERE id=$1 AND guild_id=$4 AND channel_fence=$3 AND review_channel_id IS NULL RETURNING id`, [app.id, channelId, fence, app.guildId])).rows.length > 0;
   if (adopted) return 'ok';
   const r = (await db.query<{ channel_fence: string | number }>('SELECT channel_fence FROM applications WHERE id=$1 AND guild_id=$2', [app.id, app.guildId])).rows[0];
   return r && Number(r.channel_fence) !== fence ? 'stale' : 'decided';
