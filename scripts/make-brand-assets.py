@@ -21,9 +21,10 @@ BRAND = Path(__file__).resolve().parent.parent / "packages" / "web" / "public" /
 SRC_LOGO = BRAND / "source" / "aon-role-bot-logo.png"
 SRC_BANNER = BRAND / "source" / "aon-role-bot-banner.png"
 
-# Discord's own guidance: the avatar is shown in a circle, the banner is a 16:9 area.
+# Discord's own guidance: the avatar is shown in a circle; the Bot page's Banner field asks for 680x240 (17:6), which is the
+# shape the artwork already has, so the banner is made at three times that size and nothing of it is cropped.
 AVATAR_PX = 1024
-BANNER_W, BANNER_H = 1920, 1080
+BANNER_W, BANNER_H = 2040, 720
 
 
 def save(img: Image.Image, name: str, **kw) -> None:
@@ -66,15 +67,15 @@ def main() -> int:
     # Discord: the bot avatar is shown in a circle, so it is the whole logo, square, nothing cropped.
     save(scaled(logo, AVATAR_PX), "bot-avatar-1024.png")
 
-    # Discord banner: a 16:9 canvas. The banner is wider than that, so it is fitted by WIDTH and the canvas is filled with the
-    # banner's own corner colour above and below: nothing of the artwork is lost, and Discord's crop cannot cut the wordmark.
+    # Discord banner: a 17:6 canvas, the shape the Bot page asks for. The artwork is fitted by WIDTH and the canvas is filled with
+    # its own corner colour above and below, so nothing of the artwork is lost and Discord's crop cannot cut the wordmark.
     if SRC_BANNER.exists():
         banner = Image.open(SRC_BANNER).convert("RGB")
         corner = banner.getpixel((4, 4))
         fitted = banner.resize((BANNER_W, round(banner.height * BANNER_W / banner.width)), Image.LANCZOS)
         canvas = Image.new("RGB", (BANNER_W, BANNER_H), corner)
         canvas.paste(fitted, (0, (BANNER_H - fitted.height) // 2))
-        save(canvas, "bot-banner-1920x1080.png")
+        save(canvas, "bot-banner-2040x720.png")
         save(banner.resize((1200, round(banner.height * 1200 / banner.width)), Image.LANCZOS), "og-banner.png")
     return 0
 
