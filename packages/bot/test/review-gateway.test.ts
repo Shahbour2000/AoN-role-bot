@@ -117,13 +117,13 @@ describe('finding and deleting review channels', () => {
 });
 
 describe('the review message and notices', () => {
-  it('posts one embed with Approve / Reject buttons that carry only the application id, and pings nobody', async () => {
+  it('posts one embed with Approve / Reject / Close buttons that carry only the application id, and pings nobody', async () => {
     const { db } = await botSetup(); const d = fakeDiscord();
     expect(await new DiscordReviewGateway(d.client, db).postReviewMessage('G', 'text', data())).toEqual({ id: 'msg1' });
     const m = d.calls.sent[0]! as { embeds: { title: string; fields: { name: string; value: string }[] }[]; components: { toJSON(): { components: { custom_id: string; style: number }[] } }[]; allowedMentions: { parse: string[] } };
     expect(m.allowedMentions).toEqual({ parse: [] }); expect(m.embeds).toHaveLength(1);
     const ids = m.components[0]!.toJSON().components.map((b) => b.custom_id);
-    expect(ids.map((i) => parseApplicationButtonId(i)?.action)).toEqual(['approve', 'reject']); for (const i of ids) expect(i).toContain(APP);
+    expect(ids.map((i) => parseApplicationButtonId(i)?.action)).toEqual(['approve', 'reject', 'close']); for (const i of ids) expect(i).toContain(APP);
   });
   it('a missing review channel is reported as not_found; a message that vanished is "gone", not an error', async () => {
     const { db } = await botSetup(); const g = new DiscordReviewGateway(fakeDiscord().client, db);
@@ -151,7 +151,7 @@ describe('rendering', () => {
     expect(f['Game profile']).toContain('https://app.ageofnations.world/player/p-77'); expect(playerProfileUrl('p 7/x')).toBe('https://app.ageofnations.world/player/p%207%2Fx');
     expect(f['Submitted']).toBe('<t:1796119200:F>'); expect(f['Expires']).toBe('<t:1796724000:R>');
     expect(m.embed.description).toContain('Verified'); expect(m.content).toBe('');
-    expect(m.buttons.map((b) => [parseApplicationButtonId(b.id)?.action, b.label, b.style])).toEqual([['approve', 'Approve', 'success'], ['reject', 'Reject', 'danger']]);
+    expect(m.buttons.map((b) => [parseApplicationButtonId(b.id)?.action, b.label, b.style])).toEqual([['approve', 'Approve', 'success'], ['reject', 'Reject', 'danger'], ['close', 'Close channel', 'secondary']]);
   });
   it('is honest when the link was not proven by company name', () => {
     const m = renderReviewMessage('en', data({ payload: { proof: 'admin_forced' } }));
@@ -161,7 +161,7 @@ describe('rendering', () => {
     const m = renderReviewMessage('ar', data(), {});
     expect(m.embed.title).toContain('المواطنة'); expect(m.embed.title).toContain('7');
     expect(JSON.stringify(m.embed)).toContain('https://app.ageofnations.world/player/p-77');
-    expect(m.buttons.map((b) => b.label)).toEqual(['قبول', 'رفض']);
+    expect(m.buttons.map((b) => b.label)).toEqual(['قبول', 'رفض', 'قفل القناة']);
   });
   it('notices: reason shown only for rejections, markdown stripped, both languages', () => {
     const n = (outcome: ApplicationNotice['outcome'], reason: string | null): ApplicationNotice => ({ guildId: 'G', applicationId: APP, type: 'citizenship', seq: 4, outcome, reason });

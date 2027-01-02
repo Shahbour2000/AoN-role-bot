@@ -192,7 +192,7 @@ export async function handleCommand(deps: BotDeps, inv: Invocation): Promise<voi
       const nm = esc(l.username ?? l.playerId); const pending = l.status === 'pending';
       const fields = [
         { label: label(lang, 'account'), value: `<@${inv.userId}>` },
-        { label: label(lang, 'player'), value: `**${nm}**\n\`${l.playerId}\`` },
+        { label: label(lang, 'player'), value: `**${nm}**` },
         { label: label(lang, 'status'), value: pending ? t(lang, 'card_st_pending') : t(lang, 'card_st_linked') },
         { label: label(lang, 'profile'), value: `[${t(lang, 'ap_open_profile')}](${playerProfileUrl(l.playerId)})` },
         ...(pending ? [] : [{ label: label(lang, 'last_sync'), value: l.lastSyncedAt ? `<t:${Math.floor(l.lastSyncedAt.getTime() / 1000)}:R>` : t(lang, 'never') }]),

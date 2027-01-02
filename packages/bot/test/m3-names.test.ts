@@ -9,7 +9,9 @@ import { handleCommand } from '../src/index.js';
 const NOW = new Date('2026-11-21T10:00:00Z');
 const ev = (o: Partial<VerificationEvent> = {}): VerificationEvent => ({ id: 'e1', guildId: 'A', kind: 'verified', discordUserId: '111222333', playerId: 'usr_abc', playerUsername: 'Abu_Dujana', attemptId: null, payload: {}, createdAt: NOW, status: 'pending', attempts: 0, nextAttemptAt: NOW, lastError: null, sentAt: null, channelId: null, messageId: null, fence: 1, ...o });
 const field = (e: ReturnType<typeof buildVerificationLogEmbed>, name: string) => e.fields?.find((f) => f.name === name)?.value ?? '';
-const text = (e: ReturnType<typeof buildVerificationLogEmbed>) => JSON.stringify(e);
+// The game profile link has to carry the player id (that is what the URL is), so it is taken out before the "no raw ids as text" rule is applied:
+// what the rule forbids is an id standing in for a name.
+const text = (e: ReturnType<typeof buildVerificationLogEmbed>) => JSON.stringify(e).replace(/https:\/\/app\.ageofnations\.world\/player\/[^")\\]+/g, 'PROFILE');
 
 describe('verification log embed: names instead of ids (M3)', () => {
   it('shows the recorded Discord names and the player name, no raw ids', () => {

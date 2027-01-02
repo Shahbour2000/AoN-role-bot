@@ -114,7 +114,7 @@ async function create(c: VerifyCtx, lang: Lang, playerId: string, username: stri
   const exp = `<t:${Math.floor(r.expiresAt.getTime() / 1000)}:R>`;
   return { ...cardReply(lang, { tone: 'info', title: t(lang, 'card_title_ticket'), body: t(lang, 'vt_instructions', { name: esc(username ?? playerId), id: playerId, code: r.code, exp }),
     fields: [
-      { label: label(lang, 'account'), value: `**${esc(username ?? playerId)}**\n\`${playerId}\`` },
+      { label: label(lang, 'account'), value: `**${esc(username ?? playerId)}**` },
       { label: label(lang, 'profile'), value: `[${t(lang, 'ap_open_profile')}](${playerProfileUrl(playerId)})` },
       { label: label(lang, 'expires'), value: exp },
     ] }), buttons: ticketButtons(lang, r.attemptId) };

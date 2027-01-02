@@ -19,9 +19,9 @@ async function world(guilds = ['A'], log: string[] = ['A']) {
 }
 
 describe('verification events in the real ticket flow', () => {
-  it('a successful verification records ONE `verified` event with the granted roles, wakes the worker, and the reply carries the sync card with a plain fallback', async () => {
+  it('a successful verification records ONE `verified` event with the granted roles, wakes the worker, and the reply is a success card with the roles and a plain fallback', async () => {
     const h = await world(); h.discord.give('A', 'u1'); const { result, code } = await verifyViaTicket(h, { playerId: 'p1', username: 'Alpha' });
-    expect(result.content).toContain('Verified'); expect(result.embed?.title).toContain('Member sync'); expect(result.fallback).toContain('Verified'); expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);
+    expect(result.content).toContain('Verified'); expect(result.embed?.title).toContain('Done'); expect(JSON.stringify(result.embed)).toContain('Roles'); expect(result.fallback).toContain('Verified'); expect(h.discord.has('A', 'u1').has(ROLE.pres)).toBe(true);
     const ev = await h.events(); expect(ev).toHaveLength(1);
     expect(ev[0]).toMatchObject({ guild_id: 'A', kind: 'verified', status: 'pending', discord_user_id: 'u1', player_id: 'p1' }); expect(ev[0]!.payload).toMatchObject({ rolesAdded: [ROLE.pres], syncOutcome: 'updated', displacedLegacy: false });
     expect(h.kicks()).toBe(1); expect(JSON.stringify(await h.db.query('SELECT * FROM verification_log_events'))).not.toContain(code.slice(4));       // the code is never stored
