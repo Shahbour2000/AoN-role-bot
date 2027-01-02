@@ -1,6 +1,6 @@
 import { firstNonBlank, parseMigrationMode, parseMigrationWaitMs, parseOnOffEnv, parseStatementTimeoutMs } from '@aon/db';
 
-export interface BotConfig { /** AON_MIGRATIONS_WAIT_MS (validated; default 120000) */ migrationWaitMs: number; mediaBaseUrl: string | undefined; databaseUrl: string; discordToken: string; clientId: string; devGuildId: string | undefined; apiBaseUrl: string; port: number; /** DATABASE_STATEMENT_TIMEOUT_MS (0 = no startup parameter; see db/src/pg.ts) */ dbStatementTimeoutMs: number; dbSsl: boolean }
+export interface BotConfig { /** AON_MIGRATIONS_WAIT_MS (validated; default 120000) */ migrationWaitMs: number; mediaBaseUrl: string | undefined; /** Where the site (and so the log images under /static/brand/log) is reachable. Optional: without it the log cards simply carry no image. */ publicBaseUrl: string | undefined; databaseUrl: string; discordToken: string; clientId: string; devGuildId: string | undefined; apiBaseUrl: string; port: number; /** DATABASE_STATEMENT_TIMEOUT_MS (0 = no startup parameter; see db/src/pg.ts) */ dbStatementTimeoutMs: number; dbSsl: boolean }
 
 /** Fails fast with a precise list of problems; never echoes secret values. */
 export function loadConfig(env: Record<string, string | undefined>): BotConfig {
@@ -9,6 +9,7 @@ export function loadConfig(env: Record<string, string | undefined>): BotConfig {
   // `||`, not `??`: a blank line in .env is an empty string, and must mean "use the default".
   const api = env['AON_API_BASE_URL'] || 'https://app.ageofnations.world/api/v1';
   try { if (new URL(api).protocol !== 'https:') problems.push('AON_API_BASE_URL must be https'); } catch { problems.push('AON_API_BASE_URL is not a valid URL'); }
+  const pub = (env['AON_PUBLIC_BASE_URL'] || env['APP_BASE_URL'] || '').trim(); if (pub) { try { if (new URL(pub).protocol !== 'https:') problems.push('AON_PUBLIC_BASE_URL must be https'); } catch { problems.push('AON_PUBLIC_BASE_URL is not a valid URL'); } }
   const media = env['AON_MEDIA_BASE_URL']; if (media) { try { if (new URL(media).protocol !== 'https:') problems.push('AON_MEDIA_BASE_URL must be https'); } catch { problems.push('AON_MEDIA_BASE_URL is not a valid URL'); } }
   // The hosting provider's SERVER_PORT wins; PORT is only a fallback (then 8080). A BLANK variable counts as unset (the Dockerfile healthcheck's `||` does the same);
   // a non-blank value must be a whole number written with digits only, 1-65535, and the error names the variable that was read.
@@ -18,7 +19,7 @@ export function loadConfig(env: Record<string, string | undefined>): BotConfig {
   let migrationWaitMs = 0; try { migrationWaitMs = parseMigrationWaitMs(env['AON_MIGRATIONS_WAIT_MS']); } catch (e) { problems.push((e as Error).message); }
   let dbStatementTimeoutMs = 0; try { dbStatementTimeoutMs = parseStatementTimeout(env['DATABASE_STATEMENT_TIMEOUT_MS']); } catch (e) { problems.push((e as Error).message); }
   if (problems.length) throw new Error(`Invalid configuration:\n - ${problems.join('\n - ')}`);
-  return { migrationWaitMs, dbStatementTimeoutMs, mediaBaseUrl: env['AON_MEDIA_BASE_URL'], databaseUrl: env['DATABASE_URL']!, discordToken: env['DISCORD_BOT_TOKEN']!, clientId: env['DISCORD_CLIENT_ID']!, devGuildId: env['DISCORD_DEV_GUILD_ID'], apiBaseUrl: api, port, dbSsl: env['DATABASE_SSL'] === 'true' };
+  return { migrationWaitMs, dbStatementTimeoutMs, mediaBaseUrl: env['AON_MEDIA_BASE_URL'], publicBaseUrl: pub || undefined, databaseUrl: env['DATABASE_URL']!, discordToken: env['DISCORD_BOT_TOKEN']!, clientId: env['DISCORD_CLIENT_ID']!, devGuildId: env['DISCORD_DEV_GUILD_ID'], apiBaseUrl: api, port, dbSsl: env['DATABASE_SSL'] === 'true' };
 }
 
 /** AON_INTERACTIONS: on (default) / off. Anything else is a startup error, not a silent default. */

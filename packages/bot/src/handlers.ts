@@ -77,6 +77,8 @@ export interface BotDeps {
   onApplicationChange?: () => void;
   /** Where relative avatar paths live (UNVERIFIED assumption about the game's media host; configurable). */
   mediaBaseUrl?: string;
+  /** The site's own base URL: log cards take their event image from `<publicBaseUrl>/static/brand/log/...`. Absent = no image. */
+  publicBaseUrl?: string;
   discord: DiscordGateway;
   now?: () => Date;
   httpStats?: () => HttpStats;

@@ -79,7 +79,7 @@ async function main() {
   const templateGateway = new DiscordTemplateGateway(client);          // server templates: read + create only (no delete / edit anywhere)
   const deps: BotDeps = { db, game, discord,
     panelPublisher, reviewGateway, embassyGateway,
-    httpStats: () => ({ ...game.http.stats }), log, ...(cfg.mediaBaseUrl ? { mediaBaseUrl: cfg.mediaBaseUrl } : {}) };
+    httpStats: () => ({ ...game.http.stats }), log, ...(cfg.mediaBaseUrl ? { mediaBaseUrl: cfg.mediaBaseUrl } : {}), ...(cfg.publicBaseUrl ? { publicBaseUrl: cfg.publicBaseUrl } : {}) };
 
   client.on(Events.GuildCreate, (g) => { onGuildInstalled(db, g.id, g.name).catch((e) => log(`guildCreate failed: ${e instanceof Error ? e.message : e}`)); });
   // AON_INTERACTIONS=off: this instance keeps its gateway connection (workers, role sync) but does NOT handle commands, buttons or modals and does NOT register commands.
@@ -122,7 +122,7 @@ async function main() {
     // roles of ended links that could not be taken off at once (and all of them as a second pass: removing an absent role is harmless)
     const removals = startPeriodic({ name: 'role removal', fn: () => processRoleRemovals({ db, discord, log }), intervalMs: 60_000, log });
     life.onRelease('role removal worker', () => removals.stop());
-    const roleLog = startRoleLogWorker({ db, log, send: async (guildId, channelId, body) => {
+    const roleLog = startRoleLogWorker({ db, log, ...(cfg.publicBaseUrl ? { publicBaseUrl: cfg.publicBaseUrl } : {}), send: async (guildId, channelId, body) => {
       const ch = await client.channels.fetch(channelId);
       if (!ch?.isSendable() || !('guildId' in ch) || ch.guildId !== guildId) throw new Error('channel is not in this server');
       await ch.send({ content: body.content, ...(body.embed ? { embeds: [body.embed] } : {}), allowedMentions: { parse: [] } });
@@ -138,7 +138,7 @@ async function main() {
       put: () => rest.put(cfg.devGuildId ? Routes.applicationGuildCommands(cfg.clientId, cfg.devGuildId) : Routes.applicationCommands(cfg.clientId), { body }) });
   })() : (log('commands: not registered by this instance (AON_INTERACTIONS=off)'), null);
   if (registration) life.onStop('command registration', () => registration.stop());
-  const logSink = createDiscordVerificationLogSink(client);
+  const logSink = createDiscordVerificationLogSink(client, cfg.publicBaseUrl);
   // AON_WORKERS=off: no background workers here (an instance that only serves the dashboard / standby). Their work stays queued in the database for an instance that runs them.
   const NOOP = { kick(): void { /* workers are off */ }, async stop(): Promise<void> { /* workers are off */ } };
   log(`workers: ${mode.workers ? 'running (verification-log outbox, applications, embassy lifecycle, templates)' : 'NOT running here (AON_WORKERS=off)'}`);

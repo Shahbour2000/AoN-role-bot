@@ -32,3 +32,14 @@ export function roleMentions(ids: readonly string[], max = 900): string {
   for (const id of ids) { const m = `<@&${id}>`; if ((out + ' ' + m).length > max - 12) break; out += (out ? ' ' : '') + m; shown++; }
   return shown < ids.length ? `${out} +${ids.length - shown}` : out;
 }
+
+/** The six log events, as files under the site's /static/brand/log (one set per bot, same names). */
+export type LogImage = 'added' | 'removed' | 'linked' | 'approved' | 'rejected' | 'sync';
+/**
+ * The URL of an event's badge, or null when no public base URL is configured. Only the LOG cards use these: a thumbnail on every
+ * other card would be noise.
+ */
+export function logImageUrl(baseUrl: string | undefined, image: LogImage): string | null {
+  if (!baseUrl) return null;
+  try { const u = new URL(`/static/brand/log/${image}.png`, baseUrl); return u.protocol === 'https:' ? u.toString() : null; } catch { return null; }
+}

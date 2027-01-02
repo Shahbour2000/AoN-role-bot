@@ -11,7 +11,7 @@ const code = (e: unknown) => (e instanceof DiscordAPIError ? Number(e.code) : nu
  * (a channel of another server is `channel_unavailable`), that it is a text / announcement channel and that the bot may post embeds there.
  * Mentions are always disabled: the embed shows names via mentions, it never pings.
  */
-export function createDiscordVerificationLogSink(client: Client): VerificationLogSink {
+export function createDiscordVerificationLogSink(client: Client, publicBaseUrl?: string): VerificationLogSink {
   return {
     async send({ event, guildId, channelId, lang, nonce }) {
       let ch;
@@ -23,7 +23,7 @@ export function createDiscordVerificationLogSink(client: Client): VerificationLo
       const perms = me ? ch.permissionsFor(me) : null;
       const missing = perms ? perms.missing(NEED.map((n) => PermissionFlagsBits[n])) : [...NEED];
       if (missing.length) throw new LogDeliveryError('missing_permissions', undefined, missing.map(String));
-      const embed = buildVerificationLogEmbed(lang, event);
+      const embed = buildVerificationLogEmbed(lang, event, publicBaseUrl);
       if (validateEmbed(embed).length) throw new LogDeliveryError('unknown');
       try {
         const sent = await ch.send({ embeds: [embed], allowedMentions: { parse: [] as never[] }, nonce, enforceNonce: true });

@@ -1,6 +1,7 @@
 import { actorFromReason } from '@aon/core';
 import { claimRoleDeliveries, getGuildConfig, markRoleDelivered, pruneRoleChanges, recordRoleChange, type Db, type RoleChangeRow } from '@aon/db';
 import { buildCard } from './cards.js';
+import { logImageUrl } from './embed-kit.js';
 import { esc } from './shared.js';
 import { t, type Lang } from './messages.js';
 import type { EmbedJson } from './profile-card.js';
@@ -57,7 +58,7 @@ export type SendLine = (guildId: string, channelId: string, body: { content: str
  * One role change as a card: who, which role, in or out, and by whom. `roleLine` below stays the plain-text fallback (and the wording the
  * tests and the audit trail already use), so nothing about the record changes when the presentation does.
  */
-export function roleLogCard(r: RoleChangeRow, lang: Lang): { content: string; embed: EmbedJson } {
+export function roleLogCard(r: RoleChangeRow, lang: Lang, publicBaseUrl?: string): { content: string; embed: EmbedJson } {
   const who = esc(r.userName ?? r.userId);
   const role = r.roleName ?? r.roleId;
   const by = r.actorId ? esc(r.actorName ?? r.actorId) : t(lang, 'rl_system');
@@ -69,24 +70,27 @@ export function roleLogCard(r: RoleChangeRow, lang: Lang): { content: string; em
       { label: t(lang, 'rl_f_actor'), value: by },
     ],
   });
+  // A change made by the system (a scheduled sync) says so with the sync badge; otherwise the badge follows the change itself.
+  const thumb = logImageUrl(publicBaseUrl, r.actorId ? (r.added ? 'added' : 'removed') : 'sync');
+  if (thumb) embed.thumbnail = { url: thumb };
   return { content: '', embed };
 }
-export async function deliverRoleLog(db: Db, send: SendLine, log: (m: string) => void): Promise<void> {
+export async function deliverRoleLog(db: Db, send: SendLine, log: (m: string) => void, publicBaseUrl?: string): Promise<void> {
   for (const r of await claimRoleDeliveries(db)) {
     try {
-      await send(r.guildId, r.channelId!, roleLogCard(r, (await getGuildConfig(db, r.guildId))?.language === 'ar' ? 'ar' : 'en'));
+      await send(r.guildId, r.channelId!, roleLogCard(r, (await getGuildConfig(db, r.guildId))?.language === 'ar' ? 'ar' : 'en', publicBaseUrl));
       await markRoleDelivered(db, r.guildId, r.id);
     } catch (e) { log(`role log delivery failed: ${e instanceof Error ? e.message : 'unknown'}`); }
   }
 }
-export function startRoleLogWorker(d: { db: Db; send: SendLine; log: (m: string) => void }): { stop(): void } {
+export function startRoleLogWorker(d: { db: Db; send: SendLine; log: (m: string) => void; publicBaseUrl?: string }): { stop(): void } {
   let busy = false, pruned = 0;
   const timer = setInterval(() => {
     if (busy) return;
     busy = true;
     void (async () => {
       if (Date.now() - pruned > 24 * 3600_000) { await pruneRoleChanges(d.db); pruned = Date.now(); }
-      await deliverRoleLog(d.db, d.send, d.log);
+      await deliverRoleLog(d.db, d.send, d.log, d.publicBaseUrl);
     })().catch((e) => d.log(`role log worker: ${e instanceof Error ? e.message : 'unknown'}`)).finally(() => { busy = false; });
   }, 10_000);
   return { stop: () => clearInterval(timer) };
